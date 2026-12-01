@@ -1,0 +1,151 @@
+import React, { useState } from 'react';
+import { Bookmark, FileText } from 'lucide-react';
+import type { CommunityPost, PublicAuthor, StudyNote, UserProfile } from '../types';
+import { PostCard } from '../components/PostCard';
+import { cn } from '../utils/cn';
+
+interface SavedPageProps {
+  user: UserProfile;
+  posts: CommunityPost[];
+  notes: StudyNote[];
+  onToggleLike: (postId: string) => void;
+  onToggleBookmark: (postId: string) => void;
+  onShare: (postId: string) => void;
+  onVotePoll: (postId: string, optionId: string) => void;
+  onAddComment: (postId: string, content: string, isAnonymous: boolean) => void;
+  onAddReply: (postId: string, commentId: string, content: string, isAnonymous: boolean) => void;
+  onToggleCommentLike: (postId: string, commentId: string) => void;
+  onReportPost: (post: CommunityPost) => void;
+  onAuthorClick: (author: PublicAuthor) => void;
+  onToggleSaveNote: (noteId: string) => void;
+  onDownloadNote: (noteId: string) => void;
+}
+
+export const SavedPage: React.FC<SavedPageProps> = ({
+  user,
+  posts,
+  notes,
+  onToggleLike,
+  onToggleBookmark,
+  onShare,
+  onVotePoll,
+  onAddComment,
+  onAddReply,
+  onToggleCommentLike,
+  onReportPost,
+  onAuthorClick,
+  onToggleSaveNote,
+  onDownloadNote,
+}) => {
+  const [tab, setTab] = useState<'posts' | 'notes'>('posts');
+  const savedPosts = posts.filter((p) => p.bookmarked);
+  const savedNotes = notes.filter((n) => n.saved);
+
+  return (
+    <div className="space-y-5">
+      <section className="rounded-2xl border border-[#E4E4EA] bg-white p-5">
+        <h1 className="font-display text-xl font-bold text-[#17171B] flex items-center gap-2">
+          <Bookmark className="h-5 w-5 text-indigo-600" />
+          Saved Bookmarks
+        </h1>
+        <p className="text-xs text-[#525260] mt-0.5">
+          Posts, discussions, and study notes you’ve saved for later.
+        </p>
+
+        <div className="mt-4 flex gap-2">
+          <button
+            type="button"
+            onClick={() => setTab('posts')}
+            className={cn(
+              'rounded-xl border px-3.5 py-1.5 text-xs font-semibold transition',
+              tab === 'posts'
+                ? 'border-indigo-600 bg-indigo-600 text-white'
+                : 'border-[#E4E4EA] bg-[#F9F9FB] text-[#525260]'
+            )}
+          >
+            Saved Posts ({savedPosts.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('notes')}
+            className={cn(
+              'rounded-xl border px-3.5 py-1.5 text-xs font-semibold transition',
+              tab === 'notes'
+                ? 'border-indigo-600 bg-indigo-600 text-white'
+                : 'border-[#E4E4EA] bg-[#F9F9FB] text-[#525260]'
+            )}
+          >
+            Saved Notes ({savedNotes.length})
+          </button>
+        </div>
+      </section>
+
+      {tab === 'posts' && (
+        <div className="space-y-4">
+          {savedPosts.length === 0 ? (
+            <div className="rounded-2xl border border-[#E4E4EA] bg-white p-8 text-center text-xs text-[#7E7E8F]">
+              No saved posts yet. Tap Save on any feed post to bookmark it here.
+            </div>
+          ) : (
+            savedPosts.map((post) => (
+              <PostCard
+                key={post.id}
+                post={post}
+                defaultAnonymous={user.defaultAnonymous}
+                onToggleLike={onToggleLike}
+                onToggleBookmark={onToggleBookmark}
+                onShare={onShare}
+                onVotePoll={onVotePoll}
+                onAddComment={onAddComment}
+                onAddReply={onAddReply}
+                onToggleCommentLike={onToggleCommentLike}
+                onReportPost={onReportPost}
+                onAuthorClick={onAuthorClick}
+              />
+            ))
+          )}
+        </div>
+      )}
+
+      {tab === 'notes' && (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+          {savedNotes.length === 0 ? (
+            <div className="md:col-span-2 rounded-2xl border border-[#E4E4EA] bg-white p-8 text-center text-xs text-[#7E7E8F]">
+              No saved study notes yet. Browse Study Hub → Notes to save materials.
+            </div>
+          ) : (
+            savedNotes.map((note) => (
+              <div
+                key={note.id}
+                className="rounded-2xl border border-[#E4E4EA] bg-white p-4 space-y-2.5"
+              >
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-semibold text-indigo-700">{note.subject}</span>
+                  <FileText className="h-4 w-4 text-[#7E7E8F]" />
+                </div>
+                <h3 className="font-display text-sm font-bold text-[#17171B]">{note.title}</h3>
+                <p className="text-xs text-[#525260]">{note.description}</p>
+                <div className="flex gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => onToggleSaveNote(note.id)}
+                    className="rounded-xl border border-[#E4E4EA] px-3 py-1.5 text-xs font-semibold text-[#525260]"
+                  >
+                    Remove
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onDownloadNote(note.id)}
+                    className="rounded-xl bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white"
+                  >
+                    Download
+                  </button>
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
