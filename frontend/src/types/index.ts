@@ -6,15 +6,14 @@ export type UserRole =
   | 'super_admin';
 
 /**
- * V1 Primary Navigation: ONLY 4 primary tabs (home, communities, study-hub, discover)
+ * V1 Primary Navigation: ONLY 4 primary tabs (home, communities, study-hub, fun-zone)
  * plus secondary views (saved, profile, notifications, search, settings, admin, admin-login).
- * Calendar is integrated inside Discover.
  */
 export type NavSection =
   | 'home'
   | 'communities'
   | 'study-hub'
-  | 'discover'
+  | 'fun-zone'
   | 'saved'
   | 'profile'
   | 'notifications'
@@ -322,12 +321,18 @@ export interface UserAppeal {
 export interface UserProfile {
   id: string;
   email?: string;
+  collegeEmail?: string;
   registrationNumber?: string;
+  officialName?: string;
+  dateOfBirth?: string;
   displayName: string;
   role: UserRole;
   strikeCount: number;
   isSuspended: boolean;
   mustChangePassword?: boolean;
+  onboardingCompleted?: boolean;
+  termsAcceptedVersion?: string;
+  termsAcceptedAt?: string;
   handle: string;
   initials: string;
   avatarColor: string;

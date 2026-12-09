@@ -25,7 +25,7 @@ export const ROLE_ROUTES: RoleRoutePolicy[] = [
   { section: 'home', path: '/home', allowedRoles: ALL_ROLES },
   { section: 'communities', path: '/communities', allowedRoles: ALL_ROLES },
   { section: 'study-hub', path: '/study-hub', allowedRoles: ALL_ROLES },
-  { section: 'discover', path: '/discover', allowedRoles: ALL_ROLES },
+  { section: 'fun-zone', path: '/fun-zone', allowedRoles: ALL_ROLES },
   { section: 'saved', path: '/saved', allowedRoles: ALL_ROLES },
   { section: 'profile', path: '/profile', allowedRoles: ALL_ROLES },
   { section: 'notifications', path: '/notifications', allowedRoles: ALL_ROLES },
@@ -81,9 +81,9 @@ export function parseSectionFromLocation(
   if (normalizedPath === '/admin' || normalizedPath.startsWith('/admin/')) {
     return 'admin';
   }
-  // Legacy /calendar URL redirects cleanly into Discover
-  if (normalizedPath === '/calendar') {
-    return 'discover';
+  // Legacy /calendar or /discover URLs redirect cleanly into Fun Zone
+  if (normalizedPath === '/calendar' || normalizedPath === '/discover') {
+    return 'fun-zone';
   }
 
   const matched = ROLE_ROUTES.find((r) => r.path === normalizedPath);

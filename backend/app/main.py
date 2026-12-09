@@ -1,0 +1,127 @@
+import json
+import time
+from contextlib import asynccontextmanager
+
+import socketio
+from fastapi import FastAPI, HTTPException, Request, status
+from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from sqlalchemy.exc import IntegrityError, OperationalError
+
+from app.api.routes import admin, auth, communities, events, fun_zone, media, posts, study, users
+from app.core.config import get_settings
+from app.database.session import check_database_readiness, get_session_factory
+from app.integrations.realtime.socketio_server import sio
+from app.integrations.storage.registry import get_media_storage
+from app.services.bootstrap import ensure_super_admin_bootstrap
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    factory = get_session_factory()
+    if factory is not None:
+        try:
+            with factory() as db:
+                ensure_super_admin_bootstrap(db)
+        except Exception as exc:
+            print(f"[bootstrap] Database not reachable yet: {exc}")
+    else:
+        print("[startup] DATABASE_URL not set; skipping database bootstrap.")
+    yield
+
+
+def create_fastapi_app() -> FastAPI:
+    settings = get_settings()
+    app = FastAPI(
+        title="DLink SRM AP API",
+        version="1.0.0",
+        description="Python FastAPI backend for DLink (SRM AP digital campus platform).",
+        lifespan=lifespan,
+    )
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=[settings.frontend_url],
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    @app.middleware("http")
+    async def security_and_logging_middleware(request: Request, call_next):
+        started = time.monotonic()
+        response = await call_next(request)
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+        if settings.environment != "test":
+            elapsed_ms = round((time.monotonic() - started) * 1000, 1)
+            print(
+                json.dumps(
+                    {
+                        "method": request.method,
+                        "path": request.url.path,
+                        "status": response.status_code,
+                        "ms": elapsed_ms,
+                    }
+                )
+            )
+        return response
+
+    @app.exception_handler(HTTPException)
+    async def http_exception_handler(_req: Request, exc: HTTPException):
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={"error": exc.detail, "detail": exc.detail},
+        )
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_exception_handler(_req: Request, exc: RequestValidationError):
+        return JSONResponse(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            content={"error": "Invalid request payload.", "detail": exc.errors()},
+        )
+
+    @app.exception_handler(IntegrityError)
+    async def integrity_exception_handler(_req: Request, _exc: IntegrityError):
+        return JSONResponse(
+            status_code=status.HTTP_409_CONFLICT,
+            content={"error": "Duplicate record violates unique constraint."},
+        )
+
+    @app.exception_handler(OperationalError)
+    async def operational_exception_handler(_req: Request, _exc: OperationalError):
+        return JSONResponse(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            content={"error": "Database is currently unreachable."},
+        )
+
+    @app.get("/api/health", tags=["System"])
+    def health_check():
+        database = check_database_readiness()
+        storage = get_media_storage()
+        return {
+            "ok": True,
+            "service": "dlink-fastapi-backend",
+            "campus": "SRM AP",
+            "database": database,
+            "storage": storage.provider_name if storage.is_configured() else "not_configured",
+            "videoStreamEnabled": settings.video_stream_enabled,
+        }
+
+    app.include_router(auth.router)
+    app.include_router(users.router)
+    app.include_router(posts.router)
+    app.include_router(communities.router)
+    app.include_router(study.router)
+    app.include_router(events.router)
+    app.include_router(fun_zone.router)
+    app.include_router(media.router)
+    app.include_router(admin.router)
+
+    return app
+
+
+fastapi_app = create_fastapi_app()
+app = socketio.ASGIApp(sio, other_asgi_app=fastapi_app)

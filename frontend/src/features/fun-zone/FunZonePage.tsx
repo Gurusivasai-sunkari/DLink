@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Eye,
   Feather,
@@ -19,6 +19,8 @@ import {
 } from '../anonymous-system/IdentityBadge';
 import { Modal } from '../../components/Modal';
 import { cn } from '../../utils/cn';
+import { apiClient, isBackendConfigured } from '../../services/api';
+import { authStorage } from '../auth/mockAuth';
 
 interface FunZonePageProps {
   user: UserProfile;
@@ -36,6 +38,9 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
   onNotify,
 }) => {
   // 1. Question of the Day (persisted)
+  const [qotdPrompt, setQotdPrompt] = useState(
+    'If you could add one hidden feature to SRM AP overnight, what would it be?'
+  );
   const [qotdAnon, setQotdAnon] = useState(user.defaultAnonymous);
   const [qotdInput, setQotdInput] = useState('');
   const [qotdResponses, setQotdResponses] = useLocalStorage('dlink_v1_qotd', [
@@ -98,10 +103,73 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
   const [micTitle, setMicTitle] = useState('');
   const [micContent, setMicContent] = useState('');
   const [micAnon, setMicAnon] = useState(user.defaultAnonymous);
+  const [funZoneError, setFunZoneError] = useState<string | null>(null);
 
-  const handleQotdSubmit = (e: React.FormEvent) => {
+  const hasBackend = isBackendConfigured() && Boolean(authStorage.getToken());
+
+  useEffect(() => {
+    if (!hasBackend) return;
+    let cancelled = false;
+    Promise.allSettled([
+      apiClient.getQotd(),
+      apiClient.listMemes(),
+      apiClient.listBattles(),
+    ]).then(([qRes, mRes, bRes]) => {
+      if (cancelled) return;
+      if (qRes.status === 'fulfilled') {
+        setQotdPrompt(qRes.value.question.prompt);
+        setQotdResponses(
+          qRes.value.responses.map((r) => ({
+            id: r.id,
+            authorLabel: r.authorLabel,
+            isAnonymous: r.isAnonymous,
+            text: r.text,
+            likes: 0,
+          }))
+        );
+      }
+      if (mRes.status === 'fulfilled') {
+        setMemes(mRes.value.memes);
+      }
+      if (bRes.status === 'fulfilled') {
+        setBattles(bRes.value.battles);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [hasBackend]);
+
+  const handleQotdSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!qotdInput.trim()) return;
+    setFunZoneError(null);
+    if (hasBackend) {
+      try {
+        const res = await apiClient.submitQotdResponse(qotdInput.trim(), qotdAnon);
+        setQotdResponses((prev) => [
+          {
+            id: res.response.id,
+            authorLabel: res.response.authorLabel,
+            isAnonymous: res.response.isAnonymous,
+            text: res.response.text,
+            likes: 0,
+          },
+          ...prev,
+        ]);
+        setQotdInput('');
+        onNotify(
+          res.heldForReview
+            ? 'Response held for moderation review.'
+            : 'Response added to Question of the Day!'
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Failed to submit response.';
+        setFunZoneError(msg);
+        onNotify(msg);
+      }
+      return;
+    }
     setQotdResponses((prev) => [
       {
         id: `q-${Date.now()}`,
@@ -113,12 +181,31 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
       ...prev,
     ]);
     setQotdInput('');
-    onNotify('Response added to Question of the Day!');
+    onNotify('Response added to Question of the Day (demo mode)!');
   };
 
-  const handleAddMeme = (e: React.FormEvent) => {
+  const handleAddMeme = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!memeCaption.trim()) return;
+    setFunZoneError(null);
+    if (hasBackend) {
+      try {
+        const res = await apiClient.createMeme({
+          tag: 'SRM AP Campus Meme',
+          caption: memeCaption.trim(),
+          isAnonymous: user.defaultAnonymous,
+        });
+        setMemes((prev) => [res.meme, ...prev]);
+        setMemeCaption('');
+        setShowMemeForm(false);
+        onNotify(res.heldForReview ? 'Meme held for moderation review.' : 'Meme posted to Fun Zone!');
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Failed to publish meme.';
+        setFunZoneError(msg);
+        onNotify(msg);
+      }
+      return;
+    }
     setMemes((prev) => [
       {
         id: `meme-${Date.now()}`,
@@ -132,10 +219,11 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
     ]);
     setMemeCaption('');
     setShowMemeForm(false);
-    onNotify('Meme posted to Fun Zone!');
+    onNotify('Meme posted to Fun Zone (demo mode)!');
   };
 
-  const handleReactMeme = (memeId: string, key: 'laugh' | 'fire' | 'skull') => {
+  const handleReactMeme = async (memeId: string, key: 'laugh' | 'fire' | 'skull') => {
+    const prevSnapshot = memes;
     setMemes((prev) =>
       prev.map((m) => {
         if (m.id !== memeId || m.myReaction === key) return m;
@@ -147,9 +235,36 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
         return { ...m, reactions: nextReactions, myReaction: key };
       })
     );
+    if (hasBackend) {
+      try {
+        const res = await apiClient.reactMeme(memeId, key);
+        setMemes((prev) =>
+          prev.map((m) =>
+            m.id === memeId
+              ? { ...m, reactions: res.reactions, myReaction: res.myReaction as any }
+              : m
+          )
+        );
+      } catch (err) {
+        setMemes(prevSnapshot);
+        onNotify(err instanceof Error ? err.message : 'Failed to react to meme.');
+      }
+    }
   };
 
-  const handleVoteBattle = (battleId: string, side: 'left' | 'right') => {
+  const handleVoteBattle = async (battleId: string, side: 'left' | 'right') => {
+    const prevSnapshot = battles;
+    if (hasBackend) {
+      try {
+        const res = await apiClient.voteBattle(battleId, side);
+        setBattles((prev) => prev.map((b) => (b.id === battleId ? res.battle : b)));
+        onNotify('Battle vote recorded!');
+      } catch (err) {
+        setBattles(prevSnapshot);
+        onNotify(err instanceof Error ? err.message : 'Failed to vote in battle.');
+      }
+      return;
+    }
     setBattles((prev) =>
       prev.map((b) => {
         if (b.id !== battleId || b.voted === side) return b;
@@ -199,6 +314,11 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
 
   return (
     <div className="space-y-4">
+      {funZoneError && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+          {funZoneError}
+        </div>
+      )}
       {/* 1. Question of the Day */}
       <section className="rounded-2xl border border-[#E5E9F0] bg-white p-4 sm:p-5 space-y-3">
         <div className="flex items-center justify-between">
@@ -210,7 +330,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
           </span>
         </div>
         <h2 className="font-display text-base font-bold text-[#0F172A]">
-          If you could add one hidden feature to SRM AP overnight, what would it be?
+          {qotdPrompt}
         </h2>
 
         <div className="space-y-2 max-h-44 overflow-y-auto pr-1">

@@ -18,6 +18,8 @@ import { Modal } from './Modal';
 import { IdentitySelectorPill } from '../features/anonymous-system/IdentityBadge';
 import { PostCard } from './PostCard';
 import { cn } from '../utils/cn';
+import { apiClient, isBackendConfigured } from '../services/api';
+import { authStorage } from '../features/auth/mockAuth';
 
 const CATEGORIES: { id: PostCategory; label: string }[] = [
   { id: 'campus_voice', label: 'Campus Voice' },
@@ -107,8 +109,23 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
 
   const validPollOptions = pollOptions.map((o) => o.trim()).filter(Boolean);
 
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files ?? []).slice(0, 4 - imageUrls.length);
+    e.target.value = '';
+    if (isBackendConfigured() && authStorage.getToken()) {
+      for (const file of files) {
+        try {
+          const res = await apiClient.uploadFileDirectToR2(file, 'post_image');
+          const url = res.media.variants?.feedUrl || res.media.publicUrl;
+          if (url) {
+            setImageUrls((prev) => [...prev, url].slice(0, 4));
+          }
+        } catch {
+          // Upload failure leaves imageUrls unchanged rather than silently storing Base64
+        }
+      }
+      return;
+    }
     files.forEach((file) => {
       const reader = new FileReader();
       reader.onload = () => {
@@ -118,7 +135,6 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
       };
       reader.readAsDataURL(file);
     });
-    e.target.value = '';
   };
 
   const addImageUrl = () => {

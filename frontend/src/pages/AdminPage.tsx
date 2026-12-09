@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 import {
   AlertTriangle,
-  Calendar,
   CheckCircle2,
   ClipboardList,
   KeyRound,
@@ -17,7 +16,6 @@ import {
 } from 'lucide-react';
 import type {
   AuditLog,
-  CampusEvent,
   Community,
   CommunityPost,
   ModerationKeyword,
@@ -37,7 +35,6 @@ interface AdminPageProps {
   students: UserProfile[];
   posts: CommunityPost[];
   reports: ModerationReport[];
-  events: CampusEvent[];
   communities: Community[];
   keywords: ModerationKeyword[];
   auditLogs: AuditLog[];
@@ -55,7 +52,6 @@ interface AdminPageProps {
   onChangeStudentRole: (studentId: string, nextRole: UserRole) => void;
   onToggleSuspendStudent: (studentId: string) => void;
   onResolveAppeal: (appealId: string, status: 'Approved' | 'Rejected') => void;
-  onAddEvent: (event: CampusEvent) => void;
   onBroadcastAnnouncement: (title: string, content: string) => void;
   onExitAdminMode?: () => void;
 }
@@ -73,7 +69,6 @@ export const AdminPage: React.FC<AdminPageProps> = ({
   students,
   posts,
   reports,
-  events,
   communities,
   keywords,
   auditLogs,
@@ -87,7 +82,6 @@ export const AdminPage: React.FC<AdminPageProps> = ({
   onChangeStudentRole,
   onToggleSuspendStudent,
   onResolveAppeal,
-  onAddEvent,
   onBroadcastAnnouncement,
   onExitAdminMode,
 }) => {
@@ -97,7 +91,6 @@ export const AdminPage: React.FC<AdminPageProps> = ({
     | 'dictionary'
     | 'appeals'
     | 'audit'
-    | 'events'
     | 'announcements'
   >('queue');
 
@@ -118,13 +111,9 @@ export const AdminPage: React.FC<AdminPageProps> = ({
   const [newCategory, setNewCategory] = useState<ModerationKeyword['category']>('harassment');
   const [testInput, setTestInput] = useState('');
 
-  // Announcements & Events
+  // Announcements
   const [annTitle, setAnnTitle] = useState('');
   const [annBody, setAnnBody] = useState('');
-  const [evTitle, setEvTitle] = useState('');
-  const [evDate, setEvDate] = useState('2026-12-22');
-  const [evTime, setEvTime] = useState('4:00 PM – 6:00 PM');
-  const [evVenue, setEvVenue] = useState('Main Auditorium');
 
   const pendingCount = reports.filter((r) => r.status === 'Pending').length;
   const pendingReviewPosts = posts.filter((p) => p.moderationStatus === 'pending_review');
@@ -215,7 +204,6 @@ export const AdminPage: React.FC<AdminPageProps> = ({
           { id: 'dictionary' as const, label: `Dictionary (${keywords.length})` },
           { id: 'appeals' as const, label: `Appeals (${appeals.length})` },
           { id: 'audit' as const, label: `Audit Logs (${auditLogs.length})` },
-          { id: 'events' as const, label: `Calendar (${events.length})` },
           { id: 'announcements' as const, label: 'Announcements' },
         ].map((t) => (
           <button
@@ -643,70 +631,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
         </div>
       )}
 
-      {/* 6. CALENDAR MANAGEMENT */}
-      {adminTab === 'events' && (
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (!evTitle.trim()) return;
-            onAddEvent({
-              id: `ev-${Date.now()}`,
-              title: evTitle.trim(),
-              description: 'Official campus event published via Admin Workspace.',
-              date: evDate,
-              time: evTime,
-              venue: evVenue,
-              category: 'Academic',
-              organizer: 'SRM AP Administration',
-              interestedCount: 1,
-            });
-            setEvTitle('');
-          }}
-          className="rounded-2xl border border-[#E5E9F0] bg-white p-5 space-y-3"
-        >
-          <h2 className="font-display text-sm font-bold text-[#0F172A] flex items-center gap-2">
-            <Calendar className="h-4 w-4 text-[#1B3B82]" /> Publish Calendar Event
-          </h2>
-          <input
-            type="text"
-            value={evTitle}
-            onChange={(e) => setEvTitle(e.target.value)}
-            placeholder="Event title..."
-            className="w-full rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] px-3 py-2 text-xs"
-            required
-          />
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-            <input
-              type="date"
-              value={evDate}
-              onChange={(e) => setEvDate(e.target.value)}
-              className="rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] px-3 py-2 text-xs"
-            />
-            <input
-              type="text"
-              value={evTime}
-              onChange={(e) => setEvTime(e.target.value)}
-              placeholder="Time"
-              className="rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] px-3 py-2 text-xs"
-            />
-            <input
-              type="text"
-              value={evVenue}
-              onChange={(e) => setEvVenue(e.target.value)}
-              placeholder="Venue"
-              className="rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] px-3 py-2 text-xs"
-            />
-          </div>
-          <button
-            type="submit"
-            className="rounded-xl bg-[#1B3B82] px-4 py-2 text-xs font-semibold text-white"
-          >
-            Publish to Discover Calendar
-          </button>
-        </form>
-      )}
-
-      {/* 7. ANNOUNCEMENTS */}
+      {/* 6. ANNOUNCEMENTS */}
       {adminTab === 'announcements' && (
         <form
           onSubmit={(e) => {

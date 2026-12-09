@@ -1,0 +1,95 @@
+import re
+import uuid
+from datetime import datetime, timezone
+
+from app.integrations.storage.base import (
+    MediaStorageProvider,
+    PresignedUploadResult,
+    StorageNotConfiguredError,
+    StorageObjectMetadata,
+)
+from app.integrations.storage.s3_compatible import S3CompatibleStorageProvider
+
+
+class UnconfiguredStorageProvider(MediaStorageProvider):
+    @property
+    def provider_name(self) -> str:
+        return "none"
+
+    def is_configured(self) -> bool:
+        return False
+
+    def upload(self, object_key: str, data: bytes, mime_type: str) -> str:
+        raise StorageNotConfiguredError("No media storage provider is configured.")
+
+    def create_presigned_upload_url(
+        self,
+        object_key: str,
+        mime_type: str,
+        size_bytes: int,
+        expires_in_seconds: int = 300,
+    ) -> PresignedUploadResult:
+        raise StorageNotConfiguredError("No media storage provider is configured.")
+
+    def get_metadata(self, object_key: str) -> StorageObjectMetadata | None:
+        raise StorageNotConfiguredError("No media storage provider is configured.")
+
+    def download_bytes(self, object_key: str, max_bytes: int) -> bytes:
+        raise StorageNotConfiguredError("No media storage provider is configured.")
+
+    def delete(self, object_key: str) -> None:
+        raise StorageNotConfiguredError("No media storage provider is configured.")
+
+    def generate_access_url(self, object_key: str, expires_in_seconds: int = 3600) -> str:
+        raise StorageNotConfiguredError("No media storage provider is configured.")
+
+
+_s3_provider = S3CompatibleStorageProvider()
+_none_provider = UnconfiguredStorageProvider()
+_override_provider: MediaStorageProvider | None = None
+
+
+def get_media_storage() -> MediaStorageProvider:
+    if _override_provider is not None:
+        return _override_provider
+    if _s3_provider.is_configured():
+        return _s3_provider
+    return _none_provider
+
+
+def set_media_storage_for_tests(provider: MediaStorageProvider | None) -> None:
+    global _override_provider
+    _override_provider = provider
+
+
+ALLOWED_MEDIA_RULES: dict[str, dict[str, object]] = {
+    "image/jpeg": {"extensions": ["jpg", "jpeg"], "max_bytes": 8 * 1024 * 1024, "category": "image"},
+    "image/png": {"extensions": ["png"], "max_bytes": 8 * 1024 * 1024, "category": "image"},
+    "image/webp": {"extensions": ["webp"], "max_bytes": 8 * 1024 * 1024, "category": "image"},
+    "application/pdf": {"extensions": ["pdf"], "max_bytes": 15 * 1024 * 1024, "category": "document"},
+    "text/markdown": {"extensions": ["md"], "max_bytes": 2 * 1024 * 1024, "category": "document"},
+    "text/plain": {"extensions": ["txt"], "max_bytes": 2 * 1024 * 1024, "category": "document"},
+}
+
+
+def generate_object_key(purpose: str, user_id: str, extension: str) -> str:
+    safe_purpose = re.sub(r"[^a-z0-9_-]", "", purpose, flags=re.I)
+    safe_ext = re.sub(r"[^a-z0-9]", "", extension, flags=re.I).lower()
+    ts = int(datetime.now(timezone.utc).timestamp() * 1000)
+    return f"uploads/{safe_purpose}/{user_id}/{ts}-{uuid.uuid4()}.{safe_ext}"
+
+
+def validate_magic_bytes(data: bytes | None, mime_type: str) -> bool:
+    if not data or len(data) < 4:
+        return False
+    if mime_type == "image/jpeg":
+        return data[:3] == b"\xff\xd8\xff"
+    if mime_type == "image/png":
+        return data[:4] == b"\x89PNG"
+    if mime_type == "image/webp":
+        return len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP"
+    if mime_type == "application/pdf":
+        return data[:4] == b"%PDF"
+    if mime_type in ("text/plain", "text/markdown"):
+        return b"\x00" not in data
+    return False

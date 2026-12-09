@@ -4,7 +4,7 @@ import {
   Bell,
   BookOpen,
   Bookmark,
-  Compass,
+  Gamepad2,
   Home,
   LogOut,
   Search,
@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import type { NavSection, UserProfile } from '../types';
 import { DLinkLogo } from '../components/DLinkLogo';
+import { GoogleSignInButton } from '../components/GoogleSignInButton';
 import { isAdminRole } from '../features/auth/roleAccess';
 import { cn } from '../utils/cn';
 
@@ -26,13 +27,13 @@ interface PrimaryNavItem {
 
 /**
  * V1 Primary Navigation: Strictly 4 items.
- * Calendar & Campus Events are integrated inside Discover.
+ * Home, Communities, Study, Fun Zone.
  */
 const PRIMARY_NAV: PrimaryNavItem[] = [
   { id: 'home', label: 'Home', icon: Home },
   { id: 'communities', label: 'Communities', icon: Users },
   { id: 'study-hub', label: 'Study', icon: BookOpen },
-  { id: 'discover', label: 'Discover', icon: Compass },
+  { id: 'fun-zone', label: 'Fun Zone', icon: Gamepad2 },
 ];
 
 interface AppLayoutProps {
@@ -41,6 +42,8 @@ interface AppLayoutProps {
   user: UserProfile;
   unreadNotifications: number;
   savedCount: number;
+  isAuthenticated?: boolean;
+  onGoogleSignIn?: (idToken: string) => Promise<void> | void;
   onSignOut?: () => void;
   children: React.ReactNode;
 }
@@ -51,6 +54,8 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
   user,
   unreadNotifications,
   savedCount,
+  isAuthenticated = false,
+  onGoogleSignIn,
   onSignOut,
   children,
 }) => {
@@ -233,15 +238,19 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
 
                   <div className="my-1 border-t border-slate-100" />
 
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => handleNavClick('admin-login')}
-                    className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium text-[#475569] hover:bg-[#F7F8FA] transition"
-                  >
-                    <Shield className="h-3.5 w-3.5 text-[#1B3B82]" />
-                    Admin Portal Login
-                  </button>
+                  {!isAuthenticated && onGoogleSignIn && (
+                    <div className="px-2 py-1">
+                      <p className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-[#64748B]">
+                        SRM AP Student Sign-In
+                      </p>
+                      <GoogleSignInButton
+                        onCredential={async (idToken) => {
+                          await onGoogleSignIn(idToken);
+                          setProfileMenuOpen(false);
+                        }}
+                      />
+                    </div>
+                  )}
 
                   {onSignOut && (
                     <button

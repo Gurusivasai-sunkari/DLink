@@ -28,6 +28,8 @@ import type {
 } from '../types';
 import { isAdminRole } from '../features/auth/roleAccess';
 import { PostCard } from '../components/PostCard';
+import { apiClient, isBackendConfigured } from '../services/api';
+import { authStorage } from '../features/auth/mockAuth';
 import { IdentitySelectorPill } from '../features/anonymous-system/IdentityBadge';
 import { Modal } from '../components/Modal';
 import { cn } from '../utils/cn';
@@ -216,15 +218,24 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
       return m.moderationStatus === 'published' && m.reportedBy.length < 2;
     });
 
-    const handleChatImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const handleChatImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
       const file = e.target.files?.[0];
+      e.target.value = '';
       if (!file) return;
+      if (isBackendConfigured() && authStorage.getToken()) {
+        try {
+          const res = await apiClient.uploadFileDirectToR2(file, 'chat_attachment');
+          setAttachedImage(res.media.variants?.feedUrl || res.media.publicUrl || '');
+        } catch {
+          // Upload failure leaves attachedImage unchanged
+        }
+        return;
+      }
       const reader = new FileReader();
       reader.onload = () => {
         if (typeof reader.result === 'string') setAttachedImage(reader.result);
       };
       reader.readAsDataURL(file);
-      e.target.value = '';
     };
 
     const handleSendChat = (e: React.FormEvent) => {

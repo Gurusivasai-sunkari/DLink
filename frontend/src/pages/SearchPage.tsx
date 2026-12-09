@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
 import {
-  Calendar,
   Clock,
   HelpCircle,
   Search,
@@ -8,7 +7,6 @@ import {
   VenetianMask,
 } from 'lucide-react';
 import type {
-  CampusEvent,
   CommunityPost,
   NavSection,
   PublicAuthor,
@@ -19,7 +17,7 @@ import type {
 import { STUDENTS } from '../data/mockData';
 import { cn } from '../utils/cn';
 
-type SearchTab = 'all' | 'posts' | 'students' | 'groups' | 'events' | 'doubts' | 'projects';
+type SearchTab = 'all' | 'posts' | 'students' | 'groups' | 'doubts' | 'projects';
 
 const SUGGESTIONS = ['Canteen', 'DBMS', 'Hackathon', 'Library', 'Design', 'Red-Black'];
 
@@ -32,7 +30,6 @@ interface SearchPageProps {
   posts: CommunityPost[];
   doubts: StudyDoubt[];
   studyGroups: StudyGroup[];
-  events: CampusEvent[];
   teams: Array<{ id: string; title: string; description: string; requiredSkills: string[] }>;
   onNavigate: (section: NavSection, subTab?: string) => void;
   onViewStudent: (student: PublicAuthor) => void;
@@ -47,7 +44,6 @@ export const SearchPage: React.FC<SearchPageProps> = ({
   posts,
   doubts,
   studyGroups,
-  events,
   teams,
   onNavigate,
   onViewStudent,
@@ -109,15 +105,6 @@ export const SearchPage: React.FC<SearchPageProps> = ({
       )
     : [];
 
-  const matchedEvents = q
-    ? events.filter(
-        (e) =>
-          e.title.toLowerCase().includes(q) ||
-          e.description.toLowerCase().includes(q) ||
-          e.category.toLowerCase().includes(q)
-      )
-    : [];
-
   const matchedDoubts = q
     ? doubts.filter(
         (d) =>
@@ -140,7 +127,6 @@ export const SearchPage: React.FC<SearchPageProps> = ({
     matchedPosts.length +
     matchedStudents.length +
     matchedGroups.length +
-    matchedEvents.length +
     matchedDoubts.length +
     matchedTeams.length;
 
@@ -230,7 +216,6 @@ export const SearchPage: React.FC<SearchPageProps> = ({
               { id: 'students' as const, label: `Students (${matchedStudents.length})` },
               { id: 'doubts' as const, label: `Doubts (${matchedDoubts.length})` },
               { id: 'groups' as const, label: `Study Groups (${matchedGroups.length})` },
-              { id: 'events' as const, label: `Events (${matchedEvents.length})` },
               { id: 'projects' as const, label: `Projects (${matchedTeams.length})` },
             ].map((t) => (
               <button
@@ -362,25 +347,6 @@ export const SearchPage: React.FC<SearchPageProps> = ({
             </section>
           )}
 
-          {(tab === 'all' || tab === 'events') && matchedEvents.length > 0 && (
-            <section className="rounded-2xl border border-[#E4E4EA] bg-white p-4 space-y-2.5">
-              <h2 className="font-display text-sm font-bold text-[#17171B] flex items-center gap-1.5">
-                <Calendar className="h-4 w-4 text-emerald-600" /> Campus Events
-              </h2>
-              {matchedEvents.map((e) => (
-                <button
-                  key={e.id}
-                  type="button"
-                  onClick={() => onNavigate('discover', 'calendar')}
-                  className="block w-full rounded-xl border border-[#EFEFF4] bg-[#F9F9FB] p-3 text-left hover:border-indigo-300"
-                >
-                  <p className="text-xs font-bold text-[#17171B]">{e.title}</p>
-                  <p className="text-[11px] text-[#7E7E8F]">{e.date} • {e.time} • {e.venue}</p>
-                </button>
-              ))}
-            </section>
-          )}
-
           {(tab === 'all' || tab === 'projects') && matchedTeams.length > 0 && (
             <section className="rounded-2xl border border-[#E4E4EA] bg-white p-4 space-y-2.5">
               <h2 className="font-display text-sm font-bold text-[#17171B]">
@@ -390,7 +356,7 @@ export const SearchPage: React.FC<SearchPageProps> = ({
                 <button
                   key={t.id}
                   type="button"
-                  onClick={() => onNavigate('discover', 'team')}
+                  onClick={() => onNavigate('fun-zone')}
                   className="block w-full rounded-xl border border-[#EFEFF4] bg-[#F9F9FB] p-3 text-left hover:border-indigo-300"
                 >
                   <p className="text-xs font-bold text-[#17171B]">{t.title}</p>

@@ -679,7 +679,7 @@ export const INITIAL_NOTIFICATIONS: AppNotification[] = [
     body: 'Starts soon at Innovation Auditorium (10:00 AM).',
     timestamp: '3h ago',
     read: true,
-    targetSection: 'discover',
+    targetSection: 'fun-zone',
   },
 ];
 

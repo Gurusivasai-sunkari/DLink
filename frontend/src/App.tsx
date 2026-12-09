@@ -5,7 +5,6 @@ import {
   INITIAL_COMMUNITIES,
   INITIAL_COMMUNITY_MESSAGES,
   INITIAL_DOUBTS,
-  INITIAL_EVENTS,
   INITIAL_MODERATION_KEYWORDS,
   INITIAL_NOTES,
   INITIAL_NOTIFICATIONS,
@@ -17,7 +16,6 @@ import {
 import type {
   AppNotification,
   AuditLog,
-  CampusEvent,
   Community,
   CommunityMessage,
   CommunityPost,
@@ -46,6 +44,21 @@ import {
 } from './features/auth/roleAccess';
 import { checkContentModeration } from './utils/moderationEngine';
 import { apiClient, isBackendConfigured } from './services/api';
+import { realtimeClient } from './services/realtime';
+import {
+  mapBackendAppeal,
+  mapBackendAuditLog,
+  mapBackendCommunity,
+  mapBackendDoubt,
+  mapBackendKeyword,
+  mapBackendMessage,
+  mapBackendNote,
+  mapBackendNotification,
+  mapBackendOpenMic,
+  mapBackendPost,
+  mapBackendReport,
+  mapBackendUser,
+} from './services/mappers';
 import { AppLayout } from './layouts/AppLayout';
 import { CreatePostModal } from './components/CreatePostModal';
 import { ReportModal } from './components/ReportModal';
@@ -53,7 +66,8 @@ import { ToastBanner, type ToastMessage } from './components/Toast';
 import { HomePage } from './pages/HomePage';
 import { CommunitiesPage } from './pages/CommunitiesPage';
 import { StudyHubPage } from './features/study-hub/StudyHubPage';
-import { DiscoverPage } from './pages/DiscoverPage';
+import { FunZonePage } from './features/fun-zone/FunZonePage';
+import { OnboardingPage } from './pages/OnboardingPage';
 import { ProfilePage } from './pages/ProfilePage';
 import { SearchPage } from './pages/SearchPage';
 import { NotificationsPage } from './pages/NotificationsPage';
@@ -159,7 +173,6 @@ export function App() {
   const [appeals, setAppeals] = useLocalStorage<UserAppeal[]>('dlink_v1_appeals', []);
   const [doubts, setDoubts] = useLocalStorage<StudyDoubt[]>('dlink_v1_doubts', INITIAL_DOUBTS);
   const [notes, setNotes] = useLocalStorage<StudyNote[]>('dlink_v1_notes', INITIAL_NOTES);
-  const [events, setEvents] = useLocalStorage<CampusEvent[]>('dlink_v1_events', INITIAL_EVENTS);
   const [openMic, setOpenMic] = useLocalStorage<OpenMicEntry[]>(
     'dlink_v1_open_mic',
     INITIAL_OPEN_MIC
@@ -193,6 +206,130 @@ export function App() {
   }>({});
   const [reportTarget, setReportTarget] = useState<CommunityPost | null>(null);
   const [toast, setToast] = useState<ToastMessage | null>(null);
+  const [backendLoading, setBackendLoading] = useState(false);
+  const [backendError, setBackendError] = useState<string | null>(null);
+
+  const hasBackendAuth = () => isBackendConfigured() && Boolean(authStorage.getToken());
+
+  const hydrateFromBackend = useCallback(async (activeRole: UserRole, currentUid?: string) => {
+    if (!isBackendConfigured() || !authStorage.getToken()) return;
+    setBackendLoading(true);
+    setBackendError(null);
+    try {
+      const [postsRes, commRes, doubtsRes, notesRes, notifRes, creativeRes] =
+        await Promise.allSettled([
+          apiClient.listPosts({ page: 1, limit: 50 }),
+          apiClient.listCommunities(),
+          apiClient.listDoubts(),
+          apiClient.listNotes(),
+          apiClient.getNotifications(),
+          apiClient.listCreativeEntries(),
+        ]);
+
+      if (postsRes.status === 'fulfilled') {
+        setPosts(postsRes.value.posts.map((p) => mapBackendPost(p, currentUid)));
+      }
+      if (commRes.status === 'fulfilled') {
+        const mappedComms = commRes.value.communities.map(mapBackendCommunity);
+        setCommunities(mappedComms);
+        const joined = mappedComms.filter((c) => c.isJoined);
+        joined.forEach((c) => realtimeClient.joinCommunity(c.id));
+        const msgResults = await Promise.allSettled(
+          joined.slice(0, 8).map((c) => apiClient.listCommunityMessages(c.id))
+        );
+        const loadedMsgs: CommunityMessage[] = [];
+        msgResults.forEach((r) => {
+          if (r.status === 'fulfilled') {
+            loadedMsgs.push(...r.value.messages.map(mapBackendMessage));
+          }
+        });
+        if (loadedMsgs.length > 0) {
+          setCommunityMessages(loadedMsgs);
+        }
+      }
+      if (doubtsRes.status === 'fulfilled') {
+        setDoubts(doubtsRes.value.doubts.map(mapBackendDoubt));
+      }
+      if (notesRes.status === 'fulfilled') {
+        setNotes(notesRes.value.notes.map(mapBackendNote));
+      }
+      if (notifRes.status === 'fulfilled') {
+        setNotifications(notifRes.value.notifications.map(mapBackendNotification));
+      }
+      if (creativeRes.status === 'fulfilled') {
+        setOpenMic(creativeRes.value.entries.map(mapBackendOpenMic));
+      }
+
+      if (isAdminRole(activeRole)) {
+        const [studentsRes, reportsRes, dictRes, appealsRes, logsRes] =
+          await Promise.allSettled([
+            apiClient.listStudents(),
+            apiClient.listReports(),
+            apiClient.listDictionary(),
+            apiClient.listAppeals(),
+            apiClient.listAuditLogs(),
+          ]);
+        if (studentsRes.status === 'fulfilled') {
+          setStudentDirectory(studentsRes.value.students.map(mapBackendUser));
+        }
+        if (reportsRes.status === 'fulfilled') {
+          setReports(reportsRes.value.reports.map(mapBackendReport));
+        }
+        if (dictRes.status === 'fulfilled') {
+          setKeywords(dictRes.value.keywords.map(mapBackendKeyword));
+        }
+        if (appealsRes.status === 'fulfilled') {
+          setAppeals(appealsRes.value.appeals.map(mapBackendAppeal));
+        }
+        if (logsRes.status === 'fulfilled') {
+          setAuditLogs(logsRes.value.logs.map(mapBackendAuditLog));
+        }
+      }
+    } catch (err) {
+      setBackendError(err instanceof Error ? err.message : 'Failed to sync with DLink backend.');
+    } finally {
+      setBackendLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    const token = authStorage.getToken();
+    if (!isBackendConfigured() || !token) return;
+
+    let cancelled = false;
+    apiClient
+      .getMe()
+      .then((res) => {
+        if (cancelled) return;
+        const mapped = mapBackendUser(res.user);
+        authStorage.setSession(token, mapped.role);
+        setSessionRole(mapped.role);
+        setStoredUser(mapped);
+
+        realtimeClient.connect(token, {
+          onMessage: (payload) => {
+            setCommunityMessages((prev) => {
+              if (prev.some((m) => m.id === payload.id)) return prev;
+              return [...prev, mapBackendMessage(payload)];
+            });
+          },
+          onError: (msg) => setBackendError(msg),
+        });
+
+        hydrateFromBackend(mapped.role, mapped.id);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        authStorage.clearSession();
+        realtimeClient.disconnect();
+        setSessionRole('student');
+      });
+
+    return () => {
+      cancelled = true;
+      realtimeClient.disconnect();
+    };
+  }, [hydrateFromBackend]);
 
   const showToast = (text: string, tone: ToastMessage['tone'] = 'success') => {
     const id = String(Date.now());
@@ -331,9 +468,38 @@ export function App() {
         };
       })
     );
+    if (hasBackendAuth()) {
+      apiClient.reactPost(postId, reaction).catch((err) => {
+        showToast(err instanceof Error ? err.message : 'Reaction failed', 'warning');
+      });
+    }
   };
 
   const handleEditPost = (postId: string, nextTitle: string | undefined, nextContent: string) => {
+    if (hasBackendAuth()) {
+      apiClient
+        .editPost(postId, { title: nextTitle, content: nextContent })
+        .then((res) => {
+          setPosts((prev) =>
+            prev.map((p) =>
+              p.id === postId
+                ? {
+                    ...p,
+                    title: nextTitle,
+                    content: nextContent,
+                    moderationStatus: (res.post.moderationStatus.toLowerCase()) as ModerationStatus,
+                  }
+                : p
+            )
+          );
+          showToast(
+            res.heldForReview ? 'Updated post held for moderation review.' : 'Post updated!',
+            res.heldForReview ? 'warning' : 'success'
+          );
+        })
+        .catch((err) => showToast(err instanceof Error ? err.message : 'Failed to edit post', 'warning'));
+      return;
+    }
     const modCheck = checkContentModeration(`${nextTitle ?? ''} ${nextContent}`, enabledKeywordWords);
     setPosts((prev) =>
       prev.map((p) =>
@@ -354,16 +520,42 @@ export function App() {
   };
 
   const handleDeletePost = (postId: string) => {
+    if (hasBackendAuth()) {
+      apiClient
+        .deletePost(postId)
+        .then(() => {
+          setPosts((prev) => prev.filter((p) => p.id !== postId));
+          showToast('Post deleted', 'info');
+        })
+        .catch((err) => {
+          showToast(err instanceof Error ? err.message : 'Failed to delete post', 'warning');
+        });
+      return;
+    }
     setPosts((prev) => prev.filter((p) => p.id !== postId));
-    showToast('Post deleted', 'info');
+    showToast('Post deleted (demo mode)', 'info');
   };
 
   const handleToggleBookmark = (postId: string) => {
+    if (hasBackendAuth()) {
+      apiClient
+        .toggleBookmark(postId)
+        .then((res) => {
+          setPosts((prev) =>
+            prev.map((p) => (p.id === postId ? { ...p, bookmarked: res.bookmarked } : p))
+          );
+          showToast(res.bookmarked ? 'Saved to bookmarks' : 'Removed from bookmarks', 'info');
+        })
+        .catch((err) => {
+          showToast(err instanceof Error ? err.message : 'Bookmark update failed', 'warning');
+        });
+      return;
+    }
     setPosts((prev) =>
       prev.map((p) => {
         if (p.id !== postId) return p;
         const nextSaved = !p.bookmarked;
-        showToast(nextSaved ? 'Saved to bookmarks' : 'Removed from bookmarks', 'info');
+        showToast(nextSaved ? 'Saved to bookmarks (demo)' : 'Removed from bookmarks (demo)', 'info');
         return { ...p, bookmarked: nextSaved };
       })
     );
@@ -380,6 +572,18 @@ export function App() {
   };
 
   const handleVotePoll = (postId: string, optionId: string) => {
+    if (hasBackendAuth()) {
+      apiClient
+        .votePoll(postId, optionId)
+        .then((res) => {
+          setPosts((prev) =>
+            prev.map((p) => (p.id === postId ? { ...p, poll: res.poll } : p))
+          );
+          showToast('Vote recorded!');
+        })
+        .catch((err) => showToast(err instanceof Error ? err.message : 'Poll vote failed', 'warning'));
+      return;
+    }
     setPosts((prev) =>
       prev.map((p) => {
         if (p.id !== postId || !p.poll) return p;
@@ -399,7 +603,7 @@ export function App() {
         };
       })
     );
-    showToast('Vote recorded!');
+    showToast('Vote recorded (demo mode)!');
   };
 
   const handleAddComment = (postId: string, content: string, isAnonymous: boolean) => {
@@ -441,6 +645,22 @@ export function App() {
         p.id === postId ? { ...p, comments: [...p.comments, newComment] } : p
       )
     );
+    if (hasBackendAuth()) {
+      apiClient
+        .addComment(postId, { content, isAnonymous })
+        .then((res) => {
+          showToast(
+            res.heldForReview
+              ? 'Comment held for moderation review.'
+              : isAnonymous
+                ? 'Anonymous comment added'
+                : 'Comment posted',
+            res.heldForReview ? 'warning' : 'success'
+          );
+        })
+        .catch((err) => showToast(err instanceof Error ? err.message : 'Comment failed', 'warning'));
+      return;
+    }
     showToast(
       modCheck.flagged
         ? 'Comment held for moderation review.'
@@ -504,6 +724,18 @@ export function App() {
           : p
       )
     );
+    if (hasBackendAuth()) {
+      apiClient
+        .addComment(postId, { content, isAnonymous, parentId: parentCommentId })
+        .then((res) => {
+          showToast(
+            res.heldForReview ? 'Reply held for moderation review.' : 'Reply posted',
+            res.heldForReview ? 'warning' : 'success'
+          );
+        })
+        .catch((err) => showToast(err instanceof Error ? err.message : 'Reply failed', 'warning'));
+      return;
+    }
     showToast(
       modCheck.flagged ? 'Reply held for moderation review.' : 'Reply posted',
       modCheck.flagged ? 'warning' : 'success'
@@ -511,6 +743,7 @@ export function App() {
   };
 
   const handleToggleCommentLike = (postId: string, commentId: string) => {
+    const prevPosts = posts;
     setPosts((prev) =>
       prev.map((p) =>
         p.id === postId
@@ -529,9 +762,68 @@ export function App() {
           : p
       )
     );
+    if (hasBackendAuth()) {
+      apiClient
+        .toggleCommentLike(postId, commentId)
+        .then((res) => {
+          setPosts((prev) =>
+            prev.map((p) =>
+              p.id === postId
+                ? {
+                    ...p,
+                    comments: p.comments.map((c) =>
+                      c.id === commentId
+                        ? { ...c, likedByMe: res.liked, likes: res.likes }
+                        : c
+                    ),
+                  }
+                : p
+            )
+          );
+        })
+        .catch((err) => {
+          setPosts(prevPosts);
+          showToast(err instanceof Error ? err.message : 'Comment like failed', 'warning');
+        });
+    }
   };
 
   const handlePublishPost = (newPost: CommunityPost) => {
+    if (hasBackendAuth()) {
+      apiClient
+        .createPost({
+          communityId: newPost.communityId,
+          category: newPost.category,
+          isAnonymous: newPost.isAnonymous,
+          title: newPost.title,
+          content: newPost.content,
+          imageUrls: newPost.imageUrls ?? (newPost.imageUrl ? [newPost.imageUrl] : []),
+          tags: newPost.tags,
+          pollJson: newPost.poll ? (newPost.poll as unknown as Record<string, unknown>) : null,
+        })
+        .then((res) => {
+          setPosts((prev) => [
+            {
+              ...newPost,
+              id: res.post.id,
+              isOwnPost: true,
+              moderationStatus: (res.post.moderationStatus.toLowerCase()) as ModerationStatus,
+            },
+            ...prev,
+          ]);
+          showToast(
+            res.heldForReview
+              ? 'Content matched restricted terms and was held for Admin Review.'
+              : newPost.isAnonymous
+                ? 'Published anonymously — identity hidden from students'
+                : 'Published to DLink!',
+            res.heldForReview ? 'warning' : 'success'
+          );
+        })
+        .catch((err) => showToast(err instanceof Error ? err.message : 'Failed to publish post', 'warning'));
+      return;
+    }
+
     const modCheck = checkContentModeration(
       `${newPost.title ?? ''} ${newPost.content}`,
       enabledKeywordWords
@@ -593,6 +885,17 @@ export function App() {
       ...prev,
     ]);
 
+    if (hasBackendAuth()) {
+      apiClient
+        .reportPost(post.id, reason)
+        .then((res) => {
+          setReports((prev) => [mapBackendReport(res.report), ...prev]);
+          showToast('Report submitted to Campus Moderation Queue', 'warning');
+        })
+        .catch((err) => showToast(err instanceof Error ? err.message : 'Report failed', 'warning'));
+      return;
+    }
+
     showToast('Report submitted to Campus Moderation Queue', 'warning');
   };
 
@@ -607,6 +910,11 @@ export function App() {
       prev.map((c) => {
         if (c.id !== communityId) return c;
         const nextJoined = !c.isJoined;
+        if (nextJoined) {
+          realtimeClient.joinCommunity(communityId);
+        } else {
+          realtimeClient.leaveCommunity(communityId);
+        }
         showToast(nextJoined ? `Joined ${c.name}` : `Left ${c.name}`, 'info');
         return {
           ...c,
@@ -615,6 +923,25 @@ export function App() {
         };
       })
     );
+    if (hasBackendAuth()) {
+      apiClient
+        .toggleJoinCommunity(communityId)
+        .then((res) => {
+          if (res.joined) {
+            apiClient
+              .listCommunityMessages(communityId)
+              .then((mRes) => {
+                const mapped = mRes.messages.map(mapBackendMessage);
+                setCommunityMessages((prev) => {
+                  const others = prev.filter((m) => m.communityId !== communityId);
+                  return [...others, ...mapped];
+                });
+              })
+              .catch(() => {});
+          }
+        })
+        .catch((err) => showToast(err instanceof Error ? err.message : 'Failed to update membership', 'warning'));
+    }
   };
 
   const handleSendCommunityMessage = (
@@ -625,6 +952,52 @@ export function App() {
     fileName?: string,
     imageUrl?: string
   ) => {
+    if (hasBackendAuth()) {
+      apiClient
+        .sendCommunityMessage(communityId, {
+          text,
+          isAnonymous,
+          imageUrl,
+          fileName,
+          replyToId: replyTo?.id,
+        })
+        .then((res) => {
+          if (res.heldForReview) {
+            showToast('Message matched restricted terms and was held for review.', 'warning');
+            return;
+          }
+          setCommunityMessages((prev) => {
+            if (prev.some((m) => m.id === res.id)) return prev;
+            return [
+              ...prev,
+              {
+                id: res.id,
+                communityId,
+                author: isAnonymous
+                  ? undefined
+                  : {
+                      id: user.id,
+                      displayName: user.displayName,
+                      initials: user.initials,
+                      avatarColor: user.avatarColor,
+                    },
+                isAnonymous,
+                text,
+                imageUrl,
+                fileName,
+                replyTo,
+                reactions: {},
+                moderationStatus: 'published',
+                reportedBy: [],
+                timestamp: 'Just now',
+              },
+            ];
+          });
+        })
+        .catch((err) => showToast(err instanceof Error ? err.message : 'Message failed', 'warning'));
+      return;
+    }
+
     const modCheck = checkContentModeration(text, enabledKeywordWords);
     const msg: CommunityMessage = {
       id: `msg-${Date.now()}`,
@@ -655,6 +1028,7 @@ export function App() {
   };
 
   const handleReactCommunityMessage = (messageId: string, emoji: string) => {
+    const target = communityMessages.find((m) => m.id === messageId);
     setCommunityMessages((prev) =>
       prev.map((m) =>
         m.id === messageId
@@ -662,6 +1036,9 @@ export function App() {
           : m
       )
     );
+    if (hasBackendAuth() && target) {
+      apiClient.reactCommunityMessage(target.communityId, messageId, emoji).catch(() => {});
+    }
   };
 
   const handleReportCommunityMessage = (message: CommunityMessage) => {
@@ -700,6 +1077,11 @@ export function App() {
     setPosts((prev) =>
       prev.map((p) => (p.id === postId ? { ...p, moderationStatus: status } : p))
     );
+    if (hasBackendAuth()) {
+      apiClient.moderatePost(postId, status).catch((err) => {
+        showToast(err instanceof Error ? err.message : 'Moderation failed', 'warning');
+      });
+    }
     appendAuditLog(
       status === 'published' ? 'POST_APPROVED' : 'POST_REMOVED',
       postId,
@@ -713,6 +1095,9 @@ export function App() {
     setNotes((prev) =>
       prev.map((n) => (n.id === noteId ? { ...n, downloads: n.downloads + 1 } : n))
     );
+    if (hasBackendAuth()) {
+      apiClient.downloadNote(noteId).catch(() => {});
+    }
     if (target) {
       const blob = new Blob(
         [`${target.title}\nSubject: ${target.subject} (${target.semester})\n\n${target.previewText}`],
@@ -742,7 +1127,6 @@ export function App() {
     setAppeals([]);
     setDoubts(INITIAL_DOUBTS);
     setNotes(INITIAL_NOTES);
-    setEvents(INITIAL_EVENTS);
     setOpenMic(INITIAL_OPEN_MIC);
     setNotifications(INITIAL_NOTIFICATIONS);
     setReports(INITIAL_REPORTS);
@@ -766,8 +1150,18 @@ export function App() {
             try {
               const res = await apiClient.adminLogin(regNo, password);
               authStorage.setSession(res.token, res.user.role);
-              setSessionRole(res.user.role);
-              setStoredUser((prev) => ({ ...prev, ...res.user }));
+              const mappedUser = mapBackendUser(res.user);
+              setSessionRole(mappedUser.role);
+              setStoredUser(mappedUser);
+              realtimeClient.connect(res.token, {
+                onMessage: (payload) => {
+                  setCommunityMessages((prev) => {
+                    if (prev.some((m) => m.id === payload.id)) return prev;
+                    return [...prev, mapBackendMessage(payload)];
+                  });
+                },
+              });
+              hydrateFromBackend(mappedUser.role, mappedUser.id);
               if (!res.mustChangePassword) {
                 navigate('admin', undefined, true);
               }
@@ -803,6 +1197,56 @@ export function App() {
   const savedCount =
     posts.filter((p) => p.bookmarked).length + notes.filter((n) => n.saved).length;
 
+  const handleGoogleSignIn = async (idToken: string) => {
+    if (!isBackendConfigured()) {
+      showToast('Backend API URL is not configured (set VITE_API_URL).', 'warning');
+      return;
+    }
+    try {
+      const res = await apiClient.googleSignIn(idToken);
+      authStorage.setSession(res.token, res.user.role);
+      const mapped = mapBackendUser(res.user);
+      setSessionRole(mapped.role);
+      setStoredUser(mapped);
+      realtimeClient.connect(res.token, {
+        onMessage: (payload) => {
+          setCommunityMessages((prev) => {
+            if (prev.some((m) => m.id === payload.id)) return prev;
+            return [...prev, mapBackendMessage(payload)];
+          });
+        },
+        onError: (msg) => setBackendError(msg),
+      });
+      hydrateFromBackend(mapped.role, mapped.id);
+      showToast(`Signed in as ${mapped.displayName}`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Google Sign-In failed', 'warning');
+    }
+  };
+
+  if (hasBackendAuth() && user.role === 'student' && !user.onboardingCompleted) {
+    return (
+      <>
+        <OnboardingPage
+          user={user}
+          onCompleted={(updated) => {
+            const mapped = mapBackendUser(updated);
+            setStoredUser(mapped);
+            hydrateFromBackend(mapped.role, mapped.id);
+            showToast('Welcome to DLink! Registration complete.');
+          }}
+          onSignOut={() => {
+            authStorage.clearSession();
+            realtimeClient.disconnect();
+            setSessionRole('student');
+            navigate('home', undefined, true);
+          }}
+        />
+        <ToastBanner toast={toast} onDismiss={() => setToast(null)} />
+      </>
+    );
+  }
+
   return (
     <AppLayout
       activeSection={activeSection}
@@ -810,13 +1254,41 @@ export function App() {
       user={user}
       unreadNotifications={unreadNotifications}
       savedCount={savedCount}
+      isAuthenticated={hasBackendAuth()}
+      onGoogleSignIn={handleGoogleSignIn}
       onSignOut={() => {
         authStorage.clearSession();
+        realtimeClient.disconnect();
+        ['dlink_v1_qotd', 'dlink_v1_memes', 'dlink_v1_battles'].forEach((k) => {
+          try {
+            window.localStorage.removeItem(k);
+          } catch {
+            // ignore storage errors
+          }
+        });
         setSessionRole('student');
+        setStoredUser(CURRENT_USER);
+        setPosts(INITIAL_POSTS);
+        setOpenMic(INITIAL_OPEN_MIC);
         navigate('home', undefined, true);
         showToast('Signed out', 'info');
       }}
     >
+      {!hasBackendAuth() && (
+        <div className="mb-3 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
+          Offline Demo Mode — sample data is stored locally in this browser. Sign in via your <span className="font-semibold">@srmapu.edu.in</span> Google account in the profile menu to persist to the backend.
+        </div>
+      )}
+      {backendLoading && (
+        <div className="mb-3 rounded-xl border border-sky-200 bg-sky-50 px-3 py-2 text-xs text-sky-800">
+          Syncing campus data from DLink backend...
+        </div>
+      )}
+      {backendError && (
+        <div className="mb-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+          Backend sync notice: {backendError}
+        </div>
+      )}
       {activeSection === 'home' && (
         <HomePage
           user={user}
@@ -850,6 +1322,23 @@ export function App() {
           messages={communityMessages}
           onToggleJoinCommunity={handleToggleJoinCommunity}
           onCreateCommunity={(comm) => {
+            if (hasBackendAuth()) {
+              apiClient
+                .createCommunity({
+                  name: comm.name,
+                  description: comm.description,
+                  category: comm.category,
+                  rules: comm.rules,
+                })
+                .then((res) => {
+                  const mapped = mapBackendCommunity(res.community);
+                  setCommunities((prev) => [mapped, ...prev]);
+                  realtimeClient.joinCommunity(mapped.id);
+                  showToast(`Community "${mapped.name}" created!`);
+                })
+                .catch((err) => showToast(err instanceof Error ? err.message : 'Create community failed', 'warning'));
+              return;
+            }
             setCommunities((prev) => [comm, ...prev]);
             showToast(`Community "${comm.name}" created!`);
           }}
@@ -857,9 +1346,13 @@ export function App() {
           onReactCommunityMessage={handleReactCommunityMessage}
           onReportCommunityMessage={handleReportCommunityMessage}
           onDeleteCommunityMessage={(msgId) => {
+            const target = communityMessages.find((m) => m.id === msgId);
             setCommunityMessages((prev) =>
               prev.map((m) => (m.id === msgId ? { ...m, moderationStatus: 'removed' } : m))
             );
+            if (hasBackendAuth() && target) {
+              apiClient.deleteCommunityMessage(target.communityId, msgId).catch(() => {});
+            }
             appendAuditLog('MESSAGE_REMOVED', msgId, 'Removed community chat message');
             showToast('Message removed by moderator', 'warning');
           }}
@@ -891,10 +1384,68 @@ export function App() {
           doubts={doubts}
           notes={notes}
           onAddDoubt={(d) => {
+            if (hasBackendAuth()) {
+              apiClient
+                .createDoubt({
+                  subject: d.subject,
+                  department: d.department,
+                  semester: d.semester,
+                  category: d.category,
+                  title: d.title,
+                  details: d.details,
+                  isAnonymous: d.isAnonymous,
+                })
+                .then((res) => {
+                  setDoubts((prev) => [mapBackendDoubt(res.doubt), ...prev]);
+                  showToast(d.isAnonymous ? 'Doubt posted anonymously!' : 'Doubt posted!');
+                })
+                .catch((err) => showToast(err instanceof Error ? err.message : 'Failed to post doubt', 'warning'));
+              return;
+            }
             setDoubts((prev) => [d, ...prev]);
             showToast(d.isAnonymous ? 'Doubt posted anonymously!' : 'Doubt posted!');
           }}
           onAddDoubtAnswer={(doubtId, content, isAnonymous) => {
+            if (hasBackendAuth()) {
+              apiClient
+                .addDoubtAnswer(doubtId, { content, isAnonymous })
+                .then((res) => {
+                  const a = res.answer;
+                  setDoubts((prev) =>
+                    prev.map((d) =>
+                      d.id === doubtId
+                        ? {
+                            ...d,
+                            answers: [
+                              ...d.answers,
+                              {
+                                id: a.id,
+                                isAnonymous,
+                                author: isAnonymous
+                                  ? undefined
+                                  : {
+                                      id: user.id,
+                                      name: user.displayName,
+                                      handle: user.handle,
+                                      avatarColor: user.avatarColor,
+                                      initials: user.initials,
+                                      department: user.department,
+                                      year: user.year,
+                                      verified: true,
+                                    },
+                                content: a.content,
+                                timestamp: 'Just now',
+                                upvotes: a.upvotes ?? 0,
+                              },
+                            ],
+                          }
+                        : d
+                    )
+                  );
+                })
+                .catch((err) => showToast(err instanceof Error ? err.message : 'Answer failed', 'warning'));
+              return;
+            }
             setDoubts((prev) =>
               prev.map((d) =>
                 d.id === doubtId
@@ -930,6 +1481,9 @@ export function App() {
             );
           }}
           onUpvoteAnswer={(doubtId, answerId) => {
+            if (hasBackendAuth()) {
+              apiClient.upvoteDoubtAnswer(doubtId, answerId).catch(() => {});
+            }
             setDoubts((prev) =>
               prev.map((d) =>
                 d.id === doubtId
@@ -950,6 +1504,9 @@ export function App() {
             );
           }}
           onMarkUsefulAnswer={(doubtId, answerId) => {
+            if (hasBackendAuth()) {
+              apiClient.acceptDoubtAnswer(doubtId, answerId).catch(() => {});
+            }
             setDoubts((prev) =>
               prev.map((d) =>
                 d.id === doubtId
@@ -967,6 +1524,18 @@ export function App() {
             showToast('Marked as useful answer!');
           }}
           onToggleDoubtSolved={(doubtId) => {
+            if (hasBackendAuth()) {
+              apiClient
+                .toggleDoubtSolved(doubtId)
+                .then((res) => {
+                  setDoubts((prev) =>
+                    prev.map((d) => (d.id === doubtId ? { ...d, solved: res.solved } : d))
+                  );
+                  showToast(res.solved ? 'Doubt marked as solved!' : 'Doubt reopened', 'info');
+                })
+                .catch((err) => showToast(err instanceof Error ? err.message : 'Failed to update doubt status', 'warning'));
+              return;
+            }
             setDoubts((prev) =>
               prev.map((d) => (d.id === doubtId ? { ...d, solved: !d.solved } : d))
             );
@@ -979,74 +1548,84 @@ export function App() {
           }}
           onDownloadNote={handleDownloadNote}
           onReportNote={(note) => {
-            setReports((prev) => [
-              {
-                id: `rep-note-${Date.now()}`,
-                targetType: 'Resource',
-                targetId: note.id,
-                targetSnippet: `${note.title} (${note.subject})`,
-                reason: 'Reported Study Hub resource',
-                reportedAt: 'Just now',
-                status: 'Pending',
-                isAnonymousTarget: false,
-              },
-              ...prev,
-            ]);
+            if (hasBackendAuth()) {
+              apiClient
+                .reportNote(note.id, 'Reported Study Hub resource')
+                .then((res) => setReports((prev) => [mapBackendReport(res.report), ...prev]))
+                .catch(() => {});
+            } else {
+              setReports((prev) => [
+                {
+                  id: `rep-note-${Date.now()}`,
+                  targetType: 'Resource',
+                  targetId: note.id,
+                  targetSnippet: `${note.title} (${note.subject})`,
+                  reason: 'Reported Study Hub resource',
+                  reportedAt: 'Just now',
+                  status: 'Pending',
+                  isAnonymousTarget: false,
+                },
+                ...prev,
+              ]);
+            }
             showToast('Resource reported to moderation queue', 'warning');
           }}
           onAddNote={(note) => {
+            if (hasBackendAuth()) {
+              apiClient
+                .createNote({
+                  title: note.title,
+                  subject: note.subject,
+                  department: note.department,
+                  semester: note.semester,
+                  description: note.description,
+                  fileType: note.fileType,
+                  fileUrl: note.fileUrl,
+                  previewText: note.previewText,
+                })
+                .then((res) => {
+                  setNotes((prev) => [mapBackendNote(res.note), ...prev]);
+                  showToast('Note uploaded to Study Hub!');
+                })
+                .catch((err) => showToast(err instanceof Error ? err.message : 'Note upload failed', 'warning'));
+              return;
+            }
             setNotes((prev) => [note, ...prev]);
             showToast('Note uploaded to Study Hub!');
           }}
         />
       )}
 
-      {activeSection === 'discover' && (
-        <DiscoverPage
+      {activeSection === 'fun-zone' && (
+        <FunZonePage
           user={user}
-          initialMode={subTabHint}
-          events={events}
           openMic={openMic}
-          onToggleEventInterest={(eventId) => {
-            setEvents((prev) =>
-              prev.map((ev) =>
-                ev.id === eventId
-                  ? {
-                      ...ev,
-                      interested: !ev.interested,
-                      interestedCount: ev.interested
-                        ? Math.max(0, (ev.interestedCount ?? 1) - 1)
-                        : (ev.interestedCount ?? 0) + 1,
-                    }
-                  : ev
-              )
-            );
-          }}
-          onToggleEventReminder={(eventId) => {
-            setEvents((prev) =>
-              prev.map((ev) => {
-                if (ev.id !== eventId) return ev;
-                const next = !ev.reminderSet;
-                showToast(next ? `Reminder set for ${ev.title}` : 'Reminder removed', 'info');
-                return { ...ev, reminderSet: next };
-              })
-            );
-          }}
-          onAddEvent={(ev) => {
-            setEvents((prev) => [ev, ...prev]);
-            appendAuditLog('EVENT_CREATED', ev.id, `Published event: ${ev.title}`);
-            showToast('Event added to Campus Calendar!');
-          }}
-          onDeleteEvent={(eventId) => {
-            setEvents((prev) => prev.filter((e) => e.id !== eventId));
-            appendAuditLog('EVENT_DELETED', eventId, 'Deleted calendar event');
-            showToast('Event removed', 'info');
-          }}
           onAddOpenMic={(entry) => {
+            if (hasBackendAuth()) {
+              apiClient
+                .createCreativeEntry({
+                  kind: entry.kind,
+                  title: entry.title,
+                  content: entry.content,
+                  imageUrl: entry.imageUrl,
+                  isAnonymous: entry.isAnonymous,
+                })
+                .then((res) => {
+                  setOpenMic((prev) => [mapBackendOpenMic(res.entry), ...prev]);
+                  showToast(
+                    res.heldForReview
+                      ? 'Submission held for moderation review.'
+                      : 'Shared to Creative Corner!'
+                  );
+                })
+                .catch((err) => showToast(err instanceof Error ? err.message : 'Creative submit failed', 'warning'));
+              return;
+            }
             setOpenMic((prev) => [entry, ...prev]);
-            showToast('Shared to Creative Corner!');
+            showToast('Shared to Creative Corner (demo mode)!');
           }}
           onToggleOpenMicLike={(entryId) => {
+            const prevSnapshot = openMic;
             setOpenMic((prev) =>
               prev.map((e) =>
                 e.id === entryId
@@ -1058,6 +1637,21 @@ export function App() {
                   : e
               )
             );
+            if (hasBackendAuth()) {
+              apiClient
+                .toggleCreativeLike(entryId)
+                .then((res) => {
+                  setOpenMic((prev) =>
+                    prev.map((e) =>
+                      e.id === entryId ? { ...e, likedByMe: res.liked, likes: res.likes } : e
+                    )
+                  );
+                })
+                .catch((err) => {
+                  setOpenMic(prevSnapshot);
+                  showToast(err instanceof Error ? err.message : 'Like failed', 'warning');
+                });
+            }
           }}
           onNotify={(m) => showToast(m)}
         />
@@ -1097,6 +1691,21 @@ export function App() {
           posts={visiblePosts}
           onUpdateProfile={(next) => {
             setUser(next);
+            if (hasBackendAuth()) {
+              apiClient
+                .updateProfile({
+                  displayName: next.displayName,
+                  department: next.department,
+                  semester: next.semester,
+                  year: next.year,
+                  bio: next.bio,
+                  interests: next.interests,
+                  skills: next.skills,
+                  defaultAnonymous: next.defaultAnonymous,
+                  discoverable: next.discoverable,
+                })
+                .catch((err) => showToast(err instanceof Error ? err.message : 'Profile save failed', 'warning'));
+            }
             showToast('Profile updated');
           }}
           onToggleLike={handleToggleLike}
@@ -1113,12 +1722,18 @@ export function App() {
       {activeSection === 'notifications' && (
         <NotificationsPage
           notifications={notifications}
-          onMarkRead={(id) =>
+          onMarkRead={(id) => {
+            if (hasBackendAuth()) {
+              apiClient.markNotificationRead(id).catch(() => {});
+            }
             setNotifications((prev) =>
               prev.map((n) => (n.id === id ? { ...n, read: true } : n))
-            )
-          }
+            );
+          }}
           onMarkAllRead={() => {
+            if (hasBackendAuth()) {
+              apiClient.markAllNotificationsRead().catch(() => {});
+            }
             setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
             showToast('All notifications marked as read', 'info');
           }}
@@ -1144,7 +1759,6 @@ export function App() {
           posts={visiblePosts}
           doubts={doubts}
           studyGroups={[]}
-          events={events}
           teams={[]}
           onNavigate={navigate}
           onViewStudent={(student) => {
@@ -1160,6 +1774,21 @@ export function App() {
           blockedAuthors={blockedAuthors}
           onUpdateProfile={(next) => {
             setUser(next);
+            if (hasBackendAuth()) {
+              apiClient
+                .updateProfile({
+                  displayName: next.displayName,
+                  department: next.department,
+                  semester: next.semester,
+                  year: next.year,
+                  bio: next.bio,
+                  interests: next.interests,
+                  skills: next.skills,
+                  defaultAnonymous: next.defaultAnonymous,
+                  discoverable: next.discoverable,
+                })
+                .catch(() => {});
+            }
             showToast('Preferences saved');
           }}
           onUnblockAuthor={(authorId) => {
@@ -1182,13 +1811,18 @@ export function App() {
           students={studentDirectory}
           posts={posts}
           reports={reports}
-          events={events}
           communities={communities}
           keywords={keywords}
           auditLogs={auditLogs}
           appeals={appeals}
           onUpdateReportStatus={(id, status) => {
             const targetReport = reports.find((r) => r.id === id);
+            if (hasBackendAuth()) {
+              const apiStatus = status.toUpperCase() as 'REVIEWED' | 'RESOLVED' | 'DISMISSED';
+              apiClient.updateReportStatus(id, apiStatus).catch((err) => {
+                showToast(err instanceof Error ? err.message : 'Report update failed', 'warning');
+              });
+            }
             setReports((prev) =>
               prev.map((r) => (r.id === id ? { ...r, status } : r))
             );
@@ -1218,6 +1852,21 @@ export function App() {
               showToast('Keyword already exists', 'info');
               return;
             }
+            if (hasBackendAuth()) {
+              apiClient
+                .addKeyword({
+                  word: normalized,
+                  category,
+                  severity: severity.toUpperCase() as 'LOW' | 'MEDIUM' | 'HIGH',
+                })
+                .then((res) => {
+                  setKeywords((prev) => [mapBackendKeyword(res.keyword), ...prev]);
+                  appendAuditLog('KEYWORD_ADDED', res.keyword.id, `Added "${normalized}" (${severity})`);
+                  showToast(`Added "${normalized}" to dictionary`);
+                })
+                .catch((err) => showToast(err instanceof Error ? err.message : 'Add keyword failed', 'warning'));
+              return;
+            }
             const entry: ModerationKeyword = {
               id: `kw-${Date.now()}`,
               word: normalized,
@@ -1231,11 +1880,18 @@ export function App() {
             showToast(`Added "${normalized}" to dictionary`);
           }}
           onToggleKeyword={(id) => {
+            const target = keywords.find((k) => k.id === id);
+            if (hasBackendAuth() && target) {
+              apiClient.toggleKeyword(id, !target.isEnabled).catch(() => {});
+            }
             setKeywords((prev) =>
               prev.map((k) => (k.id === id ? { ...k, isEnabled: !k.isEnabled } : k))
             );
           }}
           onRemoveKeyword={(id) => {
+            if (hasBackendAuth()) {
+              apiClient.deleteKeyword(id).catch(() => {});
+            }
             setKeywords((prev) => prev.filter((k) => k.id !== id));
             appendAuditLog('KEYWORD_REMOVED', id, 'Removed dictionary entry');
             showToast('Keyword removed', 'info');
@@ -1251,6 +1907,17 @@ export function App() {
               )
             ).slice(0, 6000);
 
+            if (hasBackendAuth() && parsedWords.length > 0) {
+              apiClient
+                .bulkImportKeywords(parsedWords)
+                .then((res) => {
+                  apiClient.listDictionary().then((d) => setKeywords(d.keywords.map(mapBackendKeyword))).catch(() => {});
+                  showToast(`Imported ${res.added} keywords!`);
+                })
+                .catch((err) => showToast(err instanceof Error ? err.message : 'Bulk import failed', 'warning'));
+              return;
+            }
+
             const newEntries: ModerationKeyword[] = parsedWords.map((w, i) => ({
               id: `kw-csv-${Date.now()}-${i}`,
               word: w,
@@ -1265,6 +1932,18 @@ export function App() {
             showToast(`Imported ${newEntries.length} keywords!`);
           }}
           onChangeStudentRole={(studentId, nextRole) => {
+            if (hasBackendAuth()) {
+              apiClient
+                .changeStudentRole(studentId, nextRole)
+                .then(() => {
+                  setStudentDirectory((prev) =>
+                    prev.map((s) => (s.id === studentId ? { ...s, role: nextRole } : s))
+                  );
+                  showToast(`Role updated to ${nextRole}`);
+                })
+                .catch((err) => showToast(err instanceof Error ? err.message : 'Role update failed', 'warning'));
+              return;
+            }
             setStudentDirectory((prev) =>
               prev.map((s) => (s.id === studentId ? { ...s, role: nextRole } : s))
             );
@@ -1272,6 +1951,20 @@ export function App() {
             showToast(`Role updated to ${nextRole}`);
           }}
           onToggleSuspendStudent={(studentId) => {
+            const target = studentDirectory.find((s) => s.id === studentId);
+            const nextSuspend = !(target?.isSuspended);
+            if (hasBackendAuth()) {
+              apiClient
+                .toggleSuspendStudent(studentId, nextSuspend)
+                .then(() => {
+                  setStudentDirectory((prev) =>
+                    prev.map((s) => (s.id === studentId ? { ...s, isSuspended: nextSuspend } : s))
+                  );
+                  showToast('Account suspension status updated', 'warning');
+                })
+                .catch((err) => showToast(err instanceof Error ? err.message : 'Suspend failed', 'warning'));
+              return;
+            }
             setStudentDirectory((prev) =>
               prev.map((s) =>
                 s.id === studentId ? { ...s, isSuspended: !s.isSuspended } : s
@@ -1281,16 +1974,23 @@ export function App() {
             showToast('Account suspension status updated', 'warning');
           }}
           onResolveAppeal={(appealId, status) => {
+            if (hasBackendAuth()) {
+              apiClient
+                .resolveAppeal(appealId, status)
+                .then(() => {
+                  setAppeals((prev) =>
+                    prev.map((a) => (a.id === appealId ? { ...a, status } : a))
+                  );
+                  showToast(`Appeal ${status.toLowerCase()}`, 'info');
+                })
+                .catch((err) => showToast(err instanceof Error ? err.message : 'Resolve appeal failed', 'warning'));
+              return;
+            }
             setAppeals((prev) =>
               prev.map((a) => (a.id === appealId ? { ...a, status } : a))
             );
             appendAuditLog('APPEAL_RESOLVED', appealId, `Appeal marked ${status}`);
             showToast(`Appeal ${status.toLowerCase()}`, 'info');
-          }}
-          onAddEvent={(ev) => {
-            setEvents((prev) => [ev, ...prev]);
-            appendAuditLog('EVENT_CREATED', ev.id, `Published event: ${ev.title}`);
-            showToast('Campus event published!');
           }}
           onBroadcastAnnouncement={(title, content) => {
             const ann: CommunityPost = {

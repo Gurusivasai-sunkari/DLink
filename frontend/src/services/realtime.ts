@@ -1,0 +1,87 @@
+import { io, type Socket } from 'socket.io-client';
+import { getApiBaseUrl } from './api';
+
+export interface RealtimeMessagePayload {
+  id: string;
+  communityId: string;
+  isAnonymous: boolean;
+  author: { id: string; displayName: string } | null;
+  text: string;
+  imageUrl?: string | null;
+  fileName?: string | null;
+  createdAt: string;
+}
+
+class RealtimeService {
+  private socket: Socket | null = null;
+  private joinedRooms = new Set<string>();
+
+  connect(
+    token: string,
+    handlers: {
+      onMessage: (msg: RealtimeMessagePayload) => void;
+      onError?: (message: string) => void;
+      onConnectChange?: (connected: boolean) => void;
+    }
+  ): void {
+    const baseUrl = getApiBaseUrl();
+    if (!baseUrl || !token) return;
+
+    this.disconnect();
+
+    const sock = io(baseUrl, {
+      auth: { token },
+      transports: ['websocket', 'polling'],
+      reconnection: true,
+      reconnectionAttempts: 5,
+      reconnectionDelay: 1500,
+    });
+
+    sock.on('connect', () => {
+      handlers.onConnectChange?.(true);
+      this.joinedRooms.forEach((communityId) => {
+        sock.emit('community:join', communityId);
+      });
+    });
+
+    sock.on('disconnect', () => {
+      handlers.onConnectChange?.(false);
+    });
+
+    sock.on('connect_error', (err) => {
+      handlers.onConnectChange?.(false);
+      handlers.onError?.(err?.message || 'Realtime connection failed');
+    });
+
+    sock.on('community:message', (payload: RealtimeMessagePayload) => {
+      handlers.onMessage(payload);
+    });
+
+    this.socket = sock;
+  }
+
+  joinCommunity(communityId: string): void {
+    this.joinedRooms.add(communityId);
+    if (this.socket?.connected) {
+      this.socket.emit('community:join', communityId);
+    }
+  }
+
+  leaveCommunity(communityId: string): void {
+    this.joinedRooms.delete(communityId);
+    if (this.socket?.connected) {
+      this.socket.emit('community:leave', communityId);
+    }
+  }
+
+  disconnect(): void {
+    if (this.socket) {
+      this.socket.removeAllListeners();
+      this.socket.disconnect();
+      this.socket = null;
+    }
+    this.joinedRooms.clear();
+  }
+}
+
+export const realtimeClient = new RealtimeService();
