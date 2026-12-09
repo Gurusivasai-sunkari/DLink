@@ -1,36 +1,40 @@
-export type UserRole = 'student' | 'admin';
+export type UserRole =
+  | 'student'
+  | 'community_moderator'
+  | 'moderator'
+  | 'admin'
+  | 'super_admin';
 
+/**
+ * V1 Primary Navigation: ONLY 4 primary tabs (home, communities, study-hub, discover)
+ * plus secondary views (saved, profile, notifications, search, settings, admin, admin-login).
+ * Calendar is integrated inside Discover.
+ */
 export type NavSection =
   | 'home'
   | 'communities'
   | 'study-hub'
   | 'discover'
-  | 'calendar'
-  | 'admin'
   | 'saved'
   | 'profile'
   | 'notifications'
   | 'search'
   | 'settings'
-  | 'access-denied'
-  | 'dev-admin';
+  | 'admin'
+  | 'admin-login'
+  | 'access-denied';
 
 export type PostCategory =
   | 'campus_voice'
   | 'opinion'
   | 'confession'
   | 'experience'
+  | 'question'
   | 'poll';
 
-export type ModerationStatus = 'published' | 'pending_review' | 'removed';
+export type ReactionType = 'like' | 'love' | 'laugh' | 'interesting' | 'support';
 
-export type CampusMood =
-  | 'Happy'
-  | 'Excited'
-  | 'Chill'
-  | 'Tired'
-  | 'Stressed'
-  | 'Motivated';
+export type ModerationStatus = 'published' | 'pending_review' | 'removed';
 
 export interface PublicAuthor {
   id: string;
@@ -46,8 +50,8 @@ export interface PublicAuthor {
 export interface PostComment {
   id: string;
   isAnonymous: boolean;
-  /** Stored for authorized admin moderation visibility only; never exposed publicly */
-  realAuthorId: string;
+  /** Only populated for authorized admin moderation; omitted for students on anonymous content */
+  realAuthorId?: string;
   author?: PublicAuthor;
   replyToAuthor?: string;
   content: string;
@@ -77,26 +81,43 @@ export interface PollData {
 export interface CommunityPost {
   id: string;
   communityId?: string;
+  communityName?: string;
   category: PostCategory;
   isAnonymous: boolean;
-  /** Stored for authorized admin moderation visibility only; never exposed in student UI */
-  realAuthorId: string;
+  /** Only populated for authorized admin moderation or author's own edit check */
+  realAuthorId?: string;
+  isOwnPost?: boolean;
   /** Only populated/rendered when isAnonymous is false */
   author?: PublicAuthor;
   title?: string;
   content: string;
   imageUrl?: string;
+  imageUrls?: string[];
   tags: string[];
   timestamp: string;
   createdAtMs: number;
   likes: number;
   likedByMe?: boolean;
+  reactions?: Partial<Record<ReactionType, number>>;
+  myReaction?: ReactionType | null;
   bookmarked?: boolean;
   shares: number;
   poll?: PollData;
   comments: PostComment[];
   moderationStatus: ModerationStatus;
   reportedBy: string[];
+  isAnnouncement?: boolean;
+}
+
+export interface CommunityMember {
+  id: string;
+  name: string;
+  handle: string;
+  initials: string;
+  avatarColor: string;
+  department: string;
+  year: string;
+  role: 'member' | 'moderator';
 }
 
 export interface Community {
@@ -104,8 +125,13 @@ export interface Community {
   name: string;
   description: string;
   category: 'department' | 'hostel' | 'club' | 'interest';
+  coverGradient?: string;
   memberCount: number;
   isJoined: boolean;
+  isPopular?: boolean;
+  isRecommended?: boolean;
+  rules?: string[];
+  members?: CommunityMember[];
 }
 
 export interface CommunityMessageAuthor {
@@ -118,7 +144,7 @@ export interface CommunityMessageAuthor {
 export interface CommunityMessage {
   id: string;
   communityId: string;
-  author: CommunityMessageAuthor;
+  author?: CommunityMessageAuthor;
   isAnonymous: boolean;
   text: string;
   imageUrl?: string;
@@ -137,13 +163,16 @@ export interface CommunityMessage {
 export interface ModerationKeyword {
   id: string;
   word: string;
+  category: 'harassment' | 'hate_speech' | 'profanity' | 'doxxing' | 'spam' | 'other';
   severity: 'low' | 'medium' | 'high';
+  isEnabled: boolean;
   addedAt: string;
 }
 
 export interface AuditLog {
   id: string;
   adminId: string;
+  adminName?: string;
   action: string;
   targetId: string;
   details: string;
@@ -154,13 +183,14 @@ export interface CampusEvent {
   id: string;
   title: string;
   description: string;
-  date: string;
+  date: string; // YYYY-MM-DD
   time: string;
   venue: string;
   category: 'Workshop' | 'Competition' | 'Cultural' | 'Club Event' | 'Talk' | 'Academic';
   organizer?: string;
   interestedCount?: number;
   interested?: boolean;
+  reminderSet?: boolean;
 }
 
 export interface DoubtAnswer {
@@ -186,6 +216,8 @@ export type StudyCategory =
 export interface StudyDoubt {
   id: string;
   subject: string;
+  department: string;
+  semester: string;
   category: StudyCategory;
   title: string;
   details: string;
@@ -200,12 +232,16 @@ export interface StudyNote {
   id: string;
   title: string;
   subject: string;
+  department: string;
+  semester: string;
   description: string;
   authorName: string;
   fileType: 'PDF' | 'MD' | 'Deck';
+  fileUrl?: string;
   pages: number;
   downloads: number;
   saved?: boolean;
+  reported?: boolean;
   timestamp: string;
   previewText: string;
 }
@@ -240,43 +276,6 @@ export interface SeniorQuestion {
   }[];
 }
 
-export interface TeamListing {
-  id: string;
-  title: string;
-  type: 'Hackathon' | 'Project' | 'Competition' | 'Startup Idea' | 'Creative';
-  description: string;
-  requiredSkills: string[];
-  teamSize: number;
-  membersNeeded: number;
-  postedBy: PublicAuthor;
-  timestamp: string;
-  interested?: boolean;
-}
-
-export interface LostFoundItem {
-  id: string;
-  type: 'Lost' | 'Found';
-  title: string;
-  location: string;
-  date: string;
-  description: string;
-  contactHint: string;
-  resolved?: boolean;
-}
-
-export interface CampusIdea {
-  id: string;
-  title: string;
-  description: string;
-  category: 'Campus Life' | 'Academics' | 'Food & Hostels' | 'Tech & Wi-Fi' | 'Sustainability';
-  votes: number;
-  votedByMe?: boolean;
-  status: 'Submitted' | 'Under Review' | 'In Progress' | 'Implemented';
-  isAnonymous: boolean;
-  author?: PublicAuthor;
-  timestamp: string;
-}
-
 export interface OpenMicEntry {
   id: string;
   kind: 'Poetry' | 'Story' | 'Photography' | 'Artwork' | 'Creative Writing';
@@ -292,7 +291,7 @@ export interface OpenMicEntry {
 
 export interface AppNotification {
   id: string;
-  category: 'Comments' | 'Replies' | 'Likes' | 'Polls' | 'Study Groups' | 'Events' | 'Teams' | 'Helpful Answers' | 'Community';
+  category: 'Comments' | 'Replies' | 'Likes' | 'Polls' | 'Study' | 'Events' | 'Moderation' | 'Community';
   title: string;
   body: string;
   timestamp: string;
@@ -302,7 +301,7 @@ export interface AppNotification {
 
 export interface ModerationReport {
   id: string;
-  targetType: 'Post' | 'Comment' | 'Message' | 'User';
+  targetType: 'Post' | 'Comment' | 'Message' | 'Resource' | 'User';
   targetId: string;
   targetSnippet: string;
   reason: string;
@@ -311,22 +310,33 @@ export interface ModerationReport {
   isAnonymousTarget: boolean;
 }
 
+export interface UserAppeal {
+  id: string;
+  userId: string;
+  userName: string;
+  reason: string;
+  status: 'Pending' | 'Approved' | 'Rejected';
+  createdAt: string;
+}
+
 export interface UserProfile {
   id: string;
+  email?: string;
+  registrationNumber?: string;
   displayName: string;
   role: UserRole;
   strikeCount: number;
   isSuspended: boolean;
+  mustChangePassword?: boolean;
   handle: string;
   initials: string;
   avatarColor: string;
   department: string;
+  semester?: string;
   year: string;
   bio: string;
   interests: string[];
   skills: string[];
   discoverable: boolean;
   defaultAnonymous: boolean;
-  streakDays: number;
-  selectedMood?: CampusMood;
 }

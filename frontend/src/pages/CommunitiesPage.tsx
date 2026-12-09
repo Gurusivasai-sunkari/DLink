@@ -5,12 +5,15 @@ import {
   FileText,
   Flag,
   ImagePlus,
+  Info,
+  Megaphone,
   MessageSquare,
   MoreVertical,
   Paperclip,
   Plus,
   Search,
   Send,
+  ShieldCheck,
   Users,
 } from 'lucide-react';
 import type {
@@ -20,15 +23,17 @@ import type {
   ModerationStatus,
   PostCategory,
   PublicAuthor,
+  ReactionType,
   UserProfile,
 } from '../types';
 import { isAdminRole } from '../features/auth/roleAccess';
 import { PostCard } from '../components/PostCard';
 import { IdentitySelectorPill } from '../features/anonymous-system/IdentityBadge';
+import { Modal } from '../components/Modal';
 import { cn } from '../utils/cn';
 
 type DirectoryFilter = 'all' | Community['category'];
-type DetailTab = 'posts' | 'chat';
+type DetailTab = 'posts' | 'announcements' | 'chat' | 'about' | 'members';
 
 const DIRECTORY_PILLS: { id: DirectoryFilter; label: string }[] = [
   { id: 'all', label: 'All' },
@@ -53,6 +58,7 @@ interface CommunitiesPageProps {
   communities: Community[];
   messages: CommunityMessage[];
   onToggleJoinCommunity: (communityId: string) => void;
+  onCreateCommunity: (comm: Community) => void;
   onSendCommunityMessage: (
     communityId: string,
     text: string,
@@ -63,6 +69,7 @@ interface CommunitiesPageProps {
   ) => void;
   onReactCommunityMessage: (messageId: string, emoji: string) => void;
   onReportCommunityMessage: (message: CommunityMessage) => void;
+  onDeleteCommunityMessage?: (messageId: string) => void;
   onAdminModeratePost?: (postId: string, status: ModerationStatus) => void;
   onOpenComposer: (opts?: {
     category?: PostCategory;
@@ -72,6 +79,9 @@ interface CommunitiesPageProps {
     communityName?: string;
   }) => void;
   onToggleLike: (postId: string) => void;
+  onReactPost: (postId: string, reaction: ReactionType) => void;
+  onEditPost: (postId: string, nextTitle: string | undefined, nextContent: string) => void;
+  onDeletePost: (postId: string) => void;
   onToggleBookmark: (postId: string) => void;
   onShare: (postId: string) => void;
   onVotePoll: (postId: string, optionId: string) => void;
@@ -95,12 +105,17 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
   communities,
   messages,
   onToggleJoinCommunity,
+  onCreateCommunity,
   onSendCommunityMessage,
   onReactCommunityMessage,
   onReportCommunityMessage,
+  onDeleteCommunityMessage,
   onAdminModeratePost,
   onOpenComposer,
   onToggleLike,
+  onReactPost,
+  onEditPost,
+  onDeletePost,
   onToggleBookmark,
   onShare,
   onVotePoll,
@@ -116,6 +131,12 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
   const [activeCommunityId, setActiveCommunityId] = useState<string | null>(null);
   const [detailTab, setDetailTab] = useState<DetailTab>('posts');
 
+  // Create Community Modal
+  const [createCommOpen, setCreateCommOpen] = useState(false);
+  const [newCommName, setNewCommName] = useState('');
+  const [newCommDesc, setNewCommDesc] = useState('');
+  const [newCommCat, setNewCommCat] = useState<Community['category']>('interest');
+
   // Group chat composer state
   const [chatText, setChatText] = useState('');
   const [chatAnon, setChatAnon] = useState(user.defaultAnonymous);
@@ -126,7 +147,7 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
   const [attachedImage, setAttachedImage] = useState('');
   const [openMenuMsgId, setOpenMenuMsgId] = useState<string | null>(null);
 
-  const isAdmin = isAdminRole(user.role);
+  const isStaff = isAdminRole(user.role);
 
   const activeCommunity = activeCommunityId
     ? communities.find((c) => c.id === activeCommunityId) ?? null
@@ -144,21 +165,67 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
       );
     });
 
-  // Detail view: Community Posts & Group Chat
+  const joinedList = filteredDirectory.filter((c) => c.isJoined);
+  const popularList = filteredDirectory.filter((c) => c.isPopular && !c.isJoined);
+  const otherList = filteredDirectory.filter((c) => !c.isJoined && !c.isPopular);
+
+  const handleCreateCommunity = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newCommName.trim() || !newCommDesc.trim()) return;
+    onCreateCommunity({
+      id: `comm-${Date.now()}`,
+      name: newCommName.trim(),
+      description: newCommDesc.trim(),
+      category: newCommCat,
+      coverGradient: 'from-[#1B3B82] via-[#274B9F] to-[#3B82F6]',
+      memberCount: 1,
+      isJoined: true,
+      rules: ['Be respectful to all SRM AP students.'],
+      members: [
+        {
+          id: user.id,
+          name: user.displayName,
+          handle: user.handle,
+          initials: user.initials,
+          avatarColor: user.avatarColor,
+          department: user.department,
+          year: user.year,
+          role: 'moderator',
+        },
+      ],
+    });
+    setNewCommName('');
+    setNewCommDesc('');
+    setCreateCommOpen(false);
+  };
+
+  // Dedicated Community Page View
   if (activeCommunity) {
     const communityPosts = posts
       .filter((p) => p.communityId === activeCommunity.id)
       .filter((p) =>
-        isAdmin ? p.moderationStatus !== 'removed' : p.moderationStatus === 'published'
+        isStaff ? p.moderationStatus !== 'removed' : p.moderationStatus === 'published'
       )
       .sort((a, b) => b.createdAtMs - a.createdAtMs);
 
-    // Auto-hide messages with >= 2 reports or non-published status for regular students
+    const announcementPosts = communityPosts.filter((p) => p.isAnnouncement);
+
     const communityMessages = messages.filter((m) => {
       if (m.communityId !== activeCommunity.id) return false;
-      if (isAdmin) return m.moderationStatus !== 'removed';
+      if (isStaff) return m.moderationStatus !== 'removed';
       return m.moderationStatus === 'published' && m.reportedBy.length < 2;
     });
+
+    const handleChatImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (typeof reader.result === 'string') setAttachedImage(reader.result);
+      };
+      reader.readAsDataURL(file);
+      e.target.value = '';
+    };
 
     const handleSendChat = (e: React.FormEvent) => {
       e.preventDefault();
@@ -179,79 +246,94 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
 
     return (
       <div className="space-y-4">
-        {/* Sticky Sub-Header */}
-        <div className="sticky top-14 z-20 -mx-4 border-b border-slate-200/80 bg-white/90 backdrop-blur-md px-4 py-3">
-          <div className="flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <button
-                type="button"
-                onClick={() => {
-                  setActiveCommunityId(null);
-                  setOpenMenuMsgId(null);
-                }}
-                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-slate-200/80 bg-white text-[#475569] hover:text-[#0F172A] transition"
-                aria-label="Back to Communities"
-              >
-                <ArrowLeft className="h-4 w-4" />
-              </button>
-              <div className="min-w-0">
-                <h1 className="truncate font-display text-sm sm:text-base font-bold tracking-tight text-[#0F172A]">
-                  {activeCommunity.name}
-                </h1>
-                <p className="text-[11px] text-[#64748B]">
-                  {CATEGORY_TAG_LABEL[activeCommunity.category]} •{' '}
-                  {activeCommunity.memberCount} members
-                </p>
-              </div>
-            </div>
+        {/* Community Cover & Identity */}
+        <section className="overflow-hidden rounded-2xl border border-[#E5E9F0] bg-white shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+          <div
+            className={cn(
+              'h-24 sm:h-28 bg-gradient-to-r p-4 flex items-start justify-between',
+              activeCommunity.coverGradient || 'from-[#1B3B82] to-[#3B82F6]'
+            )}
+          >
+            <button
+              type="button"
+              onClick={() => {
+                setActiveCommunityId(null);
+                setOpenMenuMsgId(null);
+              }}
+              className="flex h-8 w-8 items-center justify-center rounded-full bg-white/90 text-[#0F172A] shadow-xs hover:bg-white transition"
+              aria-label="Back to Communities"
+            >
+              <ArrowLeft className="h-4 w-4" />
+            </button>
 
             <button
               type="button"
               onClick={() => onToggleJoinCommunity(activeCommunity.id)}
               className={cn(
-                'shrink-0 rounded-full px-3.5 py-1.5 text-xs font-semibold transition',
+                'rounded-full px-4 py-1.5 text-xs font-semibold shadow-xs transition',
                 activeCommunity.isJoined
-                  ? 'border border-blue-200 bg-[#EFF6FF] text-[#1E3A8A]'
-                  : 'bg-[#1E3A8A] text-white hover:bg-[#1E40AF]'
+                  ? 'bg-white/95 text-[#1B3B82]'
+                  : 'bg-slate-900/90 text-white hover:bg-slate-900'
               )}
             >
-              {activeCommunity.isJoined ? 'Joined' : 'Join'}
+              {activeCommunity.isJoined ? 'Joined ✓' : 'Join Community'}
             </button>
           </div>
 
-          {/* Two Clean Tabs: Posts & Group Chat */}
-          <div className="mt-3 grid grid-cols-2 gap-1.5 rounded-xl border border-slate-200/80 bg-[#F8FAFC] p-1">
-            <button
-              type="button"
-              onClick={() => setDetailTab('posts')}
-              className={cn(
-                'rounded-lg py-1.5 text-xs font-semibold transition',
-                detailTab === 'posts'
-                  ? 'bg-white text-[#1E3A8A] shadow-xs'
-                  : 'text-[#64748B] hover:text-[#0F172A]'
-              )}
-            >
-              Posts ({communityPosts.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setDetailTab('chat')}
-              className={cn(
-                'inline-flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs font-semibold transition',
-                detailTab === 'chat'
-                  ? 'bg-white text-[#1E3A8A] shadow-xs'
-                  : 'text-[#64748B] hover:text-[#0F172A]'
-              )}
-            >
-              <MessageSquare className="h-3.5 w-3.5" />
-              Group Chat ({communityMessages.length})
-            </button>
-          </div>
-        </div>
+          <div className="p-4 sm:p-5">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="rounded-full bg-[#EEF3FF] px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-[#1B3B82]">
+                {CATEGORY_TAG_LABEL[activeCommunity.category]}
+              </span>
+              <span className="text-xs font-medium text-[#64748B]">
+                {activeCommunity.memberCount} members
+              </span>
+            </div>
+            <h1 className="mt-1.5 font-display text-lg sm:text-xl font-bold text-[#0F172A]">
+              {activeCommunity.name}
+            </h1>
+            <p className="mt-1 text-xs sm:text-sm text-[#475569] leading-relaxed">
+              {activeCommunity.description}
+            </p>
 
-        {/* Community Posts Tab */}
+            {/* Community Tabs */}
+            <div className="mt-4 flex gap-1.5 overflow-x-auto no-scrollbar border-t border-slate-100 pt-3">
+              {[
+                { id: 'posts' as const, label: `Posts (${communityPosts.length})`, icon: Users },
+                {
+                  id: 'announcements' as const,
+                  label: `Announcements (${announcementPosts.length})`,
+                  icon: Megaphone,
+                },
+                { id: 'chat' as const, label: `Chat (${communityMessages.length})`, icon: MessageSquare },
+                { id: 'about' as const, label: 'About', icon: Info },
+                { id: 'members' as const, label: 'Members', icon: ShieldCheck },
+              ].map((t) => {
+                const Icon = t.icon;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => setDetailTab(t.id)}
+                    className={cn(
+                      'inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition',
+                      detailTab === t.id
+                        ? 'border-[#1B3B82] bg-[#1B3B82] text-white'
+                        : 'border-[#E5E9F0] bg-[#F7F8FA] text-[#475569] hover:text-[#0F172A]'
+                    )}
+                  >
+                    <Icon className="h-3.5 w-3.5" />
+                    {t.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </section>
+
+        {/* Posts Tab */}
         {detailTab === 'posts' && (
-          <div className="space-y-4">
+          <div className="space-y-3.5">
             <button
               type="button"
               onClick={() =>
@@ -262,33 +344,23 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
                 })
               }
               disabled={user.isSuspended}
-              className="flex w-full items-center justify-between gap-3 rounded-2xl border border-slate-200/80 bg-white p-4 text-left shadow-[0_1px_3px_rgba(15,23,42,0.04)] hover:border-slate-300 transition group"
+              className="flex w-full items-center justify-between gap-3 rounded-2xl border border-[#E5E9F0] bg-white p-3.5 text-left hover:border-slate-300 transition"
             >
-              <div className="flex items-center gap-3 min-w-0">
-                <span
-                  className={cn(
-                    'flex h-8 w-8 shrink-0 items-center justify-center rounded-full font-display text-[11px] font-bold',
-                    user.avatarColor
-                  )}
-                >
-                  {user.initials}
-                </span>
-                <span className="truncate text-xs sm:text-sm text-[#64748B] group-hover:text-[#0F172A]">
-                  Post in {activeCommunity.name}...
-                </span>
-              </div>
-              <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#1E3A8A] px-3 py-1.5 text-xs font-semibold text-white">
+              <span className="text-xs sm:text-sm text-[#64748B]">
+                Post in {activeCommunity.name}...
+              </span>
+              <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#1B3B82] px-3 py-1.5 text-xs font-semibold text-white">
                 <Plus className="h-3.5 w-3.5" /> Post
               </span>
             </button>
 
             {communityPosts.length === 0 ? (
-              <div className="rounded-2xl border border-slate-200/80 bg-white p-8 text-center shadow-[0_1px_3px_rgba(15,23,42,0.04)]">
+              <div className="rounded-2xl border border-[#E5E9F0] bg-white p-8 text-center">
                 <p className="text-sm font-semibold text-[#0F172A]">
                   No posts in {activeCommunity.name} yet.
                 </p>
                 <p className="mt-1 text-xs text-[#64748B]">
-                  Start a discussion or switch to Group Chat to message members live.
+                  Start a discussion or jump into Group Chat!
                 </p>
               </div>
             ) : (
@@ -296,11 +368,15 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
                 <PostCard
                   key={post.id}
                   post={post}
+                  currentUserId={user.id}
                   currentUserDisplayName={user.displayName}
                   defaultAnonymous={user.defaultAnonymous}
-                  isAdminView={isAdmin}
+                  isAdminView={isStaff}
                   onAdminModeratePost={onAdminModeratePost}
                   onToggleLike={onToggleLike}
+                  onReactPost={onReactPost}
+                  onEditPost={onEditPost}
+                  onDeletePost={onDeletePost}
                   onToggleBookmark={onToggleBookmark}
                   onShare={onShare}
                   onVotePoll={onVotePoll}
@@ -316,23 +392,58 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
           </div>
         )}
 
-        {/* Group Chat Tab (Strictly Group Messaging — No 1:1 DMs) */}
+        {/* Announcements Tab */}
+        {detailTab === 'announcements' && (
+          <div className="space-y-3">
+            {announcementPosts.length === 0 ? (
+              <div className="rounded-2xl border border-[#E5E9F0] bg-white p-8 text-center">
+                <Megaphone className="mx-auto h-6 w-6 text-[#64748B] mb-2" />
+                <p className="text-sm font-semibold text-[#0F172A]">
+                  No community announcements yet.
+                </p>
+                <p className="mt-1 text-xs text-[#64748B]">
+                  Pinned notices from community moderators will appear here.
+                </p>
+              </div>
+            ) : (
+              announcementPosts.map((post) => (
+                <PostCard
+                  key={post.id}
+                  post={post}
+                  currentUserId={user.id}
+                  currentUserDisplayName={user.displayName}
+                  defaultAnonymous={user.defaultAnonymous}
+                  onToggleLike={onToggleLike}
+                  onReactPost={onReactPost}
+                  onToggleBookmark={onToggleBookmark}
+                  onShare={onShare}
+                  onVotePoll={onVotePoll}
+                  onAddComment={onAddComment}
+                  onAddReply={onAddReply}
+                  onToggleCommentLike={onToggleCommentLike}
+                  onReportPost={onReportPost}
+                />
+              ))
+            )}
+          </div>
+        )}
+
+        {/* Group Chat Tab */}
         {detailTab === 'chat' && (
-          <div className="rounded-2xl border border-slate-200/80 bg-white shadow-[0_1px_3px_rgba(15,23,42,0.04)] overflow-hidden flex flex-col">
-            <div className="border-b border-slate-100 bg-[#F8FAFC] px-4 py-2.5 flex items-center justify-between text-[11px] text-[#64748B]">
-              <span>Group Channel • Public & anonymous campus peers</span>
-              <span className="font-medium text-[#1E3A8A]">No 1:1 DMs</span>
+          <div className="rounded-2xl border border-[#E5E9F0] bg-white overflow-hidden flex flex-col">
+            <div className="border-b border-slate-100 bg-[#F7F8FA] px-4 py-2.5 flex items-center justify-between text-[11px] text-[#64748B]">
+              <span>Group Channel • Public & anonymous peers</span>
+              <span className="font-semibold text-[#1B3B82]">Live Group Chat</span>
             </div>
 
-            {/* Messages Stream */}
-            <div className="space-y-3 p-4 max-h-[58vh] overflow-y-auto">
+            <div className="space-y-3 p-4 max-h-[55vh] overflow-y-auto">
               {communityMessages.length === 0 ? (
                 <p className="py-10 text-center text-xs text-[#64748B]">
-                  No group messages yet. Say hello to {activeCommunity.name}!
+                  No messages yet. Say hello to {activeCommunity.name}!
                 </p>
               ) : (
                 communityMessages.map((msg) => {
-                  const isMine = msg.author.id === user.id && !msg.isAnonymous;
+                  const isMine = msg.author?.id === user.id && !msg.isAnonymous;
                   const alreadyReported = msg.reportedBy.includes(user.id);
 
                   return (
@@ -346,26 +457,28 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
                       <span
                         className={cn(
                           'flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[11px] font-bold mt-0.5',
-                          msg.isAnonymous
+                          msg.isAnonymous || !msg.author
                             ? 'bg-slate-900 text-blue-100'
                             : msg.author.avatarColor
                         )}
                       >
-                        {msg.isAnonymous ? '?' : msg.author.initials}
+                        {msg.isAnonymous || !msg.author ? '?' : msg.author.initials}
                       </span>
 
                       <div
                         className={cn(
                           'max-w-[82%] rounded-2xl border p-3 space-y-2',
                           isMine
-                            ? 'border-blue-200/80 bg-[#EFF6FF]/75'
-                            : 'border-slate-200/80 bg-[#F8FAFC]'
+                            ? 'border-blue-200/80 bg-[#EEF3FF]'
+                            : 'border-[#E5E9F0] bg-[#F7F8FA]'
                         )}
                       >
                         <div className="flex items-center justify-between gap-3">
                           <div className="flex items-center gap-1.5 min-w-0">
                             <span className="truncate text-xs font-semibold text-[#0F172A]">
-                              {msg.isAnonymous ? 'Anonymous Student' : msg.author.displayName}
+                              {msg.isAnonymous || !msg.author
+                                ? 'Anonymous Student'
+                                : msg.author.displayName}
                             </span>
                             <span className="text-[10px] text-[#64748B] shrink-0">
                               {msg.timestamp}
@@ -378,14 +491,14 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
                               onClick={() =>
                                 setReplyTarget({
                                   id: msg.id,
-                                  authorLabel: msg.isAnonymous
-                                    ? 'Anonymous Student'
-                                    : msg.author.displayName,
+                                  authorLabel:
+                                    msg.isAnonymous || !msg.author
+                                      ? 'Anonymous Student'
+                                      : msg.author.displayName,
                                   text: msg.text.slice(0, 70),
                                 })
                               }
-                              className="rounded-lg p-1 text-[#64748B] hover:bg-white hover:text-[#1E3A8A] transition"
-                              title="Reply to message"
+                              className="rounded-lg p-1 text-[#64748B] hover:bg-white hover:text-[#1B3B82] transition"
                               aria-label="Reply to message"
                             >
                               <CornerDownLeft className="h-3.5 w-3.5" />
@@ -397,7 +510,6 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
                                 setOpenMenuMsgId(openMenuMsgId === msg.id ? null : msg.id)
                               }
                               className="rounded-lg p-1 text-[#64748B] hover:bg-white hover:text-[#0F172A] transition"
-                              title="Message options"
                               aria-label="Message options"
                             >
                               <MoreVertical className="h-3.5 w-3.5" />
@@ -405,7 +517,7 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
 
                             {openMenuMsgId === msg.id && (
                               <div
-                                className="absolute right-0 top-7 w-40 rounded-xl border border-slate-200/80 bg-white p-1 shadow-lg z-20"
+                                className="absolute right-0 top-7 w-44 rounded-xl border border-[#E5E9F0] bg-white p-1 shadow-lg z-20"
                                 onMouseLeave={() => setOpenMenuMsgId(null)}
                               >
                                 <button
@@ -415,18 +527,30 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
                                     setOpenMenuMsgId(null);
                                     onReportCommunityMessage(msg);
                                   }}
-                                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-rose-600 hover:bg-rose-50 disabled:opacity-50 disabled:cursor-not-allowed"
+                                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-rose-600 hover:bg-rose-50 disabled:opacity-50"
                                 >
                                   <Flag className="h-3.5 w-3.5" />
                                   {alreadyReported ? 'Reported' : 'Report Message'}
                                 </button>
+                                {isStaff && onDeleteCommunityMessage && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setOpenMenuMsgId(null);
+                                      onDeleteCommunityMessage(msg.id);
+                                    }}
+                                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                                  >
+                                    Remove (Moderator)
+                                  </button>
+                                )}
                               </div>
                             )}
                           </div>
                         </div>
 
                         {msg.replyTo && (
-                          <div className="rounded-xl border-l-2 border-[#1E3A8A] bg-white px-2.5 py-1.5 text-[11px] text-[#475569]">
+                          <div className="rounded-xl border-l-2 border-[#1B3B82] bg-white px-2.5 py-1.5 text-[11px] text-[#475569]">
                             <span className="font-semibold text-[#0F172A]">
                               {msg.replyTo.authorLabel}:
                             </span>{' '}
@@ -439,25 +563,22 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
                         </p>
 
                         {msg.imageUrl && (
-                          <div className="overflow-hidden rounded-xl border border-slate-200/80 bg-white">
-                            <img
-                              src={msg.imageUrl}
-                              alt="Chat attachment"
-                              className="max-h-48 w-full object-cover"
-                            />
-                          </div>
+                          <img
+                            src={msg.imageUrl}
+                            alt="Chat attachment"
+                            className="max-h-48 w-full rounded-xl object-cover border border-[#E5E9F0]"
+                          />
                         )}
 
                         {msg.fileName && (
-                          <div className="flex items-center gap-2 rounded-xl border border-slate-200/80 bg-white px-3 py-2 text-xs">
-                            <FileText className="h-4 w-4 text-[#1E3A8A] shrink-0" />
+                          <div className="flex items-center gap-2 rounded-xl border border-[#E5E9F0] bg-white px-3 py-2 text-xs">
+                            <FileText className="h-4 w-4 text-[#1B3B82] shrink-0" />
                             <span className="truncate font-medium text-[#0F172A]">
                               {msg.fileName}
                             </span>
                           </div>
                         )}
 
-                        {/* Quick Emoji Reaction Pills */}
                         <div className="flex flex-wrap gap-1 pt-0.5">
                           {QUICK_EMOJIS.map((emoji) => {
                             const count = msg.reactions[emoji] ?? 0;
@@ -469,8 +590,8 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
                                 className={cn(
                                   'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] transition',
                                   count > 0
-                                    ? 'border-blue-200 bg-white font-semibold text-[#1E3A8A]'
-                                    : 'border-slate-200/80 bg-white/70 text-[#64748B] hover:border-slate-300'
+                                    ? 'border-blue-200 bg-white font-semibold text-[#1B3B82]'
+                                    : 'border-[#E5E9F0] bg-white/70 text-[#64748B] hover:border-slate-300'
                                 )}
                               >
                                 <span>{emoji}</span>
@@ -486,13 +607,12 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
               )}
             </div>
 
-            {/* Chat Composer */}
             <form
               onSubmit={handleSendChat}
-              className="border-t border-slate-200/80 bg-white p-3.5 space-y-2.5"
+              className="border-t border-[#E5E9F0] bg-white p-3.5 space-y-2.5"
             >
               {replyTarget && (
-                <div className="flex items-center justify-between gap-2 rounded-xl border border-blue-200/80 bg-[#EFF6FF] px-3 py-1.5 text-[11px] text-[#1E3A8A]">
+                <div className="flex items-center justify-between gap-2 rounded-xl border border-blue-200 bg-[#EEF3FF] px-3 py-1.5 text-[11px] text-[#1B3B82]">
                   <span className="truncate">
                     Replying to <strong>{replyTarget.authorLabel}</strong>: {replyTarget.text}
                   </span>
@@ -509,8 +629,8 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
               {(attachedFile || attachedImage) && (
                 <div className="flex flex-wrap gap-2 text-[11px]">
                   {attachedFile && (
-                    <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-[#F8FAFC] px-2.5 py-1 font-medium text-[#0F172A]">
-                      <Paperclip className="h-3 w-3 text-[#1E3A8A]" />
+                    <span className="inline-flex items-center gap-1.5 rounded-full border border-[#E5E9F0] bg-[#F7F8FA] px-2.5 py-1 font-medium">
+                      <Paperclip className="h-3 w-3 text-[#1B3B82]" />
                       {attachedFile}
                       <button
                         type="button"
@@ -522,9 +642,9 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
                     </span>
                   )}
                   {attachedImage && (
-                    <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-[#F8FAFC] px-2.5 py-1 font-medium text-[#0F172A]">
-                      <ImagePlus className="h-3 w-3 text-[#1E3A8A]" />
-                      Campus photo attached
+                    <span className="inline-flex items-center gap-1.5 rounded-full border border-[#E5E9F0] bg-[#F7F8FA] px-2.5 py-1 font-medium">
+                      <ImagePlus className="h-3 w-3 text-[#1B3B82]" />
+                      Image attached
                       <button
                         type="button"
                         onClick={() => setAttachedImage('')}
@@ -543,28 +663,35 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
                   value={chatText}
                   onChange={(e) => setChatText(e.target.value)}
                   placeholder={`Message ${activeCommunity.name}...`}
-                  className="flex-1 rounded-xl border border-slate-200/80 bg-[#F8FAFC] px-3.5 py-2 text-xs text-[#0F172A] placeholder:text-[#64748B] focus:border-[#1E3A8A] focus:bg-white focus:outline-none"
+                  className="flex-1 rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] px-3.5 py-2 text-xs text-[#0F172A] placeholder:text-[#64748B] focus:border-[#1B3B82] focus:bg-white focus:outline-none"
                 />
-                <button
-                  type="button"
-                  onClick={() =>
-                    setAttachedImage(
-                      'https://images.unsplash.com/photo-1522202176988-66273c2fd55f?auto=format&fit=crop&w=900&q=80'
-                    )
-                  }
-                  className="rounded-xl border border-slate-200/80 p-2 text-[#64748B] hover:bg-slate-50 hover:text-[#1E3A8A]"
-                  title="Attach campus photo"
+                <label
+                  className="cursor-pointer rounded-xl border border-[#E5E9F0] p-2 text-[#64748B] hover:bg-slate-50 hover:text-[#1B3B82]"
+                  title="Attach image"
                 >
                   <ImagePlus className="h-4 w-4" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setAttachedFile('Semester_Study_Schedule.pdf')}
-                  className="rounded-xl border border-slate-200/80 p-2 text-[#64748B] hover:bg-slate-50 hover:text-[#1E3A8A]"
-                  title="Attach study file"
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={handleChatImageUpload}
+                    className="hidden"
+                  />
+                </label>
+                <label
+                  className="cursor-pointer rounded-xl border border-[#E5E9F0] p-2 text-[#64748B] hover:bg-slate-50 hover:text-[#1B3B82]"
+                  title="Attach file"
                 >
                   <Paperclip className="h-4 w-4" />
-                </button>
+                  <input
+                    type="file"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) setAttachedFile(f.name);
+                      e.target.value = '';
+                    }}
+                    className="hidden"
+                  />
+                </label>
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -576,7 +703,7 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
                 <button
                   type="submit"
                   disabled={!chatText.trim() && !attachedFile && !attachedImage}
-                  className="inline-flex items-center gap-1.5 rounded-full bg-[#1E3A8A] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#1E40AF] disabled:opacity-40 transition"
+                  className="inline-flex items-center gap-1.5 rounded-full bg-[#1B3B82] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#152E66] disabled:opacity-40 transition"
                 >
                   <Send className="h-3.5 w-3.5" />
                   Send
@@ -585,21 +712,141 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
             </form>
           </div>
         )}
+
+        {/* About Tab */}
+        {detailTab === 'about' && (
+          <div className="rounded-2xl border border-[#E5E9F0] bg-white p-5 space-y-4">
+            <div>
+              <h2 className="font-display text-sm font-bold text-[#0F172A]">
+                Community Guidelines
+              </h2>
+              <ul className="mt-2 list-disc pl-5 space-y-1.5 text-xs text-[#475569]">
+                {(activeCommunity.rules ?? ['Be respectful to all SRM AP peers.']).map(
+                  (rule, idx) => (
+                    <li key={idx}>{rule}</li>
+                  )
+                )}
+              </ul>
+            </div>
+            <div className="border-t border-slate-100 pt-3 flex items-center justify-between text-xs text-[#64748B]">
+              <span>Category: {CATEGORY_TAG_LABEL[activeCommunity.category]}</span>
+              <span>{activeCommunity.memberCount} SRM AP members</span>
+            </div>
+          </div>
+        )}
+
+        {/* Members & Moderators Tab */}
+        {detailTab === 'members' && (
+          <div className="rounded-2xl border border-[#E5E9F0] bg-white p-5 space-y-3">
+            <h2 className="font-display text-sm font-bold text-[#0F172A]">
+              Moderators & Active Members
+            </h2>
+            <div className="space-y-2">
+              {(activeCommunity.members ?? []).map((m) => (
+                <div
+                  key={m.id}
+                  className="flex items-center justify-between rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] p-3"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <span
+                      className={cn(
+                        'flex h-8 w-8 items-center justify-center rounded-full text-xs font-bold',
+                        m.avatarColor
+                      )}
+                    >
+                      {m.initials}
+                    </span>
+                    <div>
+                      <p className="text-xs font-bold text-[#0F172A]">{m.name}</p>
+                      <p className="text-[11px] text-[#64748B]">
+                        {m.department} • {m.year}
+                      </p>
+                    </div>
+                  </div>
+                  <span
+                    className={cn(
+                      'rounded-full px-2.5 py-0.5 text-[10px] font-semibold uppercase',
+                      m.role === 'moderator'
+                        ? 'bg-[#EEF3FF] text-[#1B3B82]'
+                        : 'bg-slate-200/70 text-[#475569]'
+                    )}
+                  >
+                    {m.role}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
     );
   }
 
+  const renderCommunityCard = (comm: Community) => (
+    <div
+      key={comm.id}
+      onClick={() => {
+        setActiveCommunityId(comm.id);
+        setDetailTab('posts');
+      }}
+      className="cursor-pointer rounded-2xl border border-[#E5E9F0] bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-slate-300 transition flex items-start justify-between gap-3.5"
+    >
+      <div className="min-w-0 flex-1">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="rounded-full bg-[#EEF3FF] px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-[#1B3B82]">
+            {CATEGORY_TAG_LABEL[comm.category]}
+          </span>
+          <span className="inline-flex items-center gap-1 text-xs text-[#64748B]">
+            <Users className="h-3.5 w-3.5" />
+            {comm.memberCount}
+          </span>
+        </div>
+        <h3 className="mt-1.5 font-display text-sm sm:text-base font-bold text-[#0F172A]">
+          {comm.name}
+        </h3>
+        <p className="mt-1 text-xs text-[#475569] line-clamp-2">{comm.description}</p>
+      </div>
+
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          onToggleJoinCommunity(comm.id);
+        }}
+        className={cn(
+          'shrink-0 rounded-full px-3.5 py-1.5 text-xs font-semibold transition',
+          comm.isJoined
+            ? 'border border-blue-200 bg-[#EEF3FF] text-[#1B3B82]'
+            : 'bg-[#1B3B82] text-white hover:bg-[#152E66]'
+        )}
+      >
+        {comm.isJoined ? 'Joined' : 'Join'}
+      </button>
+    </div>
+  );
+
   // Community Directory View
   return (
     <div className="space-y-4">
-      <section className="rounded-2xl border border-slate-200/80 bg-white p-4 sm:p-5 shadow-[0_1px_3px_rgba(15,23,42,0.04)] space-y-3.5">
-        <div>
-          <h1 className="font-display text-xl font-bold tracking-tight text-[#0F172A]">
-            Campus Communities
-          </h1>
-          <p className="text-xs text-[#64748B] mt-0.5">
-            Departments, hostels, clubs, and shared interests—tap any community to view posts or group chat.
-          </p>
+      <section className="rounded-2xl border border-[#E5E9F0] bg-white p-4 sm:p-5 space-y-3.5">
+        <div className="flex items-center justify-between gap-3">
+          <div>
+            <h1 className="font-display text-lg sm:text-xl font-bold text-[#0F172A]">
+              SRM AP Communities
+            </h1>
+            <p className="text-xs text-[#64748B] mt-0.5">
+              Departments, hostels, clubs, and peer circles with live group chat.
+            </p>
+          </div>
+          {isStaff && (
+            <button
+              type="button"
+              onClick={() => setCreateCommOpen(true)}
+              className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#1B3B82] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#152E66]"
+            >
+              <Plus className="h-3.5 w-3.5" /> Create
+            </button>
+          )}
         </div>
 
         <div className="relative">
@@ -608,22 +855,22 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
             type="search"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search communities..."
-            className="w-full rounded-xl border border-slate-200/80 bg-[#F8FAFC] py-2 pl-10 pr-3.5 text-xs text-[#0F172A] placeholder:text-[#64748B] focus:border-[#1E3A8A] focus:bg-white focus:outline-none"
+            placeholder="Search CSE, ECE, hostels, clubs..."
+            className="w-full rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] py-2 pl-10 pr-3.5 text-xs text-[#0F172A] placeholder:text-[#64748B] focus:border-[#1B3B82] focus:bg-white focus:outline-none"
           />
         </div>
 
-        <div className="flex flex-wrap gap-1.5">
+        <div className="flex gap-1.5 overflow-x-auto no-scrollbar">
           {DIRECTORY_PILLS.map((pill) => (
             <button
               key={pill.id}
               type="button"
               onClick={() => setDirFilter(pill.id)}
               className={cn(
-                'rounded-full border px-3 py-1 text-xs font-medium transition',
+                'shrink-0 rounded-full border px-3 py-1 text-xs font-medium transition',
                 dirFilter === pill.id
-                  ? 'border-[#1E3A8A] bg-[#1E3A8A] text-white'
-                  : 'border-slate-200/80 bg-[#F8FAFC] text-[#64748B] hover:text-[#0F172A]'
+                  ? 'border-[#1B3B82] bg-[#1B3B82] text-white'
+                  : 'border-[#E5E9F0] bg-[#F7F8FA] text-[#475569] hover:text-[#0F172A]'
               )}
             >
               {pill.label}
@@ -632,60 +879,91 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
         </div>
       </section>
 
-      <div className="space-y-3">
-        {filteredDirectory.length === 0 ? (
-          <div className="rounded-2xl border border-slate-200/80 bg-white p-8 text-center shadow-[0_1px_3px_rgba(15,23,42,0.04)]">
-            <p className="text-sm font-semibold text-[#0F172A]">
-              No matching communities found.
-            </p>
-          </div>
-        ) : (
-          filteredDirectory.map((comm) => (
-            <div
-              key={comm.id}
-              onClick={() => {
-                setActiveCommunityId(comm.id);
-                setDetailTab('posts');
-              }}
-              className="cursor-pointer rounded-2xl border border-slate-200/80 bg-white p-4 sm:p-5 shadow-[0_1px_3px_rgba(15,23,42,0.04)] hover:border-slate-300 transition flex items-start justify-between gap-4"
-            >
-              <div className="min-w-0 flex-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="rounded-full bg-[#EFF6FF] border border-blue-200/80 px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-[#1E3A8A]">
-                    {CATEGORY_TAG_LABEL[comm.category]}
-                  </span>
-                  <span className="inline-flex items-center gap-1 text-xs text-[#64748B]">
-                    <Users className="h-3.5 w-3.5" />
-                    {comm.memberCount} members
-                  </span>
-                </div>
-                <h2 className="mt-2 font-display text-base font-bold tracking-tight text-[#0F172A]">
-                  {comm.name}
-                </h2>
-                <p className="mt-1 text-xs leading-relaxed text-[#64748B]">
-                  {comm.description}
-                </p>
-              </div>
+      {joinedList.length > 0 && (
+        <section className="space-y-2.5">
+          <h2 className="px-1 text-xs font-bold uppercase tracking-wider text-[#64748B]">
+            Your Joined Communities
+          </h2>
+          <div className="space-y-2.5">{joinedList.map(renderCommunityCard)}</div>
+        </section>
+      )}
 
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onToggleJoinCommunity(comm.id);
-                }}
-                className={cn(
-                  'shrink-0 rounded-full px-3.5 py-1.5 text-xs font-semibold transition',
-                  comm.isJoined
-                    ? 'border border-blue-200 bg-[#EFF6FF] text-[#1E3A8A]'
-                    : 'bg-[#1E3A8A] text-white hover:bg-[#1E40AF]'
-                )}
-              >
-                {comm.isJoined ? 'Joined' : 'Join'}
-              </button>
-            </div>
-          ))
-        )}
-      </div>
+      {popularList.length > 0 && (
+        <section className="space-y-2.5">
+          <h2 className="px-1 text-xs font-bold uppercase tracking-wider text-[#64748B]">
+            Popular on Campus
+          </h2>
+          <div className="space-y-2.5">{popularList.map(renderCommunityCard)}</div>
+        </section>
+      )}
+
+      {otherList.length > 0 && (
+        <section className="space-y-2.5">
+          <h2 className="px-1 text-xs font-bold uppercase tracking-wider text-[#64748B]">
+            Recommended for You
+          </h2>
+          <div className="space-y-2.5">{otherList.map(renderCommunityCard)}</div>
+        </section>
+      )}
+
+      {filteredDirectory.length === 0 && (
+        <div className="rounded-2xl border border-[#E5E9F0] bg-white p-8 text-center">
+          <p className="text-sm font-semibold text-[#0F172A]">
+            No matching communities found.
+          </p>
+        </div>
+      )}
+
+      {/* Create Community Modal (Admin/Staff) */}
+      <Modal
+        open={createCommOpen}
+        onClose={() => setCreateCommOpen(false)}
+        title="Create Campus Community"
+      >
+        <form onSubmit={handleCreateCommunity} className="space-y-3">
+          <select
+            value={newCommCat}
+            onChange={(e) => setNewCommCat(e.target.value as Community['category'])}
+            className="w-full rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] px-3 py-2 text-xs"
+          >
+            <option value="department">Department</option>
+            <option value="hostel">Hostel</option>
+            <option value="club">Club</option>
+            <option value="interest">Interest</option>
+          </select>
+          <input
+            type="text"
+            value={newCommName}
+            onChange={(e) => setNewCommName(e.target.value)}
+            placeholder="Community name (e.g. AI & Robotics)"
+            className="w-full rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] px-3.5 py-2 text-xs"
+            required
+          />
+          <textarea
+            rows={3}
+            value={newCommDesc}
+            onChange={(e) => setNewCommDesc(e.target.value)}
+            placeholder="Short description..."
+            className="w-full rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] px-3.5 py-2 text-xs resize-none"
+            required
+          />
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setCreateCommOpen(false)}
+              className="rounded-xl border border-[#E5E9F0] px-4 py-2 text-xs font-semibold"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="rounded-xl bg-[#1B3B82] px-4 py-2 text-xs font-semibold text-white"
+            >
+              Create Community
+            </button>
+          </div>
+        </form>
+      </Modal>
     </div>
   );
 };

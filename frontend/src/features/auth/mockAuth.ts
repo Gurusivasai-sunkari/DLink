@@ -3,11 +3,12 @@ import type { UserRole } from '../../types';
 export interface AuthSession {
   userId: string;
   role: UserRole;
-  /** Identifies whether this session came from default student access or dev-only elevation */
-  source: 'default_student' | 'dev_mock_admin';
+  token?: string;
+  source: 'google_oauth' | 'admin_credentials' | 'demo_student';
 }
 
-const DEV_ADMIN_SESSION_KEY = 'dlink_dev_admin_session';
+const AUTH_TOKEN_KEY = 'dlink_auth_token';
+const AUTH_ROLE_KEY = 'dlink_auth_role';
 
 export function isLocalDevHost(): boolean {
   if (!import.meta.env.DEV) return false;
@@ -15,49 +16,42 @@ export function isLocalDevHost(): boolean {
   return host === 'localhost' || host === '127.0.0.1';
 }
 
-/**
- * Mock role-based authentication provider.
- *
- * Security boundary notes for future backend integration:
- * - Every visitor defaults strictly to `'student'`.
- * - In production builds (`import.meta.env.PROD`) or non-local hosts (such as
- *   another device accessing the app over LAN), admin elevation is disabled.
- * - Replace `getSession()` with a verified server session / JWT claim check
- *   when connecting the production backend.
- */
-export const mockAuthService = {
-  getInitialRole(): UserRole {
-    if (!isLocalDevHost()) {
-      return 'student';
-    }
+export const authStorage = {
+  getToken(): string | null {
     try {
-      const flag = window.localStorage.getItem(DEV_ADMIN_SESSION_KEY);
-      return flag === 'admin' ? 'admin' : 'student';
+      return window.localStorage.getItem(AUTH_TOKEN_KEY);
     } catch {
-      return 'student';
+      return null;
     }
   },
-
-  getSession(userId: string, activeRole: UserRole): AuthSession {
-    const safeRole: UserRole =
-      activeRole === 'admin' && isLocalDevHost() ? 'admin' : 'student';
-    return {
-      userId,
-      role: safeRole,
-      source: safeRole === 'admin' ? 'dev_mock_admin' : 'default_student',
-    };
-  },
-
-  setDevRole(role: UserRole): UserRole {
-    if (!isLocalDevHost()) {
-      return 'student';
-    }
+  setSession(token: string, role: UserRole) {
     try {
-      if (role === 'admin') {
-        window.localStorage.setItem(DEV_ADMIN_SESSION_KEY, 'admin');
-        return 'admin';
+      window.localStorage.setItem(AUTH_TOKEN_KEY, token);
+      window.localStorage.setItem(AUTH_ROLE_KEY, role);
+    } catch {
+      // Ignore storage errors
+    }
+  },
+  clearSession() {
+    try {
+      window.localStorage.removeItem(AUTH_TOKEN_KEY);
+      window.localStorage.removeItem(AUTH_ROLE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+  },
+  getStoredRole(): UserRole {
+    try {
+      const val = window.localStorage.getItem(AUTH_ROLE_KEY) as UserRole | null;
+      if (
+        val === 'student' ||
+        val === 'community_moderator' ||
+        val === 'moderator' ||
+        val === 'admin' ||
+        val === 'super_admin'
+      ) {
+        return val;
       }
-      window.localStorage.removeItem(DEV_ADMIN_SESSION_KEY);
       return 'student';
     } catch {
       return 'student';
@@ -65,38 +59,22 @@ export const mockAuthService = {
   },
 };
 
-declare global {
-  interface Window {
-    __DLINK_DEV_AUTH__?: {
-      getRole: () => UserRole;
-      setRole: (role: UserRole) => void;
+export const mockAuthService = {
+  getInitialRole(): UserRole {
+    return authStorage.getStoredRole();
+  },
+
+  getSession(userId: string, activeRole: UserRole): AuthSession {
+    const token = authStorage.getToken() ?? undefined;
+    return {
+      userId,
+      role: activeRole,
+      token,
+      source: token
+        ? activeRole === 'student'
+          ? 'google_oauth'
+          : 'admin_credentials'
+        : 'demo_student',
     };
-  }
-}
-
-/**
- * Registers a development-only role switcher exclusively on localhost in DEV mode.
- * Never exposed in production builds or to remote devices on the network,
- * and never rendered in the normal student interface.
- */
-export function registerDevAuthBridge(
-  getRole: () => UserRole,
-  onRoleChange: (role: UserRole) => void
-): () => void {
-  if (!isLocalDevHost()) {
-    delete window.__DLINK_DEV_AUTH__;
-    return () => {};
-  }
-
-  window.__DLINK_DEV_AUTH__ = {
-    getRole,
-    setRole: (nextRole: UserRole) => {
-      const resolved = mockAuthService.setDevRole(nextRole);
-      onRoleChange(resolved);
-    },
-  };
-
-  return () => {
-    delete window.__DLINK_DEV_AUTH__;
-  };
-}
+  },
+};

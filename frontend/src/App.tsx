@@ -1,34 +1,26 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
-  CAMPUS_MOOD_BASE,
   CURRENT_USER,
   INITIAL_AUDIT_LOGS,
   INITIAL_COMMUNITIES,
   INITIAL_COMMUNITY_MESSAGES,
   INITIAL_DOUBTS,
   INITIAL_EVENTS,
-  INITIAL_IDEAS,
-  INITIAL_LOST_FOUND,
   INITIAL_MODERATION_KEYWORDS,
   INITIAL_NOTES,
   INITIAL_NOTIFICATIONS,
   INITIAL_OPEN_MIC,
   INITIAL_POSTS,
   INITIAL_REPORTS,
-  INITIAL_SENIOR_QUESTIONS,
-  INITIAL_STUDY_GROUPS,
-  INITIAL_TEAMS,
+  STUDENTS,
 } from './data/mockData';
 import type {
   AppNotification,
   AuditLog,
   CampusEvent,
-  CampusIdea,
-  CampusMood,
   Community,
   CommunityMessage,
   CommunityPost,
-  LostFoundItem,
   ModerationKeyword,
   ModerationReport,
   ModerationStatus,
@@ -37,20 +29,15 @@ import type {
   PostCategory,
   PostComment,
   PublicAuthor,
-  SeniorQuestion,
+  ReactionType,
   StudyDoubt,
-  StudyGroup,
   StudyNote,
-  TeamListing,
+  UserAppeal,
   UserProfile,
   UserRole,
 } from './types';
 import { useLocalStorage } from './hooks/useLocalStorage';
-import {
-  isLocalDevHost,
-  mockAuthService,
-  registerDevAuthBridge,
-} from './features/auth/mockAuth';
+import { authStorage, mockAuthService } from './features/auth/mockAuth';
 import {
   canAccessSection,
   getPathForSection,
@@ -58,6 +45,7 @@ import {
   parseSectionFromLocation,
 } from './features/auth/roleAccess';
 import { checkContentModeration } from './utils/moderationEngine';
+import { apiClient, isBackendConfigured } from './services/api';
 import { AppLayout } from './layouts/AppLayout';
 import { CreatePostModal } from './components/CreatePostModal';
 import { ReportModal } from './components/ReportModal';
@@ -66,15 +54,14 @@ import { HomePage } from './pages/HomePage';
 import { CommunitiesPage } from './pages/CommunitiesPage';
 import { StudyHubPage } from './features/study-hub/StudyHubPage';
 import { DiscoverPage } from './pages/DiscoverPage';
-import { CalendarPage } from './pages/CalendarPage';
 import { ProfilePage } from './pages/ProfilePage';
 import { SearchPage } from './pages/SearchPage';
 import { NotificationsPage } from './pages/NotificationsPage';
 import { SavedPage } from './pages/SavedPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { AdminPage } from './pages/AdminPage';
+import { AdminLoginPage } from './pages/AdminLoginPage';
 import { AccessDeniedPage } from './pages/AccessDeniedPage';
-import { DevAdminLoginPage } from './pages/DevAdminLoginPage';
 
 function normalizeUserProfile(
   raw: Partial<UserProfile> & { name?: string },
@@ -89,6 +76,30 @@ function normalizeUserProfile(
     isSuspended: Boolean(raw.isSuspended),
   };
 }
+
+const INITIAL_STUDENT_DIRECTORY: UserProfile[] = [
+  CURRENT_USER,
+  ...STUDENTS.map((s) => ({
+    id: s.id,
+    email: `${s.handle.replace('@', '')}@srmapu.edu.in`,
+    registrationNumber: `AP23110010${s.id.replace(/\D/g, '') || '1'}0`,
+    displayName: s.name,
+    role: 'student' as UserRole,
+    strikeCount: 0,
+    isSuspended: false,
+    handle: s.handle,
+    initials: s.initials,
+    avatarColor: s.avatarColor,
+    department: s.department,
+    semester: 'Sem 5',
+    year: s.year,
+    bio: '',
+    interests: ['Campus Life'],
+    skills: [],
+    discoverable: true,
+    defaultAnonymous: false,
+  })),
+];
 
 export function App() {
   const [sessionRole, setSessionRole] = useState<UserRole>(() =>
@@ -110,8 +121,7 @@ export function App() {
       const currentWithRole = normalizeUserProfile(prev, authSession.role);
       const next =
         typeof updater === 'function' ? updater(currentWithRole) : updater;
-      // Role cannot be escalated via profile/settings edits
-      return { ...next, role: 'student' };
+      return { ...next, role: authSession.role };
     });
   };
 
@@ -142,25 +152,16 @@ export function App() {
     'dlink_v1_audit_logs',
     INITIAL_AUDIT_LOGS
   );
-  const [doubts, setDoubts] = useLocalStorage<StudyDoubt[]>('dlink_doubts', INITIAL_DOUBTS);
-  const [notes, setNotes] = useLocalStorage<StudyNote[]>('dlink_notes', INITIAL_NOTES);
-  const [studyGroups, setStudyGroups] = useLocalStorage<StudyGroup[]>(
-    'dlink_groups',
-    INITIAL_STUDY_GROUPS
+  const [studentDirectory, setStudentDirectory] = useLocalStorage<UserProfile[]>(
+    'dlink_v1_students',
+    INITIAL_STUDENT_DIRECTORY
   );
-  const [seniorQuestions, setSeniorQuestions] = useLocalStorage<SeniorQuestion[]>(
-    'dlink_seniors',
-    INITIAL_SENIOR_QUESTIONS
-  );
-  const [teams, setTeams] = useLocalStorage<TeamListing[]>('dlink_teams', INITIAL_TEAMS);
-  const [lostFound, setLostFound] = useLocalStorage<LostFoundItem[]>(
-    'dlink_lost_found',
-    INITIAL_LOST_FOUND
-  );
-  const [ideas, setIdeas] = useLocalStorage<CampusIdea[]>('dlink_ideas', INITIAL_IDEAS);
+  const [appeals, setAppeals] = useLocalStorage<UserAppeal[]>('dlink_v1_appeals', []);
+  const [doubts, setDoubts] = useLocalStorage<StudyDoubt[]>('dlink_v1_doubts', INITIAL_DOUBTS);
+  const [notes, setNotes] = useLocalStorage<StudyNote[]>('dlink_v1_notes', INITIAL_NOTES);
   const [events, setEvents] = useLocalStorage<CampusEvent[]>('dlink_v1_events', INITIAL_EVENTS);
   const [openMic, setOpenMic] = useLocalStorage<OpenMicEntry[]>(
-    'dlink_open_mic',
+    'dlink_v1_open_mic',
     INITIAL_OPEN_MIC
   );
   const [notifications, setNotifications] = useLocalStorage<AppNotification[]>(
@@ -168,27 +169,17 @@ export function App() {
     INITIAL_NOTIFICATIONS
   );
   const [reports, setReports] = useLocalStorage<ModerationReport[]>(
-    'dlink_reports',
+    'dlink_v1_reports',
     INITIAL_REPORTS
   );
   const [blockedAuthors, setBlockedAuthors] = useLocalStorage<PublicAuthor[]>(
-    'dlink_blocked',
+    'dlink_v1_blocked',
     []
   );
-  const [moodCounts, setMoodCounts] = useLocalStorage<Record<CampusMood, number>>(
-    'dlink_moods',
-    CAMPUS_MOOD_BASE
+  const [recentSearches, setRecentSearches] = useLocalStorage<string[]>(
+    'dlink_v1_searches',
+    ['Canteen', 'DBMS', 'SRM AP']
   );
-  const [completedChallenges, setCompletedChallenges] = useLocalStorage<string[]>(
-    'dlink_challenges',
-    ['ch-4']
-  );
-  const [bingoChecked, setBingoChecked] = useLocalStorage<number[]>('dlink_bingo', [1, 3, 7]);
-  const [pollVotesCount, setPollVotesCount] = useLocalStorage<number>('dlink_poll_votes', 2);
-  const [recentSearches, setRecentSearches] = useLocalStorage<string[]>('dlink_searches', [
-    'Canteen',
-    'DBMS',
-  ]);
 
   // Ephemeral UI states
   const [searchQuery, setSearchQuery] = useState('');
@@ -209,21 +200,6 @@ export function App() {
     window.setTimeout(() => {
       setToast((prev) => (prev?.id === id ? null : prev));
     }, 3200);
-  };
-
-  const appendAuditLog = (action: string, targetId: string, details: string) => {
-    if (!isAdminRole(user.role)) return;
-    setAuditLogs((prev) => [
-      {
-        id: `aud-${Date.now()}`,
-        adminId: user.id,
-        action,
-        targetId,
-        details,
-        timestamp: 'Just now',
-      },
-      ...prev,
-    ]);
   };
 
   const navigate = useCallback(
@@ -271,23 +247,20 @@ export function App() {
     };
   }, [authSession.role]);
 
-  useEffect(() => {
-    return registerDevAuthBridge(
-      () => authSession.role,
-      (nextRole) => {
-        setSessionRole(nextRole);
-        if (nextRole === 'admin') {
-          setActiveSection('admin');
-          window.history.replaceState(null, '', '/admin');
-        } else {
-          setActiveSection((prev) => (prev === 'admin' ? 'home' : prev));
-          if (window.location.pathname.startsWith('/admin')) {
-            window.history.replaceState(null, '', '/home');
-          }
-        }
-      }
-    );
-  }, [authSession.role]);
+  const appendAuditLog = (action: string, targetId: string, details: string) => {
+    setAuditLogs((prev) => [
+      {
+        id: `aud-${Date.now()}`,
+        adminId: user.id,
+        adminName: user.displayName,
+        action,
+        targetId,
+        details,
+        timestamp: 'Just now',
+      },
+      ...prev,
+    ]);
+  };
 
   const openComposer = (opts?: {
     category?: PostCategory;
@@ -296,6 +269,10 @@ export function App() {
     communityId?: string;
     communityName?: string;
   }) => {
+    if (user.isSuspended) {
+      showToast('Your account is currently restricted from creating posts.', 'warning');
+      return;
+    }
     setComposerPreset(opts ?? {});
     setCreateOpen(true);
   };
@@ -304,7 +281,8 @@ export function App() {
   const visiblePosts = posts.filter(
     (p) => p.isAnonymous || !p.author || !blockedIds.has(p.author.id)
   );
-  const keywordWords = keywords.map((k) => k.word);
+
+  const enabledKeywordWords = keywords.filter((k) => k.isEnabled).map((k) => k.word);
 
   // Post interactions
   const handleToggleLike = (postId: string) => {
@@ -314,11 +292,70 @@ export function App() {
           ? {
               ...p,
               likedByMe: !p.likedByMe,
-              likes: p.likedByMe ? p.likes - 1 : p.likes + 1,
+              likes: p.likedByMe ? Math.max(0, p.likes - 1) : p.likes + 1,
             }
           : p
       )
     );
+  };
+
+  const handleReactPost = (postId: string, reaction: ReactionType) => {
+    setPosts((prev) =>
+      prev.map((p) => {
+        if (p.id !== postId) return p;
+        const prevReaction = p.myReaction;
+        const nextReactions = { ...(p.reactions ?? {}) };
+
+        if (prevReaction === reaction) {
+          nextReactions[reaction] = Math.max(0, (nextReactions[reaction] ?? 1) - 1);
+          return {
+            ...p,
+            myReaction: null,
+            likedByMe: false,
+            likes: Math.max(0, p.likes - 1),
+            reactions: nextReactions,
+          };
+        }
+
+        if (prevReaction) {
+          nextReactions[prevReaction] = Math.max(0, (nextReactions[prevReaction] ?? 1) - 1);
+        }
+        nextReactions[reaction] = (nextReactions[reaction] ?? 0) + 1;
+
+        return {
+          ...p,
+          myReaction: reaction,
+          likedByMe: true,
+          likes: prevReaction ? p.likes : p.likes + 1,
+          reactions: nextReactions,
+        };
+      })
+    );
+  };
+
+  const handleEditPost = (postId: string, nextTitle: string | undefined, nextContent: string) => {
+    const modCheck = checkContentModeration(`${nextTitle ?? ''} ${nextContent}`, enabledKeywordWords);
+    setPosts((prev) =>
+      prev.map((p) =>
+        p.id === postId
+          ? {
+              ...p,
+              title: nextTitle,
+              content: nextContent,
+              moderationStatus: modCheck.flagged ? 'pending_review' : 'published',
+            }
+          : p
+      )
+    );
+    showToast(
+      modCheck.flagged ? 'Updated post held for moderation review.' : 'Post updated!',
+      modCheck.flagged ? 'warning' : 'success'
+    );
+  };
+
+  const handleDeletePost = (postId: string) => {
+    setPosts((prev) => prev.filter((p) => p.id !== postId));
+    showToast('Post deleted', 'info');
   };
 
   const handleToggleBookmark = (postId: string) => {
@@ -326,7 +363,7 @@ export function App() {
       prev.map((p) => {
         if (p.id !== postId) return p;
         const nextSaved = !p.bookmarked;
-        showToast(nextSaved ? 'Saved to your bookmarks' : 'Removed from bookmarks', 'info');
+        showToast(nextSaved ? 'Saved to bookmarks' : 'Removed from bookmarks', 'info');
         return { ...p, bookmarked: nextSaved };
       })
     );
@@ -336,6 +373,9 @@ export function App() {
     setPosts((prev) =>
       prev.map((p) => (p.id === postId ? { ...p, shares: p.shares + 1 } : p))
     );
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(`${window.location.origin}/home?post=${postId}`).catch(() => {});
+    }
     showToast('Campus link copied to clipboard!');
   };
 
@@ -345,7 +385,6 @@ export function App() {
         if (p.id !== postId || !p.poll) return p;
         const prevVote = p.poll.votedOptionId;
         if (prevVote === optionId) return p;
-        if (!prevVote) setPollVotesCount((c) => c + 1);
         return {
           ...p,
           poll: {
@@ -364,115 +403,15 @@ export function App() {
   };
 
   const handleAddComment = (postId: string, content: string, isAnonymous: boolean) => {
-    const modCheck = checkContentModeration(content, keywordWords);
-    const status: ModerationStatus = modCheck.flagged ? 'pending_review' : 'published';
-
-    const commentId = `c-${Date.now()}`;
-    setPosts((prev) =>
-      prev.map((p) =>
-        p.id === postId
-          ? {
-              ...p,
-              comments: [
-                ...p.comments,
-                {
-                  id: commentId,
-                  isAnonymous,
-                  realAuthorId: user.id,
-                  ...(isAnonymous
-                    ? {}
-                    : {
-                        author: {
-                          id: user.id,
-                          name: user.displayName,
-                          handle: user.handle,
-                          avatarColor: user.avatarColor,
-                          initials: user.initials,
-                          department: user.department,
-                          year: user.year,
-                          verified: true,
-                        },
-                      }),
-                  content,
-                  timestamp: 'Just now',
-                  likes: 0,
-                  moderationStatus: status,
-                  reportedBy: [],
-                  replies: [],
-                },
-              ],
-            }
-          : p
-      )
-    );
-
-    if (modCheck.flagged) {
-      setReports((prev) => [
-        {
-          id: `rep-${Date.now()}`,
-          targetType: 'Comment',
-          targetId: commentId,
-          targetSnippet: content.slice(0, 80),
-          reason: `Auto-flagged keyword(s): ${modCheck.matchedWords.join(', ')}`,
-          reportedAt: 'Just now',
-          status: 'Pending',
-          isAnonymousTarget: isAnonymous,
-        },
-        ...prev,
-      ]);
-      showToast('Submitted for moderator review before appearing publicly.', 'warning');
+    if (user.isSuspended) {
+      showToast('Account suspended from commenting.', 'warning');
       return;
     }
-
-    showToast(isAnonymous ? 'Anonymous comment added' : 'Comment posted');
-  };
-
-  const insertNestedReply = (
-    list: PostComment[],
-    parentCommentId: string,
-    newReply: PostComment
-  ): PostComment[] =>
-    list.map((c) => {
-      if (c.id === parentCommentId) {
-        return { ...c, replies: [...(c.replies ?? []), newReply] };
-      }
-      if (c.replies && c.replies.length > 0) {
-        return {
-          ...c,
-          replies: insertNestedReply(c.replies, parentCommentId, newReply),
-        };
-      }
-      return c;
-    });
-
-  const toggleNestedLike = (list: PostComment[], commentId: string): PostComment[] =>
-    list.map((c) => {
-      if (c.id === commentId) {
-        return {
-          ...c,
-          likedByMe: !c.likedByMe,
-          likes: c.likedByMe ? c.likes - 1 : c.likes + 1,
-        };
-      }
-      if (c.replies && c.replies.length > 0) {
-        return { ...c, replies: toggleNestedLike(c.replies, commentId) };
-      }
-      return c;
-    });
-
-  const handleAddReply = (
-    postId: string,
-    parentCommentId: string,
-    content: string,
-    isAnonymous: boolean,
-    replyToAuthor?: string
-  ) => {
-    const modCheck = checkContentModeration(content, keywordWords);
+    const modCheck = checkContentModeration(content, enabledKeywordWords);
     const status: ModerationStatus = modCheck.flagged ? 'pending_review' : 'published';
-    const replyId = `r-${Date.now()}`;
 
-    const newReply: PostComment = {
-      id: replyId,
+    const newComment: PostComment = {
+      id: `c-${Date.now()}`,
       isAnonymous,
       realAuthorId: user.id,
       ...(isAnonymous
@@ -489,7 +428,62 @@ export function App() {
               verified: true,
             },
           }),
-      ...(replyToAuthor ? { replyToAuthor } : {}),
+      content,
+      timestamp: 'Just now',
+      likes: 0,
+      moderationStatus: status,
+      reportedBy: [],
+      replies: [],
+    };
+
+    setPosts((prev) =>
+      prev.map((p) =>
+        p.id === postId ? { ...p, comments: [...p.comments, newComment] } : p
+      )
+    );
+    showToast(
+      modCheck.flagged
+        ? 'Comment held for moderation review.'
+        : isAnonymous
+          ? 'Anonymous comment added'
+          : 'Comment posted',
+      modCheck.flagged ? 'warning' : 'success'
+    );
+  };
+
+  const handleAddReply = (
+    postId: string,
+    parentCommentId: string,
+    content: string,
+    isAnonymous: boolean,
+    replyToAuthor?: string
+  ) => {
+    if (user.isSuspended) {
+      showToast('Account suspended from replying.', 'warning');
+      return;
+    }
+    const modCheck = checkContentModeration(content, enabledKeywordWords);
+    const status: ModerationStatus = modCheck.flagged ? 'pending_review' : 'published';
+
+    const newReply: PostComment = {
+      id: `r-${Date.now()}`,
+      isAnonymous,
+      realAuthorId: user.id,
+      ...(isAnonymous
+        ? {}
+        : {
+            author: {
+              id: user.id,
+              name: user.displayName,
+              handle: user.handle,
+              avatarColor: user.avatarColor,
+              initials: user.initials,
+              department: user.department,
+              year: user.year,
+              verified: true,
+            },
+          }),
+      replyToAuthor,
       content,
       timestamp: 'Just now',
       likes: 0,
@@ -503,117 +497,102 @@ export function App() {
         p.id === postId
           ? {
               ...p,
-              comments: insertNestedReply(p.comments, parentCommentId, newReply),
+              comments: p.comments.map((c) =>
+                c.id === parentCommentId ? { ...c, replies: [...c.replies, newReply] } : c
+              ),
             }
           : p
       )
     );
-
-    if (modCheck.flagged) {
-      setReports((prev) => [
-        {
-          id: `rep-${Date.now()}`,
-          targetType: 'Comment',
-          targetId: replyId,
-          targetSnippet: content.slice(0, 80),
-          reason: `Auto-flagged keyword(s): ${modCheck.matchedWords.join(', ')}`,
-          reportedAt: 'Just now',
-          status: 'Pending',
-          isAnonymousTarget: isAnonymous,
-        },
-        ...prev,
-      ]);
-      showToast('Submitted for moderator review before appearing publicly.', 'warning');
-      return;
-    }
-
-    showToast(isAnonymous ? 'Anonymous reply added' : 'Reply posted');
+    showToast(
+      modCheck.flagged ? 'Reply held for moderation review.' : 'Reply posted',
+      modCheck.flagged ? 'warning' : 'success'
+    );
   };
 
   const handleToggleCommentLike = (postId: string, commentId: string) => {
     setPosts((prev) =>
       prev.map((p) =>
         p.id === postId
-          ? { ...p, comments: toggleNestedLike(p.comments, commentId) }
+          ? {
+              ...p,
+              comments: p.comments.map((c) =>
+                c.id === commentId
+                  ? {
+                      ...c,
+                      likedByMe: !c.likedByMe,
+                      likes: c.likedByMe ? Math.max(0, c.likes - 1) : c.likes + 1,
+                    }
+                  : c
+              ),
+            }
           : p
       )
     );
   };
 
   const handlePublishPost = (newPost: CommunityPost) => {
-    const combined = `${newPost.title ?? ''} ${newPost.content}`;
-    const modCheck = checkContentModeration(combined, keywordWords);
-    const finalizedPost: CommunityPost = {
+    const modCheck = checkContentModeration(
+      `${newPost.title ?? ''} ${newPost.content}`,
+      enabledKeywordWords
+    );
+
+    const postWithMod: CommunityPost = {
       ...newPost,
       moderationStatus: modCheck.flagged ? 'pending_review' : 'published',
     };
 
-    setPosts((prev) => [finalizedPost, ...prev]);
+    setPosts((prev) => [postWithMod, ...prev]);
 
     if (modCheck.flagged) {
-      setReports((prev) => [
-        {
-          id: `rep-${Date.now()}`,
-          targetType: 'Post',
-          targetId: finalizedPost.id,
-          targetSnippet:
-            (finalizedPost.title ? `${finalizedPost.title}: ` : '') +
-            finalizedPost.content.slice(0, 80),
-          reason: `Auto-flagged keyword(s): ${modCheck.matchedWords.join(', ')}`,
-          reportedAt: 'Just now',
-          status: 'Pending',
-          isAnonymousTarget: finalizedPost.isAnonymous,
-        },
-        ...prev,
-      ]);
-      showToast('Submitted for moderator review before appearing publicly.', 'warning');
-      return;
+      showToast(
+        'Content matched restricted terms and was held for Admin Review.',
+        'warning'
+      );
+    } else {
+      showToast(
+        newPost.isAnonymous
+          ? 'Published anonymously — identity hidden from students'
+          : 'Published to DLink!'
+      );
     }
-
-    showToast(
-      finalizedPost.isAnonymous
-        ? 'Published anonymously — identity hidden from students'
-        : 'Published to DLink!'
-    );
-  };
-
-  const handleAdminModeratePost = (postId: string, status: ModerationStatus) => {
-    if (!isAdminRole(user.role)) return;
-    setPosts((prev) =>
-      prev.map((p) => (p.id === postId ? { ...p, moderationStatus: status } : p))
-    );
-    appendAuditLog(
-      status === 'removed' ? 'REMOVE_POST' : 'APPROVE_POST',
-      postId,
-      `Set post moderationStatus to ${status}.`
-    );
-    showToast(
-      status === 'removed' ? 'Post removed by Admin' : 'Post approved and published',
-      status === 'removed' ? 'warning' : 'success'
-    );
   };
 
   const handleSubmitReport = (post: CommunityPost, reason: string) => {
     if (post.reportedBy.includes(user.id)) {
-      showToast('You have already reported this post.', 'info');
+      showToast('You already reported this post.', 'info');
       return;
     }
+
+    const updatedReportedBy = [...post.reportedBy, user.id];
+    const shouldHide = updatedReportedBy.length >= 2;
+
     setPosts((prev) =>
       prev.map((p) =>
-        p.id === post.id ? { ...p, reportedBy: [...p.reportedBy, user.id] } : p
+        p.id === post.id
+          ? {
+              ...p,
+              reportedBy: updatedReportedBy,
+              moderationStatus: shouldHide ? 'pending_review' : p.moderationStatus,
+            }
+          : p
       )
     );
-    const newRep: ModerationReport = {
-      id: `rep-${Date.now()}`,
-      targetType: 'Post',
-      targetId: post.id,
-      targetSnippet: (post.title ? `${post.title}: ` : '') + post.content.slice(0, 80),
-      reason,
-      reportedAt: 'Just now',
-      status: 'Pending',
-      isAnonymousTarget: post.isAnonymous,
-    };
-    setReports((prev) => [newRep, ...prev]);
+
+    setReports((prev) => [
+      {
+        id: `rep-${Date.now()}`,
+        targetType: 'Post',
+        targetId: post.id,
+        targetSnippet: (post.title ? `${post.title}: ` : '') + post.content.slice(0, 90),
+        reason,
+        reportedAt: 'Just now',
+        status: 'Pending',
+        isAnonymousTarget: post.isAnonymous,
+      },
+      ...prev,
+    ]);
+
     showToast('Report submitted to Campus Moderation Queue', 'warning');
   };
 
@@ -646,48 +625,32 @@ export function App() {
     fileName?: string,
     imageUrl?: string
   ) => {
-    const modCheck = checkContentModeration(text, keywordWords);
-    const status: ModerationStatus = modCheck.flagged ? 'pending_review' : 'published';
-    const msgId = `msg-${Date.now()}`;
+    const modCheck = checkContentModeration(text, enabledKeywordWords);
+    const msg: CommunityMessage = {
+      id: `msg-${Date.now()}`,
+      communityId,
+      author: isAnonymous
+        ? undefined
+        : {
+            id: user.id,
+            displayName: user.displayName,
+            initials: user.initials,
+            avatarColor: user.avatarColor,
+          },
+      isAnonymous,
+      text,
+      imageUrl,
+      fileName,
+      replyTo,
+      reactions: {},
+      moderationStatus: modCheck.flagged ? 'pending_review' : 'published',
+      reportedBy: [],
+      timestamp: 'Just now',
+    };
 
-    setCommunityMessages((prev) => [
-      ...prev,
-      {
-        id: msgId,
-        communityId,
-        author: {
-          id: user.id,
-          displayName: user.displayName,
-          initials: user.initials,
-          avatarColor: user.avatarColor,
-        },
-        isAnonymous,
-        text,
-        fileName,
-        imageUrl,
-        replyTo,
-        reactions: {},
-        moderationStatus: status,
-        reportedBy: [],
-        timestamp: 'Just now',
-      },
-    ]);
-
+    setCommunityMessages((prev) => [...prev, msg]);
     if (modCheck.flagged) {
-      setReports((prev) => [
-        {
-          id: `rep-${Date.now()}`,
-          targetType: 'Message',
-          targetId: msgId,
-          targetSnippet: text.slice(0, 80),
-          reason: `Auto-flagged keyword(s): ${modCheck.matchedWords.join(', ')}`,
-          reportedAt: 'Just now',
-          status: 'Pending',
-          isAnonymousTarget: isAnonymous,
-        },
-        ...prev,
-      ]);
-      showToast('Submitted for moderator review before appearing publicly.', 'warning');
+      showToast('Message matched restricted terms and was held for review.', 'warning');
     }
   };
 
@@ -695,26 +658,15 @@ export function App() {
     setCommunityMessages((prev) =>
       prev.map((m) =>
         m.id === messageId
-          ? {
-              ...m,
-              reactions: {
-                ...m.reactions,
-                [emoji]: (m.reactions[emoji] ?? 0) + 1,
-              },
-            }
+          ? { ...m, reactions: { ...m.reactions, [emoji]: (m.reactions[emoji] ?? 0) + 1 } }
           : m
       )
     );
   };
 
   const handleReportCommunityMessage = (message: CommunityMessage) => {
-    if (message.reportedBy.includes(user.id)) {
-      showToast('You already reported this message.', 'info');
-      return;
-    }
-
+    if (message.reportedBy.includes(user.id)) return;
     const nextReportedBy = [...message.reportedBy, user.id];
-    const autoHidden = nextReportedBy.length >= 2;
 
     setCommunityMessages((prev) =>
       prev.map((m) =>
@@ -722,84 +674,130 @@ export function App() {
           ? {
               ...m,
               reportedBy: nextReportedBy,
-              moderationStatus: autoHidden ? 'pending_review' : m.moderationStatus,
+              moderationStatus: nextReportedBy.length >= 2 ? 'pending_review' : m.moderationStatus,
             }
           : m
       )
     );
+
     setReports((prev) => [
       {
-        id: `rep-${Date.now()}`,
+        id: `rep-msg-${Date.now()}`,
         targetType: 'Message',
         targetId: message.id,
-        targetSnippet: message.text.slice(0, 80),
-        reason: autoHidden
-          ? 'Auto-hidden after reaching report threshold'
-          : 'Reported from community group channel',
+        targetSnippet: message.text.slice(0, 90),
+        reason: 'Reported from Community Group Chat',
         reportedAt: 'Just now',
         status: 'Pending',
         isAnonymousTarget: message.isAnonymous,
       },
       ...prev,
     ]);
-    showToast(
-      autoHidden
-        ? 'Message hidden pending moderator review.'
-        : 'Message reported to moderation queue.',
-      'warning'
-    );
+    showToast('Message reported to moderators', 'warning');
   };
 
-  const handleSelectMood = (mood: CampusMood) => {
-    const prevMood = user.selectedMood;
-    if (prevMood === mood) return;
-    setMoodCounts((prev) => ({
-      ...prev,
-      ...(prevMood ? { [prevMood]: Math.max(0, prev[prevMood] - 1) } : {}),
-      [mood]: prev[mood] + 1,
-    }));
-    setUser((prev) => ({ ...prev, selectedMood: mood }));
-    if (!completedChallenges.includes('ch-4')) {
-      setCompletedChallenges((prev) => [...prev, 'ch-4']);
+  const handleAdminModeratePost = (postId: string, status: ModerationStatus) => {
+    setPosts((prev) =>
+      prev.map((p) => (p.id === postId ? { ...p, moderationStatus: status } : p))
+    );
+    appendAuditLog(
+      status === 'published' ? 'POST_APPROVED' : 'POST_REMOVED',
+      postId,
+      `Set post moderationStatus=${status}`
+    );
+    showToast(`Post marked as ${status}`, 'info');
+  };
+
+  const handleDownloadNote = (noteId: string) => {
+    const target = notes.find((n) => n.id === noteId);
+    setNotes((prev) =>
+      prev.map((n) => (n.id === noteId ? { ...n, downloads: n.downloads + 1 } : n))
+    );
+    if (target) {
+      const blob = new Blob(
+        [`${target.title}\nSubject: ${target.subject} (${target.semester})\n\n${target.previewText}`],
+        { type: 'text/plain;charset=utf-8' }
+      );
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${target.title.replace(/[^a-z0-9]+/gi, '_')}.txt`;
+      a.click();
+      URL.revokeObjectURL(url);
     }
-    showToast(`Campus mood updated: ${mood}`);
-  };
-
-  const handleCompleteChallenge = (id: string, title: string) => {
-    if (completedChallenges.includes(id)) return;
-    setCompletedChallenges((prev) => [...prev, id]);
-    showToast(`Challenge completed: ${title}`);
-  };
-
-  const handleToggleBingoTile = (index: number) => {
-    setBingoChecked((prev) =>
-      prev.includes(index) ? prev.filter((i) => i !== index) : [...prev, index]
-    );
+    showToast('Note downloaded!');
   };
 
   const handleResetDemo = () => {
     window.localStorage.clear();
+    authStorage.clearSession();
+    setSessionRole('student');
     setStoredUser(CURRENT_USER);
     setPosts(INITIAL_POSTS);
     setCommunities(INITIAL_COMMUNITIES);
     setCommunityMessages(INITIAL_COMMUNITY_MESSAGES);
     setKeywords(INITIAL_MODERATION_KEYWORDS);
     setAuditLogs(INITIAL_AUDIT_LOGS);
+    setStudentDirectory(INITIAL_STUDENT_DIRECTORY);
+    setAppeals([]);
     setDoubts(INITIAL_DOUBTS);
     setNotes(INITIAL_NOTES);
-    setStudyGroups(INITIAL_STUDY_GROUPS);
-    setSeniorQuestions(INITIAL_SENIOR_QUESTIONS);
-    setTeams(INITIAL_TEAMS);
-    setLostFound(INITIAL_LOST_FOUND);
-    setIdeas(INITIAL_IDEAS);
     setEvents(INITIAL_EVENTS);
     setOpenMic(INITIAL_OPEN_MIC);
     setNotifications(INITIAL_NOTIFICATIONS);
     setReports(INITIAL_REPORTS);
     setBlockedAuthors([]);
-    setMoodCounts(CAMPUS_MOOD_BASE);
-    showToast('Prototype demo data reset to defaults!');
+    showToast('Demo data reset to SRM AP defaults!');
   };
+
+  // Dedicated full-screen /admin/login route
+  if (activeSection === 'admin-login') {
+    return (
+      <>
+        <AdminLoginPage
+          onLogin={async (regNo, password) => {
+            if (!isBackendConfigured()) {
+              return {
+                ok: false,
+                error:
+                  'Backend API is not configured (set VITE_API_URL in frontend/.env and start the backend server with SUPER_ADMIN_REG_NO & SUPER_ADMIN_INITIAL_PASSWORD).',
+              };
+            }
+            try {
+              const res = await apiClient.adminLogin(regNo, password);
+              authStorage.setSession(res.token, res.user.role);
+              setSessionRole(res.user.role);
+              setStoredUser((prev) => ({ ...prev, ...res.user }));
+              if (!res.mustChangePassword) {
+                navigate('admin', undefined, true);
+              }
+              return { ok: true, mustChangePassword: res.mustChangePassword };
+            } catch (err) {
+              return {
+                ok: false,
+                error: err instanceof Error ? err.message : 'Login failed',
+              };
+            }
+          }}
+          onChangeInitialPassword={async (newPassword) => {
+            try {
+              await apiClient.changeAdminPassword(newPassword);
+              navigate('admin', undefined, true);
+              showToast('Super Admin password updated!');
+              return { ok: true };
+            } catch (err) {
+              return {
+                ok: false,
+                error: err instanceof Error ? err.message : 'Password update failed',
+              };
+            }
+          }}
+          onBackHome={() => navigate('home', undefined, true)}
+        />
+        <ToastBanner toast={toast} onDismiss={() => setToast(null)} />
+      </>
+    );
+  }
 
   const unreadNotifications = notifications.filter((n) => !n.read).length;
   const savedCount =
@@ -812,6 +810,12 @@ export function App() {
       user={user}
       unreadNotifications={unreadNotifications}
       savedCount={savedCount}
+      onSignOut={() => {
+        authStorage.clearSession();
+        setSessionRole('student');
+        navigate('home', undefined, true);
+        showToast('Signed out', 'info');
+      }}
     >
       {activeSection === 'home' && (
         <HomePage
@@ -820,6 +824,9 @@ export function App() {
           onOpenComposer={openComposer}
           onAdminModeratePost={handleAdminModeratePost}
           onToggleLike={handleToggleLike}
+          onReactPost={handleReactPost}
+          onEditPost={handleEditPost}
+          onDeletePost={handleDeletePost}
           onToggleBookmark={handleToggleBookmark}
           onShare={handleSharePost}
           onVotePoll={handleVotePoll}
@@ -842,12 +849,26 @@ export function App() {
           communities={communities}
           messages={communityMessages}
           onToggleJoinCommunity={handleToggleJoinCommunity}
+          onCreateCommunity={(comm) => {
+            setCommunities((prev) => [comm, ...prev]);
+            showToast(`Community "${comm.name}" created!`);
+          }}
           onSendCommunityMessage={handleSendCommunityMessage}
           onReactCommunityMessage={handleReactCommunityMessage}
           onReportCommunityMessage={handleReportCommunityMessage}
+          onDeleteCommunityMessage={(msgId) => {
+            setCommunityMessages((prev) =>
+              prev.map((m) => (m.id === msgId ? { ...m, moderationStatus: 'removed' } : m))
+            );
+            appendAuditLog('MESSAGE_REMOVED', msgId, 'Removed community chat message');
+            showToast('Message removed by moderator', 'warning');
+          }}
           onAdminModeratePost={handleAdminModeratePost}
           onOpenComposer={openComposer}
           onToggleLike={handleToggleLike}
+          onReactPost={handleReactPost}
+          onEditPost={handleEditPost}
+          onDeletePost={handleDeletePost}
           onToggleBookmark={handleToggleBookmark}
           onShare={handleSharePost}
           onVotePoll={handleVotePoll}
@@ -869,7 +890,6 @@ export function App() {
           initialTab={subTabHint}
           doubts={doubts}
           notes={notes}
-          studyGroups={studyGroups}
           onAddDoubt={(d) => {
             setDoubts((prev) => [d, ...prev]);
             showToast(d.isAnonymous ? 'Doubt posted anonymously!' : 'Doubt posted!');
@@ -908,7 +928,6 @@ export function App() {
                   : d
               )
             );
-            handleCompleteChallenge('ch-3', 'Upvote or answer 1 Study Hub doubt');
           }}
           onUpvoteAnswer={(doubtId, answerId) => {
             setDoubts((prev) =>
@@ -929,7 +948,23 @@ export function App() {
                   : d
               )
             );
-            handleCompleteChallenge('ch-3', 'Upvote or answer 1 Study Hub doubt');
+          }}
+          onMarkUsefulAnswer={(doubtId, answerId) => {
+            setDoubts((prev) =>
+              prev.map((d) =>
+                d.id === doubtId
+                  ? {
+                      ...d,
+                      solved: true,
+                      answers: d.answers.map((a) => ({
+                        ...a,
+                        isAccepted: a.id === answerId ? !a.isAccepted : a.isAccepted,
+                      })),
+                    }
+                  : d
+              )
+            );
+            showToast('Marked as useful answer!');
           }}
           onToggleDoubtSolved={(doubtId) => {
             setDoubts((prev) =>
@@ -942,40 +977,27 @@ export function App() {
             );
             showToast('Updated saved notes', 'info');
           }}
-          onDownloadNote={(noteId) => {
-            setNotes((prev) =>
-              prev.map((n) =>
-                n.id === noteId ? { ...n, downloads: n.downloads + 1 } : n
-              )
-            );
-            showToast('Note download started (demo UI)');
+          onDownloadNote={handleDownloadNote}
+          onReportNote={(note) => {
+            setReports((prev) => [
+              {
+                id: `rep-note-${Date.now()}`,
+                targetType: 'Resource',
+                targetId: note.id,
+                targetSnippet: `${note.title} (${note.subject})`,
+                reason: 'Reported Study Hub resource',
+                reportedAt: 'Just now',
+                status: 'Pending',
+                isAnonymousTarget: false,
+              },
+              ...prev,
+            ]);
+            showToast('Resource reported to moderation queue', 'warning');
           }}
           onAddNote={(note) => {
             setNotes((prev) => [note, ...prev]);
-            showToast('Note shared with Study Hub!');
+            showToast('Note uploaded to Study Hub!');
           }}
-          onToggleJoinGroup={(groupId) => {
-            setStudyGroups((prev) =>
-              prev.map((g) => {
-                if (g.id !== groupId) return g;
-                const nextJoined = !g.joined;
-                showToast(
-                  nextJoined ? `Joined ${g.name}!` : `Left ${g.name}`,
-                  'info'
-                );
-                return {
-                  ...g,
-                  joined: nextJoined,
-                  memberCount: nextJoined ? g.memberCount + 1 : g.memberCount - 1,
-                };
-              })
-            );
-          }}
-          onAddStudyGroup={(grp) => {
-            setStudyGroups((prev) => [grp, ...prev]);
-            showToast(`Study group "${grp.name}" created!`);
-          }}
-          onNotify={(m) => showToast(m)}
         />
       )}
 
@@ -983,85 +1005,8 @@ export function App() {
         <DiscoverPage
           user={user}
           initialMode={subTabHint}
-          posts={visiblePosts}
-          doubts={doubts}
           events={events}
-          seniorQuestions={seniorQuestions}
-          teams={teams}
-          lostFound={lostFound}
-          ideas={ideas}
           openMic={openMic}
-          moodCounts={moodCounts}
-          completedChallenges={completedChallenges}
-          pollVotesCount={pollVotesCount}
-          bingoChecked={bingoChecked}
-          onSelectMood={handleSelectMood}
-          onCompleteChallenge={handleCompleteChallenge}
-          onToggleBingoTile={handleToggleBingoTile}
-          onAddSeniorQuestion={(q) => {
-            setSeniorQuestions((prev) => [q, ...prev]);
-            showToast(q.isAnonymous ? 'Question sent anonymously!' : 'Question posted!');
-          }}
-          onMarkHelpfulSenior={(qId, rId) => {
-            setSeniorQuestions((prev) =>
-              prev.map((sq) =>
-                sq.id === qId
-                  ? {
-                      ...sq,
-                      replies: sq.replies.map((r) =>
-                        r.id === rId
-                          ? {
-                              ...r,
-                              markedHelpful: !r.markedHelpful,
-                              helpfulCount: r.markedHelpful
-                                ? r.helpfulCount - 1
-                                : r.helpfulCount + 1,
-                            }
-                          : r
-                      ),
-                    }
-                  : sq
-              )
-            );
-          }}
-          onAddTeam={(t) => {
-            setTeams((prev) => [t, ...prev]);
-            showToast('Team listing published!');
-          }}
-          onToggleTeamInterest={(teamId) => {
-            setTeams((prev) =>
-              prev.map((t) =>
-                t.id === teamId ? { ...t, interested: !t.interested } : t
-              )
-            );
-            showToast('Team interest updated!');
-          }}
-          onAddLostFound={(item) => {
-            setLostFound((prev) => [item, ...prev]);
-            showToast(`${item.type} item listing added!`);
-          }}
-          onToggleLostResolved={(itemId) => {
-            setLostFound((prev) =>
-              prev.map((i) => (i.id === itemId ? { ...i, resolved: !i.resolved } : i))
-            );
-          }}
-          onAddIdea={(idea) => {
-            setIdeas((prev) => [idea, ...prev]);
-            showToast('Campus idea submitted!');
-          }}
-          onVoteIdea={(ideaId) => {
-            setIdeas((prev) =>
-              prev.map((idea) =>
-                idea.id === ideaId
-                  ? {
-                      ...idea,
-                      votedByMe: !idea.votedByMe,
-                      votes: idea.votedByMe ? idea.votes - 1 : idea.votes + 1,
-                    }
-                  : idea
-              )
-            );
-          }}
           onToggleEventInterest={(eventId) => {
             setEvents((prev) =>
               prev.map((ev) =>
@@ -1077,9 +1022,29 @@ export function App() {
               )
             );
           }}
+          onToggleEventReminder={(eventId) => {
+            setEvents((prev) =>
+              prev.map((ev) => {
+                if (ev.id !== eventId) return ev;
+                const next = !ev.reminderSet;
+                showToast(next ? `Reminder set for ${ev.title}` : 'Reminder removed', 'info');
+                return { ...ev, reminderSet: next };
+              })
+            );
+          }}
+          onAddEvent={(ev) => {
+            setEvents((prev) => [ev, ...prev]);
+            appendAuditLog('EVENT_CREATED', ev.id, `Published event: ${ev.title}`);
+            showToast('Event added to Campus Calendar!');
+          }}
+          onDeleteEvent={(eventId) => {
+            setEvents((prev) => prev.filter((e) => e.id !== eventId));
+            appendAuditLog('EVENT_DELETED', eventId, 'Deleted calendar event');
+            showToast('Event removed', 'info');
+          }}
           onAddOpenMic={(entry) => {
             setOpenMic((prev) => [entry, ...prev]);
-            showToast('Creative piece shared to Open Mic!');
+            showToast('Shared to Creative Corner!');
           }}
           onToggleOpenMicLike={(entryId) => {
             setOpenMic((prev) =>
@@ -1088,40 +1053,13 @@ export function App() {
                   ? {
                       ...e,
                       likedByMe: !e.likedByMe,
-                      likes: e.likedByMe ? e.likes - 1 : e.likes + 1,
+                      likes: e.likedByMe ? Math.max(0, e.likes - 1) : e.likes + 1,
                     }
                   : e
               )
             );
           }}
           onNotify={(m) => showToast(m)}
-        />
-      )}
-
-      {activeSection === 'calendar' && (
-        <CalendarPage
-          user={user}
-          events={events}
-          onToggleEventInterest={(eventId) => {
-            setEvents((prev) =>
-              prev.map((ev) =>
-                ev.id === eventId
-                  ? {
-                      ...ev,
-                      interested: !ev.interested,
-                      interestedCount: ev.interested
-                        ? Math.max(0, (ev.interestedCount ?? 1) - 1)
-                        : (ev.interestedCount ?? 0) + 1,
-                    }
-                  : ev
-              )
-            );
-          }}
-          onAddEvent={(ev) => {
-            setEvents((prev) => [ev, ...prev]);
-            appendAuditLog('CREATE_EVENT', ev.id, `Published calendar event "${ev.title}".`);
-            showToast('Campus event published!');
-          }}
         />
       )}
 
@@ -1147,14 +1085,7 @@ export function App() {
               prev.map((n) => (n.id === noteId ? { ...n, saved: !n.saved } : n))
             )
           }
-          onDownloadNote={(noteId) => {
-            setNotes((prev) =>
-              prev.map((n) =>
-                n.id === noteId ? { ...n, downloads: n.downloads + 1 } : n
-              )
-            );
-            showToast('Note download started (demo UI)');
-          }}
+          onDownloadNote={handleDownloadNote}
         />
       )}
 
@@ -1166,7 +1097,7 @@ export function App() {
           posts={visiblePosts}
           onUpdateProfile={(next) => {
             setUser(next);
-            showToast('Profile settings saved');
+            showToast('Profile updated');
           }}
           onToggleLike={handleToggleLike}
           onToggleBookmark={handleToggleBookmark}
@@ -1212,9 +1143,9 @@ export function App() {
           user={user}
           posts={visiblePosts}
           doubts={doubts}
-          studyGroups={studyGroups}
+          studyGroups={[]}
           events={events}
-          teams={teams}
+          teams={[]}
           onNavigate={navigate}
           onViewStudent={(student) => {
             setViewingStudent(student);
@@ -1245,61 +1176,120 @@ export function App() {
         />
       )}
 
-      {activeSection === 'dev-admin' &&
-        (isLocalDevHost() ? (
-          <DevAdminLoginPage
-            onActivateDevAdmin={() => {
-              const nextRole = mockAuthService.setDevRole('admin');
-              setSessionRole(nextRole);
-              if (nextRole === 'admin') {
-                setActiveSection('admin');
-                window.history.replaceState(null, '', '/admin');
-                showToast('Signed in to mock Admin session (dev only)', 'info');
-              }
-            }}
-            onBackHome={() => navigate('home', undefined, true)}
-          />
-        ) : (
-          <AccessDeniedPage
-            onRedirectHome={() => navigate('home', undefined, true)}
-          />
-        ))}
-
       {activeSection === 'admin' && isAdminRole(user.role) && (
         <AdminPage
+          currentUser={user}
+          students={studentDirectory}
           posts={posts}
           reports={reports}
           events={events}
+          communities={communities}
           keywords={keywords}
           auditLogs={auditLogs}
+          appeals={appeals}
           onUpdateReportStatus={(id, status) => {
+            const targetReport = reports.find((r) => r.id === id);
             setReports((prev) =>
               prev.map((r) => (r.id === id ? { ...r, status } : r))
             );
-            appendAuditLog('UPDATE_REPORT', id, `Updated report status to ${status}.`);
+            if (targetReport?.targetType === 'Post') {
+              setPosts((prev) =>
+                prev.map((p) =>
+                  p.id === targetReport.targetId
+                    ? {
+                        ...p,
+                        moderationStatus: status === 'Resolved' ? 'removed' : 'published',
+                      }
+                    : p
+                )
+              );
+            }
+            appendAuditLog(
+              status === 'Resolved' ? 'REPORT_RESOLVED' : 'REPORT_DISMISSED',
+              targetReport?.targetId || id,
+              `Report ${id} marked as ${status}`
+            );
             showToast(`Report marked as ${status}`, 'info');
           }}
           onModeratePost={handleAdminModeratePost}
-          onAddKeyword={(word, severity) => {
-            const kw: ModerationKeyword = {
+          onAddKeyword={(word, severity, category) => {
+            const normalized = word.trim().toLowerCase();
+            if (!normalized || keywords.some((k) => k.word.toLowerCase() === normalized)) {
+              showToast('Keyword already exists', 'info');
+              return;
+            }
+            const entry: ModerationKeyword = {
               id: `kw-${Date.now()}`,
-              word: word.toLowerCase(),
+              word: normalized,
+              category,
               severity,
+              isEnabled: true,
               addedAt: 'Just now',
             };
-            setKeywords((prev) => [kw, ...prev]);
-            appendAuditLog('ADD_KEYWORD', kw.id, `Added keyword "${kw.word}" (${severity}).`);
-            showToast(`Blocked keyword "${kw.word}" added`);
+            setKeywords((prev) => [entry, ...prev]);
+            appendAuditLog('KEYWORD_ADDED', entry.id, `Added "${normalized}" (${severity})`);
+            showToast(`Added "${normalized}" to dictionary`);
+          }}
+          onToggleKeyword={(id) => {
+            setKeywords((prev) =>
+              prev.map((k) => (k.id === id ? { ...k, isEnabled: !k.isEnabled } : k))
+            );
           }}
           onRemoveKeyword={(id) => {
-            const target = keywords.find((k) => k.id === id);
             setKeywords((prev) => prev.filter((k) => k.id !== id));
-            appendAuditLog('REMOVE_KEYWORD', id, `Removed keyword "${target?.word ?? id}".`);
+            appendAuditLog('KEYWORD_REMOVED', id, 'Removed dictionary entry');
             showToast('Keyword removed', 'info');
+          }}
+          onImportKeywordsCsv={(csvText) => {
+            const existingSet = new Set(keywords.map((k) => k.word.toLowerCase()));
+            const parsedWords = Array.from(
+              new Set(
+                csvText
+                  .split(/[\r\n,]+/)
+                  .map((w) => w.trim().toLowerCase())
+                  .filter((w) => w.length >= 2 && !existingSet.has(w))
+              )
+            ).slice(0, 6000);
+
+            const newEntries: ModerationKeyword[] = parsedWords.map((w, i) => ({
+              id: `kw-csv-${Date.now()}-${i}`,
+              word: w,
+              category: 'other',
+              severity: 'medium',
+              isEnabled: true,
+              addedAt: 'CSV Import',
+            }));
+
+            setKeywords((prev) => [...newEntries, ...prev]);
+            appendAuditLog('DICTIONARY_CSV_IMPORT', 'dictionary', `Imported ${newEntries.length} keywords`);
+            showToast(`Imported ${newEntries.length} keywords!`);
+          }}
+          onChangeStudentRole={(studentId, nextRole) => {
+            setStudentDirectory((prev) =>
+              prev.map((s) => (s.id === studentId ? { ...s, role: nextRole } : s))
+            );
+            appendAuditLog('ROLE_UPDATED', studentId, `Changed role to ${nextRole}`);
+            showToast(`Role updated to ${nextRole}`);
+          }}
+          onToggleSuspendStudent={(studentId) => {
+            setStudentDirectory((prev) =>
+              prev.map((s) =>
+                s.id === studentId ? { ...s, isSuspended: !s.isSuspended } : s
+              )
+            );
+            appendAuditLog('SUSPENSION_TOGGLED', studentId, 'Toggled student suspension');
+            showToast('Account suspension status updated', 'warning');
+          }}
+          onResolveAppeal={(appealId, status) => {
+            setAppeals((prev) =>
+              prev.map((a) => (a.id === appealId ? { ...a, status } : a))
+            );
+            appendAuditLog('APPEAL_RESOLVED', appealId, `Appeal marked ${status}`);
+            showToast(`Appeal ${status.toLowerCase()}`, 'info');
           }}
           onAddEvent={(ev) => {
             setEvents((prev) => [ev, ...prev]);
-            appendAuditLog('CREATE_EVENT', ev.id, `Published event "${ev.title}".`);
+            appendAuditLog('EVENT_CREATED', ev.id, `Published event: ${ev.title}`);
             showToast('Campus event published!');
           }}
           onBroadcastAnnouncement={(title, content) => {
@@ -1308,11 +1298,12 @@ export function App() {
               category: 'campus_voice',
               isAnonymous: false,
               realAuthorId: user.id,
+              isAnnouncement: true,
               author: {
                 id: 'admin-campus',
-                name: 'Campus Announcements',
-                handle: '@dlink.official',
-                avatarColor: 'bg-[#0F172A] text-white',
+                name: 'SRM AP Official',
+                handle: '@dlink.srmap',
+                avatarColor: 'bg-slate-900 text-white',
                 initials: 'DL',
                 department: 'Student Affairs',
                 year: 'Official',
@@ -1320,38 +1311,35 @@ export function App() {
               },
               title,
               content,
-              tags: ['Official', 'CampusUpdate'],
+              tags: ['Official', 'SRMAP'],
               timestamp: 'Just now',
               createdAtMs: Date.now(),
               likes: 1,
+              reactions: { like: 1 },
               shares: 0,
               comments: [],
               moderationStatus: 'published',
               reportedBy: [],
             };
             setPosts((prev) => [ann, ...prev]);
-            appendAuditLog('BROADCAST_ANNOUNCEMENT', ann.id, `Broadcasted "${title}".`);
-            showToast('Announcement broadcasted to Campus Feed!');
+            appendAuditLog('ANNOUNCEMENT_BROADCAST', ann.id, `Broadcasted "${title}"`);
+            showToast('Announcement broadcasted!');
           }}
           onExitAdminMode={() => {
-            const nextRole = mockAuthService.setDevRole('student');
-            setSessionRole(nextRole);
             navigate('home', undefined, true);
-            showToast('Switched back to Student view', 'info');
           }}
         />
       )}
 
-      {/* Modals & Toast */}
       <CreatePostModal
         open={createOpen}
         onClose={() => setCreateOpen(false)}
         user={user}
+        communities={communities}
         initialCategory={composerPreset.category}
         initialAnonymous={composerPreset.anonymous}
         initialWithPoll={composerPreset.withPoll}
-        communityId={composerPreset.communityId}
-        communityName={composerPreset.communityName}
+        initialCommunityId={composerPreset.communityId}
         onPublish={handlePublishPost}
       />
 

@@ -1,25 +1,27 @@
 import React, { useState } from 'react';
 import {
   Bookmark,
+  Check,
   CheckCircle2,
   CornerDownRight,
-  Flag,
+  Edit3,
   Heart,
   MessageCircle,
   MoreHorizontal,
   Send,
   Share2,
-  Shield,
   ShieldAlert,
+  SmilePlus,
   Trash2,
   UserX,
+  Flag,
 } from 'lucide-react';
 import type {
   CommunityPost,
   ModerationStatus,
   PostCategory,
-  PostComment,
   PublicAuthor,
+  ReactionType,
 } from '../types';
 import {
   AuthorIdentity,
@@ -27,236 +29,56 @@ import {
 } from '../features/anonymous-system/IdentityBadge';
 import { cn } from '../utils/cn';
 
-export const CATEGORY_LABELS: Record<PostCategory, string> = {
-  campus_voice: 'Campus Voice',
-  opinion: 'Opinion',
-  confession: 'Confession',
-  experience: 'Experience',
-  poll: 'Poll',
+const CATEGORY_META: Record<PostCategory, { label: string; style: string }> = {
+  campus_voice: {
+    label: 'Campus Voice',
+    style: 'bg-[#EEF3FF] text-[#1B3B82] border-blue-200/80',
+  },
+  opinion: {
+    label: 'Opinion',
+    style: 'bg-amber-50 text-amber-800 border-amber-200/80',
+  },
+  confession: {
+    label: 'Confession',
+    style: 'bg-slate-900 text-slate-100 border-slate-800',
+  },
+  experience: {
+    label: 'Experience',
+    style: 'bg-emerald-50 text-emerald-800 border-emerald-200/80',
+  },
+  question: {
+    label: 'Question',
+    style: 'bg-sky-50 text-sky-800 border-sky-200/80',
+  },
+  poll: {
+    label: 'Poll',
+    style: 'bg-violet-50 text-violet-800 border-violet-200/80',
+  },
 };
 
-const CATEGORY_STYLES: Record<PostCategory, string> = {
-  campus_voice: 'bg-[#EFF6FF] text-[#1E3A8A] border-blue-200/80',
-  opinion: 'bg-amber-50 text-amber-800 border-amber-200/80',
-  confession: 'bg-slate-100 text-slate-700 border-slate-200/80',
-  experience: 'bg-emerald-50 text-emerald-700 border-emerald-200/80',
-  poll: 'bg-sky-50 text-sky-700 border-sky-200/80',
-};
-
-function getEffectiveStatus(status?: ModerationStatus): ModerationStatus {
-  return status ?? 'published';
-}
-
-function countNestedComments(comments: PostComment[], isAdminView: boolean): number {
-  let count = 0;
-  for (const c of comments) {
-    const status = getEffectiveStatus(c.moderationStatus);
-    if (status === 'removed' && !isAdminView) continue;
-    if (status === 'pending_review' && !isAdminView) continue;
-    count += 1 + countNestedComments(c.replies ?? [], isAdminView);
-  }
-  return count;
-}
-
-interface CommentNodeProps {
-  comment: PostComment;
-  depth: number;
-  postId: string;
-  currentUserDisplayName: string;
-  defaultAnonymous: boolean;
-  isAdminView: boolean;
-  replyingToId: string | null;
-  onSetReplyingTo: (commentId: string | null) => void;
-  onAddReply: (
-    postId: string,
-    parentCommentId: string,
-    content: string,
-    isAnonymous: boolean,
-    replyToAuthor?: string
-  ) => void;
-  onToggleCommentLike: (postId: string, commentId: string) => void;
-  onAuthorClick?: (author: PublicAuthor) => void;
-}
-
-const CommentNode: React.FC<CommentNodeProps> = ({
-  comment,
-  depth,
-  postId,
-  currentUserDisplayName,
-  defaultAnonymous,
-  isAdminView,
-  replyingToId,
-  onSetReplyingTo,
-  onAddReply,
-  onToggleCommentLike,
-  onAuthorClick,
-}) => {
-  const [replyText, setReplyText] = useState('');
-  const [replyAnon, setReplyAnon] = useState(defaultAnonymous);
-
-  const commentStatus = getEffectiveStatus(comment.moderationStatus);
-  if (!isAdminView && commentStatus !== 'published') {
-    return null;
-  }
-
-  const targetDisplayLabel =
-    comment.isAnonymous || !comment.author
-      ? 'Anonymous Student'
-      : comment.author.name;
-
-  const isReplyingHere = replyingToId === comment.id;
-  const visibleReplies = (comment.replies ?? []).filter((r) => {
-    const st = getEffectiveStatus(r.moderationStatus);
-    return isAdminView ? st !== 'removed' : st === 'published';
-  });
-
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const trimmed = replyText.trim();
-    if (!trimmed) return;
-    onAddReply(postId, comment.id, trimmed, replyAnon, targetDisplayLabel);
-    setReplyText('');
-    onSetReplyingTo(null);
-  };
-
-  return (
-    <div className="space-y-2">
-      <div
-        className={cn(
-          'rounded-xl border p-3',
-          depth === 0
-            ? 'border-slate-200/80 bg-[#F8FAFC]'
-            : 'border-slate-200/80 bg-white'
-        )}
-      >
-        <div className="flex items-start justify-between gap-2">
-          <AuthorIdentity
-            isAnonymous={comment.isAnonymous}
-            author={comment.isAnonymous ? undefined : comment.author}
-            timestamp={comment.timestamp}
-            compact
-            onAuthorClick={comment.isAnonymous ? undefined : onAuthorClick}
-          />
-          {isAdminView && (
-            <span className="font-mono text-[10px] text-[#1E3A8A] bg-[#EFF6FF] px-1.5 py-0.5 rounded border border-blue-200">
-              {comment.realAuthorId}
-            </span>
-          )}
-        </div>
-
-        <p className="mt-2 text-xs leading-relaxed text-[#334155]">
-          {comment.replyToAuthor && (
-            <span className="mr-1.5 inline-flex items-center rounded-md bg-[#EFF6FF] px-1.5 py-0.5 text-[11px] font-semibold text-[#1E3A8A]">
-              @{comment.replyToAuthor}
-            </span>
-          )}
-          {comment.content}
-        </p>
-
-        <div className="mt-2 flex items-center gap-3 text-[11px] font-medium text-[#64748B]">
-          <button
-            type="button"
-            onClick={() => onToggleCommentLike(postId, comment.id)}
-            className={cn(
-              'inline-flex items-center gap-1 hover:text-rose-600 transition',
-              comment.likedByMe && 'text-rose-600'
-            )}
-          >
-            <Heart
-              className={cn(
-                'h-3 w-3',
-                comment.likedByMe && 'fill-rose-500 text-rose-500'
-              )}
-            />
-            {comment.likes}
-          </button>
-          <button
-            type="button"
-            onClick={() => onSetReplyingTo(isReplyingHere ? null : comment.id)}
-            className={cn(
-              'inline-flex items-center gap-1 transition',
-              isReplyingHere ? 'text-[#1E3A8A] font-semibold' : 'hover:text-[#1E3A8A]'
-            )}
-          >
-            <CornerDownRight className="h-3 w-3" />
-            Reply
-          </button>
-        </div>
-
-        {/* Inline Reply Box Targeting This Exact Comment / Counter-Reply */}
-        {isReplyingHere && (
-          <form
-            onSubmit={handleSubmit}
-            className="mt-2.5 space-y-2 border-t border-slate-200/80 pt-2.5 animate-fade-up"
-          >
-            <p className="text-[11px] text-[#64748B]">
-              Replying to{' '}
-              <span className="font-semibold text-[#1E3A8A]">@{targetDisplayLabel}</span>
-            </p>
-            <input
-              type="text"
-              value={replyText}
-              onChange={(e) => setReplyText(e.target.value)}
-              placeholder={`Reply to @${targetDisplayLabel}...`}
-              className="w-full rounded-lg border border-slate-200/80 bg-[#F8FAFC] px-3 py-1.5 text-xs text-[#0F172A] focus:border-[#1E3A8A] focus:bg-white focus:outline-none"
-              autoFocus
-            />
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <IdentitySelectorPill
-                displayName={currentUserDisplayName}
-                isAnonymous={replyAnon}
-                onChange={setReplyAnon}
-              />
-              <button
-                type="submit"
-                disabled={!replyText.trim()}
-                className="inline-flex items-center gap-1 rounded-full bg-[#1E3A8A] px-3 py-1 text-xs font-semibold text-white hover:bg-[#1E40AF] disabled:opacity-40"
-              >
-                <Send className="h-3 w-3" />
-                Reply
-              </button>
-            </div>
-          </form>
-        )}
-      </div>
-
-      {/* Nested Replies with Vertical Connector Line */}
-      {visibleReplies.length > 0 && (
-        <div
-          className={cn(
-            'space-y-2 border-l-2 border-slate-200',
-            depth < 2 ? 'ml-3 pl-3' : 'pl-2.5'
-          )}
-        >
-          {visibleReplies.map((child) => (
-            <CommentNode
-              key={child.id}
-              comment={child}
-              depth={depth + 1}
-              postId={postId}
-              currentUserDisplayName={currentUserDisplayName}
-              defaultAnonymous={defaultAnonymous}
-              isAdminView={isAdminView}
-              replyingToId={replyingToId}
-              onSetReplyingTo={onSetReplyingTo}
-              onAddReply={onAddReply}
-              onToggleCommentLike={onToggleCommentLike}
-              onAuthorClick={onAuthorClick}
-            />
-          ))}
-        </div>
-      )}
-    </div>
-  );
-};
+const REACTION_OPTIONS: {
+  type: ReactionType;
+  emoji: string;
+  label: string;
+}[] = [
+  { type: 'like', emoji: '👍', label: 'Like' },
+  { type: 'love', emoji: '❤️', label: 'Love' },
+  { type: 'laugh', emoji: '😂', label: 'Laugh' },
+  { type: 'interesting', emoji: '💡', label: 'Interesting' },
+  { type: 'support', emoji: '🤝', label: 'Support' },
+];
 
 interface PostCardProps {
   post: CommunityPost;
-  currentUserDisplayName?: string;
+  currentUserId?: string;
+  currentUserDisplayName: string;
   defaultAnonymous: boolean;
   isAdminView?: boolean;
   onAdminModeratePost?: (postId: string, status: ModerationStatus) => void;
   onToggleLike: (postId: string) => void;
+  onReactPost?: (postId: string, reaction: ReactionType) => void;
+  onEditPost?: (postId: string, nextTitle: string | undefined, nextContent: string) => void;
+  onDeletePost?: (postId: string) => void;
   onToggleBookmark: (postId: string) => void;
   onShare: (postId: string) => void;
   onVotePoll: (postId: string, optionId: string) => void;
@@ -277,11 +99,15 @@ interface PostCardProps {
 
 export const PostCard: React.FC<PostCardProps> = ({
   post,
-  currentUserDisplayName = 'You',
+  currentUserId,
+  currentUserDisplayName,
   defaultAnonymous,
   isAdminView = false,
   onAdminModeratePost,
   onToggleLike,
+  onReactPost,
+  onEditPost,
+  onDeletePost,
   onToggleBookmark,
   onShare,
   onVotePoll,
@@ -296,18 +122,40 @@ export const PostCard: React.FC<PostCardProps> = ({
   const [showComments, setShowComments] = useState(false);
   const [commentText, setCommentText] = useState('');
   const [commentAnon, setCommentAnon] = useState(defaultAnonymous);
-  const [replyingToId, setReplyingToId] = useState<string | null>(null);
+  const [replyTarget, setReplyTarget] = useState<{
+    parentCommentId: string;
+    replyToAuthor: string;
+  } | null>(null);
+  const [replyText, setReplyText] = useState('');
+  const [replyAnon, setReplyAnon] = useState(defaultAnonymous);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [reactionTrayOpen, setReactionTrayOpen] = useState(false);
+
+  // Inline edit state for author's own posts
+  const [editing, setEditing] = useState(false);
+  const [editTitle, setEditTitle] = useState(post.title ?? '');
+  const [editContent, setEditContent] = useState(post.content);
+
+  const isOwnPost = Boolean(
+    post.isOwnPost || (currentUserId && post.realAuthorId === currentUserId)
+  );
+
+  const images =
+    post.imageUrls && post.imageUrls.length > 0
+      ? post.imageUrls
+      : post.imageUrl
+        ? [post.imageUrl]
+        : [];
 
   const totalPollVotes = post.poll
     ? post.poll.options.reduce((sum, o) => sum + o.votes, 0)
     : 0;
 
-  const visibleTopComments = post.comments.filter((c) => {
-    const st = getEffectiveStatus(c.moderationStatus);
-    return isAdminView ? st !== 'removed' : st === 'published';
-  });
-  const totalCommentCount = countNestedComments(post.comments, isAdminView);
+  const reactionCounts = post.reactions ?? {};
+  const totalReactions =
+    Object.values(reactionCounts).reduce((sum, v) => sum + (v ?? 0), 0) ||
+    post.likes;
+  const activeReactionObj = REACTION_OPTIONS.find((r) => r.type === post.myReaction);
 
   const handleCommentSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -318,76 +166,81 @@ export const PostCard: React.FC<PostCardProps> = ({
     setShowComments(true);
   };
 
+  const handleReplySubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!replyTarget) return;
+    const trimmed = replyText.trim();
+    if (!trimmed) return;
+    onAddReply(
+      post.id,
+      replyTarget.parentCommentId,
+      trimmed,
+      replyAnon,
+      replyTarget.replyToAuthor
+    );
+    setReplyText('');
+    setReplyTarget(null);
+  };
+
+  const handleSaveEdit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editContent.trim() || !onEditPost) return;
+    onEditPost(post.id, editTitle.trim() || undefined, editContent.trim());
+    setEditing(false);
+  };
+
+  const catMeta = CATEGORY_META[post.category] ?? CATEGORY_META.campus_voice;
+  const visibleComments = post.comments.filter((c) =>
+    isAdminView ? c.moderationStatus !== 'removed' : c.moderationStatus === 'published'
+  );
+  const totalCommentCount = visibleComments.reduce(
+    (acc, c) =>
+      acc +
+      1 +
+      c.replies.filter((r) =>
+        isAdminView ? r.moderationStatus !== 'removed' : r.moderationStatus === 'published'
+      ).length,
+    0
+  );
+
   return (
     <article
       className={cn(
-        'rounded-2xl border bg-white p-4 sm:p-5 shadow-[0_1px_3px_rgba(15,23,42,0.04)] transition',
-        post.moderationStatus === 'pending_review'
-          ? 'border-amber-300'
-          : 'border-slate-200/80'
+        'rounded-2xl border bg-white p-4 sm:p-5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] transition-all hover:border-slate-300/90',
+        post.isAnonymous ? 'border-[#E5E9F0]' : 'border-[#E5E9F0]'
       )}
     >
-      {/* Inline Admin Controls — only rendered inside unified shell when user.role === 'admin' */}
-      {isAdminView && !previewMode && (
-        <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-blue-200/80 bg-[#EFF6FF] px-3 py-2 text-[11px]">
-          <div className="flex flex-wrap items-center gap-2 text-[#1E3A8A] font-semibold">
-            <Shield className="h-3.5 w-3.5 shrink-0" />
-            <span>Admin</span>
-            <span className="font-mono text-[10px] bg-white px-2 py-0.5 rounded border border-blue-200/80">
-              realAuthorId: {post.realAuthorId}
-            </span>
-            <span className="rounded bg-white px-2 py-0.5 border border-blue-200/80 uppercase text-[10px]">
-              {post.moderationStatus}
-            </span>
-            {post.reportedBy.length > 0 && (
-              <span className="rounded bg-rose-50 text-rose-700 px-2 py-0.5 border border-rose-200">
-                {post.reportedBy.length} report(s)
-              </span>
-            )}
-          </div>
-          {onAdminModeratePost && (
-            <div className="flex items-center gap-1.5">
-              {post.moderationStatus !== 'published' && (
-                <button
-                  type="button"
-                  onClick={() => onAdminModeratePost(post.id, 'published')}
-                  className="rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-700"
-                >
-                  Approve
-                </button>
-              )}
-              {post.moderationStatus !== 'removed' && (
-                <button
-                  type="button"
-                  onClick={() => onAdminModeratePost(post.id, 'removed')}
-                  className="inline-flex items-center gap-1 rounded-lg bg-rose-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-rose-700"
-                >
-                  <Trash2 className="h-3 w-3" /> Remove
-                </button>
-              )}
-            </div>
+      {/* Header */}
+      <div className="flex items-start justify-between gap-2.5">
+        <div className="min-w-0 flex-1">
+          <AuthorIdentity
+            isAnonymous={post.isAnonymous}
+            author={post.isAnonymous ? undefined : post.author}
+            timestamp={post.timestamp}
+            onAuthorClick={post.isAnonymous ? undefined : onAuthorClick}
+          />
+          {post.communityName && (
+            <p className="mt-1.5 inline-flex items-center gap-1 rounded-md bg-[#F1F4F9] px-2 py-0.5 text-[10px] font-semibold text-[#475569]">
+              in {post.communityName}
+            </p>
           )}
         </div>
-      )}
-
-      {/* Header */}
-      <div className="flex items-start justify-between gap-3">
-        <AuthorIdentity
-          isAnonymous={post.isAnonymous}
-          author={post.isAnonymous ? undefined : post.author}
-          timestamp={post.timestamp}
-          onAuthorClick={post.isAnonymous ? undefined : onAuthorClick}
-        />
 
         <div className="flex items-center gap-1.5 shrink-0">
+          {post.moderationStatus === 'pending_review' && (
+            <span className="rounded-full bg-amber-50 border border-amber-200 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
+              Pending Review
+            </span>
+          )}
           <span
             className={cn(
-              'rounded-full border px-2.5 py-0.5 text-[11px] font-semibold',
-              CATEGORY_STYLES[post.category]
+              'rounded-full border px-2.5 py-0.5 text-[10px] font-semibold',
+              catMeta.style
             )}
           >
-            {CATEGORY_LABELS[post.category]}
+            {catMeta.label}
           </span>
+
           {!previewMode && (
             <div className="relative">
               <button
@@ -400,9 +253,37 @@ export const PostCard: React.FC<PostCardProps> = ({
               </button>
               {menuOpen && (
                 <div
-                  className="absolute right-0 mt-1.5 w-48 rounded-xl border border-slate-200/80 bg-white p-1.5 shadow-lg z-20"
+                  className="absolute right-0 mt-1.5 w-48 rounded-xl border border-[#E5E9F0] bg-white p-1.5 shadow-lg z-20 animate-fade-up"
                   onMouseLeave={() => setMenuOpen(false)}
                 >
+                  {isOwnPost && onEditPost && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        setEditTitle(post.title ?? '');
+                        setEditContent(post.content);
+                        setEditing(true);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium text-[#0F172A] hover:bg-slate-50 transition"
+                    >
+                      <Edit3 className="h-3.5 w-3.5 text-[#1B3B82]" />
+                      Edit post
+                    </button>
+                  )}
+                  {isOwnPost && onDeletePost && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onDeletePost(post.id);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium text-rose-600 hover:bg-rose-50 transition"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      Delete post
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => {
@@ -414,14 +295,14 @@ export const PostCard: React.FC<PostCardProps> = ({
                     <Flag className="h-3.5 w-3.5" />
                     Report post
                   </button>
-                  {!post.isAnonymous && post.author && onBlockAuthor && (
+                  {!post.isAnonymous && post.author && onBlockAuthor && !isOwnPost && (
                     <button
                       type="button"
                       onClick={() => {
                         setMenuOpen(false);
                         onBlockAuthor(post.author!);
                       }}
-                      className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 transition"
+                      className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium text-[#475569] hover:bg-slate-100 transition"
                     >
                       <UserX className="h-3.5 w-3.5" />
                       Block {post.author.name.split(' ')[0]}
@@ -429,8 +310,8 @@ export const PostCard: React.FC<PostCardProps> = ({
                   )}
                   {post.isAnonymous && (
                     <div className="flex items-center gap-2 px-3 py-1.5 text-[11px] text-[#64748B]">
-                      <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-[#1E3A8A]" />
-                      Identity hidden from students
+                      <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-[#1B3B82]" />
+                      Protected anonymous post
                     </div>
                   )}
                 </div>
@@ -440,136 +321,265 @@ export const PostCard: React.FC<PostCardProps> = ({
         </div>
       </div>
 
-      {/* Body */}
-      <div className="mt-3.5 space-y-2.5">
-        {post.title && (
-          <h3 className="font-display text-base sm:text-[17px] font-bold tracking-tight leading-snug text-[#0F172A]">
-            {post.title}
-          </h3>
-        )}
-        <p className="text-sm leading-relaxed text-[#334155] whitespace-pre-line">
-          {post.content}
-        </p>
-
-        {post.imageUrl && (
-          <div className="overflow-hidden rounded-xl border border-slate-200/80 bg-slate-100 mt-2">
-            <img
-              src={post.imageUrl}
-              alt={post.title || 'Campus post attachment'}
-              className="max-h-72 w-full object-cover"
-              loading="lazy"
-            />
-          </div>
-        )}
-
-        {post.poll && (
-          <div className="mt-3 rounded-xl border border-slate-200/80 bg-[#F8FAFC] p-3.5">
-            <div className="flex items-center justify-between gap-2 mb-2.5">
-              <p className="text-xs font-semibold text-[#0F172A]">{post.poll.question}</p>
-              <span className="text-[11px] font-medium text-[#64748B] shrink-0">
-                {totalPollVotes} votes • {post.poll.endsIn}
-              </span>
-            </div>
-            <div className="space-y-2">
-              {post.poll.options.map((opt) => {
-                const pct =
-                  totalPollVotes > 0 ? Math.round((opt.votes / totalPollVotes) * 100) : 0;
-                const isVoted = post.poll?.votedOptionId === opt.id;
-                const hasVotedAny = Boolean(post.poll?.votedOptionId);
-
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    disabled={previewMode}
-                    onClick={() => onVotePoll(post.id, opt.id)}
-                    className={cn(
-                      'relative w-full overflow-hidden rounded-xl border px-3 py-2 text-left text-xs transition',
-                      isVoted
-                        ? 'border-[#1E3A8A] bg-white font-semibold text-[#1E3A8A]'
-                        : 'border-slate-200/80 bg-white hover:border-slate-300 text-[#0F172A]'
-                    )}
-                  >
-                    <span
-                      className={cn(
-                        'absolute inset-y-0 left-0 transition-all duration-500 ease-out',
-                        isVoted ? 'bg-[#1E3A8A]/12' : 'bg-slate-200/45'
-                      )}
-                      style={{ width: hasVotedAny ? `${pct}%` : '0%' }}
-                    />
-                    <span className="relative flex items-center justify-between gap-2">
-                      <span className="flex items-center gap-1.5">
-                        {isVoted && (
-                          <CheckCircle2 className="h-3.5 w-3.5 text-[#1E3A8A] shrink-0" />
-                        )}
-                        {opt.text}
-                      </span>
-                      {hasVotedAny && (
-                        <span className="font-mono text-[11px] font-semibold text-[#64748B]">
-                          {pct}%
-                        </span>
-                      )}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        )}
-
-        {post.tags.length > 0 && (
-          <div className="flex flex-wrap gap-1.5 pt-1">
-            {post.tags.map((tag) => (
-              <span
-                key={tag}
-                className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-medium text-[#64748B]"
-              >
-                #{tag.replace(/^#/, '')}
-              </span>
-            ))}
-          </div>
-        )}
-      </div>
-
-      {/* Action Footer */}
-      {!previewMode && (
-        <div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-3">
-          <div className="flex items-center gap-1.5">
+      {/* Content or Inline Edit */}
+      {editing ? (
+        <form onSubmit={handleSaveEdit} className="mt-3 space-y-2.5">
+          <input
+            type="text"
+            value={editTitle}
+            onChange={(e) => setEditTitle(e.target.value)}
+            placeholder="Headline (optional)"
+            className="w-full rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] px-3 py-2 text-xs font-semibold text-[#0F172A] focus:border-[#1B3B82] focus:bg-white focus:outline-none"
+          />
+          <textarea
+            rows={3}
+            value={editContent}
+            onChange={(e) => setEditContent(e.target.value)}
+            className="w-full rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] px-3 py-2 text-sm text-[#0F172A] focus:border-[#1B3B82] focus:bg-white focus:outline-none resize-none"
+            required
+          />
+          <div className="flex justify-end gap-2">
             <button
               type="button"
-              onClick={() => onToggleLike(post.id)}
+              onClick={() => setEditing(false)}
+              className="rounded-xl border border-[#E5E9F0] px-3 py-1.5 text-xs font-semibold text-[#475569]"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="inline-flex items-center gap-1 rounded-xl bg-[#1B3B82] px-3.5 py-1.5 text-xs font-semibold text-white"
+            >
+              <Check className="h-3.5 w-3.5" /> Save
+            </button>
+          </div>
+        </form>
+      ) : (
+        <div className="mt-3 space-y-2.5">
+          {post.title && (
+            <h3 className="font-display text-[15px] sm:text-base font-bold leading-snug text-[#0F172A]">
+              {post.title}
+            </h3>
+          )}
+          <p className="text-[13.5px] sm:text-sm leading-relaxed text-[#1E293B] whitespace-pre-line">
+            {post.content}
+          </p>
+
+          {/* Single or Multiple Images */}
+          {images.length === 1 && (
+            <div className="overflow-hidden rounded-xl border border-[#E5E9F0] bg-slate-100 mt-2">
+              <img
+                src={images[0]}
+                alt={post.title || 'Campus post attachment'}
+                className="max-h-80 w-full object-cover"
+                loading="lazy"
+              />
+            </div>
+          )}
+          {images.length > 1 && (
+            <div
               className={cn(
-                'inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium transition',
-                post.likedByMe
-                  ? 'bg-rose-50 text-rose-600'
-                  : 'text-[#64748B] hover:bg-slate-100 hover:text-[#0F172A]'
+                'grid gap-1.5 mt-2 overflow-hidden rounded-xl',
+                images.length === 2 ? 'grid-cols-2' : 'grid-cols-2'
               )}
             >
-              <Heart className={cn('h-3.5 w-3.5', post.likedByMe && 'fill-rose-500 text-rose-500')} />
-              <span>{post.likes}</span>
+              {images.slice(0, 4).map((url, idx) => (
+                <div
+                  key={idx}
+                  className={cn(
+                    'overflow-hidden rounded-lg border border-[#E5E9F0] bg-slate-100',
+                    images.length === 3 && idx === 0 && 'col-span-2'
+                  )}
+                >
+                  <img
+                    src={url}
+                    alt={`${post.title || 'Attachment'} ${idx + 1}`}
+                    className="h-44 w-full object-cover"
+                    loading="lazy"
+                  />
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Poll */}
+          {post.poll && (
+            <div className="mt-3 rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] p-3.5">
+              <div className="flex items-center justify-between gap-2 mb-2.5">
+                <p className="text-xs font-semibold text-[#0F172A]">{post.poll.question}</p>
+                <span className="text-[11px] font-medium text-[#64748B] shrink-0">
+                  {totalPollVotes} votes • {post.poll.endsIn}
+                </span>
+              </div>
+              <div className="space-y-1.5">
+                {post.poll.options.map((opt) => {
+                  const pct =
+                    totalPollVotes > 0 ? Math.round((opt.votes / totalPollVotes) * 100) : 0;
+                  const isVoted = post.poll?.votedOptionId === opt.id;
+                  const hasVotedAny = Boolean(post.poll?.votedOptionId);
+
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      disabled={previewMode}
+                      onClick={() => onVotePoll(post.id, opt.id)}
+                      className={cn(
+                        'relative w-full overflow-hidden rounded-xl border px-3 py-2 text-left text-xs transition',
+                        isVoted
+                          ? 'border-[#1B3B82] bg-[#EEF3FF] font-semibold text-[#0F172A]'
+                          : 'border-[#E5E9F0] bg-white hover:border-[#1B3B82]/50 text-[#0F172A]'
+                      )}
+                    >
+                      {hasVotedAny && (
+                        <span
+                          className={cn(
+                            'absolute inset-y-0 left-0 transition-all duration-300',
+                            isVoted ? 'bg-[#1B3B82]/15' : 'bg-slate-200/60'
+                          )}
+                          style={{ width: `${pct}%` }}
+                        />
+                      )}
+                      <span className="relative flex items-center justify-between gap-2">
+                        <span className="flex items-center gap-1.5">
+                          {isVoted && (
+                            <CheckCircle2 className="h-3.5 w-3.5 text-[#1B3B82] shrink-0" />
+                          )}
+                          {opt.text}
+                        </span>
+                        {hasVotedAny && (
+                          <span className="font-mono text-[11px] font-semibold text-[#475569]">
+                            {pct}%
+                          </span>
+                        )}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Tags */}
+          {post.tags.length > 0 && (
+            <div className="flex flex-wrap gap-1.5 pt-0.5">
+              {post.tags.map((tag) => (
+                <span
+                  key={tag}
+                  className="rounded-md bg-[#F1F4F9] px-2 py-0.5 text-[11px] font-medium text-[#475569]"
+                >
+                  #{tag.replace(/^#/, '')}
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Admin Moderation Bar */}
+      {isAdminView && onAdminModeratePost && post.moderationStatus === 'pending_review' && (
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2 text-xs">
+          <span className="font-medium text-amber-900">
+            Held by moderation filter{post.realAuthorId ? ` • Author ID: ${post.realAuthorId}` : ''}
+          </span>
+          <div className="flex gap-1.5">
+            <button
+              type="button"
+              onClick={() => onAdminModeratePost(post.id, 'published')}
+              className="rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-700"
+            >
+              Approve
             </button>
+            <button
+              type="button"
+              onClick={() => onAdminModeratePost(post.id, 'removed')}
+              className="rounded-lg bg-rose-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-rose-700"
+            >
+              Remove
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Action Footer with 5-Reaction Picker */}
+      {!previewMode && (
+        <div className="mt-3.5 flex items-center justify-between border-t border-slate-100 pt-2.5">
+          <div className="flex items-center gap-1 sm:gap-1.5 relative">
+            {/* Reaction Trigger */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  if (onReactPost) {
+                    setReactionTrayOpen((v) => !v);
+                  } else {
+                    onToggleLike(post.id);
+                  }
+                }}
+                className={cn(
+                  'inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-medium transition active:scale-95',
+                  post.myReaction || post.likedByMe
+                    ? 'bg-[#EEF3FF] text-[#1B3B82] font-semibold'
+                    : 'text-[#475569] hover:bg-[#F7F8FA] hover:text-[#0F172A]'
+                )}
+                aria-label="React to post"
+              >
+                {activeReactionObj ? (
+                  <span className="text-sm leading-none">{activeReactionObj.emoji}</span>
+                ) : (
+                  <SmilePlus className="h-4 w-4" />
+                )}
+                <span>{totalReactions}</span>
+              </button>
+
+              {reactionTrayOpen && onReactPost && (
+                <div
+                  className="absolute bottom-full left-0 mb-1.5 flex items-center gap-1 rounded-full border border-[#E5E9F0] bg-white px-2 py-1.5 shadow-xl z-20 animate-fade-up"
+                  onMouseLeave={() => setReactionTrayOpen(false)}
+                >
+                  {REACTION_OPTIONS.map((r) => (
+                    <button
+                      key={r.type}
+                      type="button"
+                      onClick={() => {
+                        onReactPost(post.id, r.type);
+                        setReactionTrayOpen(false);
+                      }}
+                      title={r.label}
+                      className={cn(
+                        'flex h-8 w-8 items-center justify-center rounded-full text-base transition hover:scale-125 hover:bg-[#F1F4F9]',
+                        post.myReaction === r.type && 'bg-[#EEF3FF] ring-1 ring-[#1B3B82]'
+                      )}
+                    >
+                      {r.emoji}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
 
             <button
               type="button"
               onClick={() => setShowComments((v) => !v)}
               className={cn(
-                'inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium transition',
+                'inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-medium transition active:scale-95',
                 showComments
-                  ? 'bg-[#EFF6FF] text-[#1E3A8A]'
-                  : 'text-[#64748B] hover:bg-slate-100 hover:text-[#0F172A]'
+                  ? 'bg-[#EEF3FF] text-[#1B3B82]'
+                  : 'text-[#475569] hover:bg-[#F7F8FA] hover:text-[#0F172A]'
               )}
             >
-              <MessageCircle className="h-3.5 w-3.5" />
+              <MessageCircle className="h-4 w-4" />
               <span>{totalCommentCount}</span>
             </button>
 
             <button
               type="button"
               onClick={() => onShare(post.id)}
-              className="inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium text-[#64748B] hover:bg-slate-100 hover:text-[#0F172A] transition"
+              className="inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-medium text-[#475569] hover:bg-[#F7F8FA] hover:text-[#0F172A] transition active:scale-95"
+              aria-label="Share post"
             >
-              <Share2 className="h-3.5 w-3.5" />
-              <span>{post.shares}</span>
+              <Share2 className="h-4 w-4" />
+              <span className="hidden sm:inline">{post.shares}</span>
             </button>
           </div>
 
@@ -577,73 +587,178 @@ export const PostCard: React.FC<PostCardProps> = ({
             type="button"
             onClick={() => onToggleBookmark(post.id)}
             className={cn(
-              'inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium transition',
+              'inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-medium transition active:scale-95',
               post.bookmarked
-                ? 'bg-[#EFF6FF] text-[#1E3A8A]'
-                : 'text-[#64748B] hover:bg-slate-100 hover:text-[#0F172A]'
+                ? 'bg-[#EEF3FF] text-[#1B3B82]'
+                : 'text-[#475569] hover:bg-[#F7F8FA] hover:text-[#0F172A]'
             )}
             aria-label="Save post"
           >
-            <Bookmark className={cn('h-3.5 w-3.5', post.bookmarked && 'fill-[#1E3A8A] text-[#1E3A8A]')} />
-            <span>{post.bookmarked ? 'Saved' : 'Save'}</span>
+            <Bookmark
+              className={cn(
+                'h-4 w-4',
+                post.bookmarked && 'fill-[#1B3B82] text-[#1B3B82]'
+              )}
+            />
+            <span className="hidden sm:inline">{post.bookmarked ? 'Saved' : 'Save'}</span>
           </button>
         </div>
       )}
 
-      {/* Expandable Nested Comments Thread */}
+      {/* Expandable Comments Thread */}
       {!previewMode && showComments && (
         <div className="mt-3.5 space-y-3 border-t border-slate-100 pt-3.5 animate-fade-up">
           <form onSubmit={handleCommentSubmit} className="space-y-2">
-            <input
-              type="text"
-              value={commentText}
-              onChange={(e) => setCommentText(e.target.value)}
-              placeholder={
-                commentAnon
-                  ? 'Write an anonymous comment...'
-                  : 'Add a thoughtful reply...'
-              }
-              className="w-full rounded-xl border border-slate-200/80 bg-[#F8FAFC] px-3.5 py-2 text-xs text-[#0F172A] placeholder:text-[#64748B] focus:border-[#1E3A8A] focus:bg-white focus:outline-none"
-            />
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <IdentitySelectorPill
-                displayName={currentUserDisplayName}
-                isAnonymous={commentAnon}
-                onChange={setCommentAnon}
+            <div className="flex gap-2">
+              <input
+                type="text"
+                value={commentText}
+                onChange={(e) => setCommentText(e.target.value)}
+                placeholder={
+                  commentAnon
+                    ? 'Write an anonymous comment...'
+                    : 'Add to the campus conversation...'
+                }
+                className="flex-1 rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] px-3.5 py-2 text-xs text-[#0F172A] placeholder:text-[#64748B] focus:border-[#1B3B82] focus:bg-white focus:outline-none"
               />
               <button
                 type="submit"
                 disabled={!commentText.trim()}
-                className="inline-flex items-center gap-1.5 rounded-full bg-[#1E3A8A] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#1E40AF] disabled:opacity-40 transition"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[#1B3B82] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#152E66] disabled:opacity-40 transition"
               >
-                <Send className="h-3 w-3" />
+                <Send className="h-3.5 w-3.5" />
                 Reply
               </button>
             </div>
+            <IdentitySelectorPill
+              displayName={currentUserDisplayName}
+              isAnonymous={commentAnon}
+              onChange={setCommentAnon}
+            />
           </form>
 
-          {visibleTopComments.length === 0 ? (
+          {visibleComments.length === 0 ? (
             <p className="text-center text-xs text-[#64748B] py-2">
               No comments yet. Start the discussion!
             </p>
           ) : (
             <div className="space-y-2.5">
-              {visibleTopComments.map((comment) => (
-                <CommentNode
-                  key={comment.id}
-                  comment={comment}
-                  depth={0}
-                  postId={post.id}
-                  currentUserDisplayName={currentUserDisplayName}
-                  defaultAnonymous={defaultAnonymous}
-                  isAdminView={isAdminView}
-                  replyingToId={replyingToId}
-                  onSetReplyingTo={setReplyingToId}
-                  onAddReply={onAddReply}
-                  onToggleCommentLike={onToggleCommentLike}
-                  onAuthorClick={onAuthorClick}
-                />
-              ))}
+              {visibleComments.map((comment) => {
+                const visibleReplies = comment.replies.filter((r) =>
+                  isAdminView
+                    ? r.moderationStatus !== 'removed'
+                    : r.moderationStatus === 'published'
+                );
+                const commentAuthorLabel =
+                  comment.isAnonymous || !comment.author
+                    ? 'Anonymous Student'
+                    : comment.author.name;
+
+                return (
+                  <div
+                    key={comment.id}
+                    className="rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] p-3"
+                  >
+                    <AuthorIdentity
+                      isAnonymous={comment.isAnonymous}
+                      author={comment.isAnonymous ? undefined : comment.author}
+                      timestamp={comment.timestamp}
+                      compact
+                      onAuthorClick={comment.isAnonymous ? undefined : onAuthorClick}
+                    />
+                    <p className="mt-2 text-xs leading-relaxed text-[#1E293B]">
+                      {comment.content}
+                    </p>
+                    <div className="mt-2 flex items-center gap-3 text-[11px] font-medium text-[#64748B]">
+                      <button
+                        type="button"
+                        onClick={() => onToggleCommentLike(post.id, comment.id)}
+                        className={cn(
+                          'inline-flex items-center gap-1 hover:text-rose-600 transition',
+                          comment.likedByMe && 'text-rose-600'
+                        )}
+                      >
+                        <Heart
+                          className={cn(
+                            'h-3 w-3',
+                            comment.likedByMe && 'fill-rose-500 text-rose-500'
+                          )}
+                        />
+                        {comment.likes}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setReplyTarget({
+                            parentCommentId: comment.id,
+                            replyToAuthor: commentAuthorLabel,
+                          })
+                        }
+                        className="inline-flex items-center gap-1 hover:text-[#1B3B82] transition"
+                      >
+                        <CornerDownRight className="h-3 w-3" />
+                        Reply
+                      </button>
+                    </div>
+
+                    {visibleReplies.length > 0 && (
+                      <div className="mt-2.5 space-y-2 border-l-2 border-[#1B3B82]/25 pl-3">
+                        {visibleReplies.map((rep) => (
+                          <div
+                            key={rep.id}
+                            className="rounded-xl bg-white p-2.5 border border-[#E5E9F0]"
+                          >
+                            <AuthorIdentity
+                              isAnonymous={rep.isAnonymous}
+                              author={rep.isAnonymous ? undefined : rep.author}
+                              timestamp={rep.timestamp}
+                              compact
+                              onAuthorClick={rep.isAnonymous ? undefined : onAuthorClick}
+                            />
+                            <p className="mt-1.5 text-xs text-[#1E293B]">
+                              {rep.replyToAuthor && (
+                                <span className="font-semibold text-[#1B3B82] mr-1">
+                                  @{rep.replyToAuthor}
+                                </span>
+                              )}
+                              {rep.content}
+                            </p>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {replyTarget?.parentCommentId === comment.id && (
+                      <form
+                        onSubmit={handleReplySubmit}
+                        className="mt-2.5 space-y-2 border-t border-[#E5E9F0] pt-2.5"
+                      >
+                        <div className="flex gap-2">
+                          <input
+                            type="text"
+                            value={replyText}
+                            onChange={(e) => setReplyText(e.target.value)}
+                            placeholder={`Reply to ${replyTarget.replyToAuthor}...`}
+                            className="flex-1 rounded-lg border border-[#E5E9F0] bg-white px-3 py-1.5 text-xs focus:border-[#1B3B82] focus:outline-none"
+                          />
+                          <button
+                            type="submit"
+                            disabled={!replyText.trim()}
+                            className="rounded-lg bg-[#1B3B82] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#152E66] disabled:opacity-40"
+                          >
+                            Send
+                          </button>
+                        </div>
+                        <IdentitySelectorPill
+                          displayName={currentUserDisplayName}
+                          isAnonymous={replyAnon}
+                          onChange={setReplyAnon}
+                        />
+                      </form>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>

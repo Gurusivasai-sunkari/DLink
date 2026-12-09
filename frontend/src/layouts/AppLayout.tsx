@@ -1,11 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { motion } from 'framer-motion';
 import {
   Bell,
   BookOpen,
   Bookmark,
-  Calendar,
   Compass,
   Home,
+  LogOut,
   Search,
   Settings,
   Shield,
@@ -17,18 +18,21 @@ import { DLinkLogo } from '../components/DLinkLogo';
 import { isAdminRole } from '../features/auth/roleAccess';
 import { cn } from '../utils/cn';
 
-interface BottomNavItem {
+interface PrimaryNavItem {
   id: NavSection;
   label: string;
   icon: React.ComponentType<{ className?: string; strokeWidth?: number }>;
 }
 
-const BOTTOM_NAV: BottomNavItem[] = [
+/**
+ * V1 Primary Navigation: Strictly 4 items.
+ * Calendar & Campus Events are integrated inside Discover.
+ */
+const PRIMARY_NAV: PrimaryNavItem[] = [
   { id: 'home', label: 'Home', icon: Home },
   { id: 'communities', label: 'Communities', icon: Users },
-  { id: 'study-hub', label: 'Study Hub', icon: BookOpen },
+  { id: 'study-hub', label: 'Study', icon: BookOpen },
   { id: 'discover', label: 'Discover', icon: Compass },
-  { id: 'calendar', label: 'Calendar', icon: Calendar },
 ];
 
 interface AppLayoutProps {
@@ -37,6 +41,7 @@ interface AppLayoutProps {
   user: UserProfile;
   unreadNotifications: number;
   savedCount: number;
+  onSignOut?: () => void;
   children: React.ReactNode;
 }
 
@@ -46,12 +51,13 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
   user,
   unreadNotifications,
   savedCount,
+  onSignOut,
   children,
 }) => {
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const profileMenuRef = useRef<HTMLDivElement>(null);
 
-  const isAdmin = isAdminRole(user.role);
+  const isStaff = isAdminRole(user.role);
 
   useEffect(() => {
     if (!profileMenuOpen) return;
@@ -73,10 +79,10 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
   };
 
   return (
-    <div className="min-h-screen bg-[#F8FAFC] text-[#0F172A] flex flex-col">
+    <div className="min-h-screen bg-[#F7F8FA] text-[#0F172A] flex flex-col">
       {/* Sticky Glassmorphic Top Header */}
-      <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/85 backdrop-blur-md">
-        <div className="mx-auto flex h-14 max-w-2xl items-center justify-between px-4">
+      <header className="sticky top-0 z-30 border-b border-[#E5E9F0] bg-white/90 backdrop-blur-md">
+        <div className="mx-auto flex h-14 max-w-5xl items-center justify-between px-4">
           <button
             type="button"
             onClick={() => handleNavClick('home')}
@@ -86,7 +92,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
             <DLinkLogo />
           </button>
 
-          {/* Minimal Right Header Actions */}
+          {/* Secondary Header Actions */}
           <div className="flex items-center gap-1.5">
             <button
               type="button"
@@ -94,7 +100,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
               className={cn(
                 'flex h-9 w-9 items-center justify-center rounded-xl transition',
                 activeSection === 'search'
-                  ? 'bg-[#1E3A8A]/10 text-[#1E3A8A]'
+                  ? 'bg-[#EEF3FF] text-[#1B3B82]'
                   : 'text-[#64748B] hover:bg-slate-100 hover:text-[#0F172A]'
               )}
               aria-label="Search"
@@ -109,7 +115,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
               className={cn(
                 'relative flex h-9 w-9 items-center justify-center rounded-xl transition',
                 activeSection === 'notifications'
-                  ? 'bg-[#1E3A8A]/10 text-[#1E3A8A]'
+                  ? 'bg-[#EEF3FF] text-[#1B3B82]'
                   : 'text-[#64748B] hover:bg-slate-100 hover:text-[#0F172A]'
               )}
               aria-label="Notifications"
@@ -118,21 +124,21 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
               <Bell className="h-[18px] w-[18px]" strokeWidth={2} />
               {unreadNotifications > 0 && (
                 <span
-                  className="absolute right-2 top-2 h-2 w-2 rounded-full bg-[#1E3A8A] ring-2 ring-white"
+                  className="absolute right-1.5 top-1.5 flex h-2 w-2 rounded-full bg-[#1B3B82] ring-2 ring-white"
                   aria-label={`${unreadNotifications} unread notifications`}
                 />
               )}
             </button>
 
-            {isAdmin && (
+            {isStaff && (
               <button
                 type="button"
                 onClick={() => handleNavClick('admin')}
                 className={cn(
                   'flex h-9 w-9 items-center justify-center rounded-xl transition',
                   activeSection === 'admin'
-                    ? 'bg-[#1E3A8A] text-white shadow-xs'
-                    : 'bg-[#1E3A8A]/10 text-[#1E3A8A] hover:bg-[#1E3A8A]/15'
+                    ? 'bg-[#1B3B82] text-white shadow-xs'
+                    : 'bg-[#EEF3FF] text-[#1B3B82] hover:bg-blue-100'
                 )}
                 aria-label="Admin Workspace"
                 title="Admin Workspace"
@@ -142,7 +148,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
             )}
 
             {/* User Profile Avatar Pill + Dropdown */}
-            <div className="relative pl-0.5" ref={profileMenuRef}>
+            <div className="relative pl-1" ref={profileMenuRef}>
               <button
                 type="button"
                 onClick={() => setProfileMenuOpen((v) => !v)}
@@ -150,21 +156,21 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
                 aria-haspopup="menu"
                 aria-label="Open profile menu"
                 className={cn(
-                  'flex items-center gap-2 rounded-full border p-0.5 pr-2.5 transition',
+                  'flex items-center gap-2 rounded-full border p-0.5 sm:pr-2.5 transition',
                   profileMenuOpen
-                    ? 'border-[#1E3A8A] bg-[#EFF6FF]'
-                    : 'border-slate-200/80 bg-white hover:border-slate-300'
+                    ? 'border-[#1B3B82] bg-[#EEF3FF]'
+                    : 'border-[#E5E9F0] bg-white hover:border-slate-300'
                 )}
               >
                 <span
                   className={cn(
-                    'flex h-7 w-7 shrink-0 items-center justify-center rounded-full font-display text-[11px] font-bold',
+                    'flex h-8 w-8 items-center justify-center rounded-full font-display text-xs font-bold',
                     user.avatarColor
                   )}
                 >
                   {user.initials}
                 </span>
-                <span className="hidden sm:inline max-w-[96px] truncate text-xs font-semibold text-[#0F172A]">
+                <span className="hidden sm:inline max-w-[110px] truncate text-xs font-semibold text-[#0F172A]">
                   {user.displayName.split(' ')[0]}
                 </span>
               </button>
@@ -172,46 +178,44 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
               {profileMenuOpen && (
                 <div
                   role="menu"
-                  className="absolute right-0 mt-2 w-60 rounded-2xl border border-slate-200/80 bg-white p-1.5 shadow-[0_8px_24px_rgba(15,23,42,0.08)] z-40 animate-fade-up"
+                  className="absolute right-0 mt-2 w-60 rounded-2xl border border-[#E5E9F0] bg-white p-1.5 shadow-xl animate-fade-up z-40"
                 >
-                  <div className="border-b border-slate-200/80 px-3 py-2.5 mb-1">
-                    <div className="flex items-center justify-between gap-2">
-                      <p className="truncate text-xs font-bold tracking-tight text-[#0F172A]">
-                        {user.displayName}
-                      </p>
-                      {isAdmin && (
-                        <span className="rounded-full bg-[#EFF6FF] border border-blue-200 px-2 py-0.5 text-[10px] font-bold text-[#1E3A8A]">
-                          ADMIN
-                        </span>
-                      )}
-                    </div>
+                  <div className="border-b border-slate-100 px-3 py-2.5 mb-1">
+                    <p className="truncate text-xs font-bold text-[#0F172A]">
+                      {user.displayName}
+                    </p>
                     <p className="truncate text-[11px] text-[#64748B]">
                       {user.department} • {user.year}
                     </p>
+                    {user.email && (
+                      <p className="truncate text-[10px] text-[#64748B] mt-0.5">
+                        {user.email}
+                      </p>
+                    )}
                   </div>
 
                   <button
                     type="button"
                     role="menuitem"
                     onClick={() => handleNavClick('profile')}
-                    className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium text-[#0F172A] hover:bg-[#F8FAFC] transition"
+                    className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium text-[#0F172A] hover:bg-[#F7F8FA] transition"
                   >
-                    <User className="h-4 w-4 text-[#64748B]" />
-                    Profile
+                    <User className="h-3.5 w-3.5 text-[#64748B]" />
+                    My Profile
                   </button>
 
                   <button
                     type="button"
                     role="menuitem"
                     onClick={() => handleNavClick('saved')}
-                    className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-xs font-medium text-[#0F172A] hover:bg-[#F8FAFC] transition"
+                    className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-xs font-medium text-[#0F172A] hover:bg-[#F7F8FA] transition"
                   >
                     <span className="flex items-center gap-2.5">
-                      <Bookmark className="h-4 w-4 text-[#64748B]" />
+                      <Bookmark className="h-3.5 w-3.5 text-[#64748B]" />
                       Saved
                     </span>
                     {savedCount > 0 && (
-                      <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-[#475569]">
+                      <span className="rounded-full bg-[#EEF3FF] px-2 py-0.5 text-[10px] font-semibold text-[#1B3B82]">
                         {savedCount}
                       </span>
                     )}
@@ -220,42 +224,38 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
                   <button
                     type="button"
                     role="menuitem"
-                    onClick={() => handleNavClick('notifications')}
-                    className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-xs font-medium text-[#0F172A] hover:bg-[#F8FAFC] transition"
+                    onClick={() => handleNavClick('settings')}
+                    className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium text-[#0F172A] hover:bg-[#F7F8FA] transition"
                   >
-                    <span className="flex items-center gap-2.5">
-                      <Bell className="h-4 w-4 text-[#64748B]" />
-                      Notifications
-                    </span>
-                    {unreadNotifications > 0 && (
-                      <span className="rounded-full bg-[#EFF6FF] px-2 py-0.5 text-[10px] font-bold text-[#1E3A8A]">
-                        {unreadNotifications}
-                      </span>
-                    )}
+                    <Settings className="h-3.5 w-3.5 text-[#64748B]" />
+                    Settings & Privacy
                   </button>
+
+                  <div className="my-1 border-t border-slate-100" />
 
                   <button
                     type="button"
                     role="menuitem"
-                    onClick={() => handleNavClick('settings')}
-                    className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium text-[#0F172A] hover:bg-[#F8FAFC] transition"
+                    onClick={() => handleNavClick('admin-login')}
+                    className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium text-[#475569] hover:bg-[#F7F8FA] transition"
                   >
-                    <Settings className="h-4 w-4 text-[#64748B]" />
-                    Settings & Privacy
+                    <Shield className="h-3.5 w-3.5 text-[#1B3B82]" />
+                    Admin Portal Login
                   </button>
 
-                  {isAdmin && (
-                    <div className="mt-1 border-t border-slate-200/80 pt-1">
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={() => handleNavClick('admin')}
-                        className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-semibold text-[#1E3A8A] hover:bg-[#EFF6FF] transition"
-                      >
-                        <Shield className="h-4 w-4" />
-                        Admin Workspace
-                      </button>
-                    </div>
+                  {onSignOut && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setProfileMenuOpen(false);
+                        onSignOut();
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium text-rose-600 hover:bg-rose-50 transition"
+                    >
+                      <LogOut className="h-3.5 w-3.5" />
+                      Sign Out
+                    </button>
                   )}
                 </div>
               )}
@@ -264,18 +264,94 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
         </div>
       </header>
 
-      {/* Centered Single-Column Main Feed Container */}
-      <main className="w-full max-w-2xl mx-auto flex-1 px-4 pt-4 pb-24">
-        {children}
-      </main>
+      {/* Responsive Shell: Compact Desktop Sidebar + Spacious Mobile-First Content */}
+      <div className="mx-auto flex w-full max-w-5xl flex-1 gap-6 px-4 pt-4 pb-24 lg:py-6">
+        {/* Desktop Left Rail */}
+        <aside className="hidden lg:flex w-52 shrink-0 flex-col justify-between sticky top-20 self-start">
+          <nav className="space-y-1" aria-label="Primary Navigation">
+            {PRIMARY_NAV.map((item) => {
+              const Icon = item.icon;
+              const active = activeSection === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => handleNavClick(item.id)}
+                  className={cn(
+                    'relative flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium transition',
+                    active
+                      ? 'text-[#1B3B82] font-semibold'
+                      : 'text-[#475569] hover:bg-white hover:text-[#0F172A]'
+                  )}
+                >
+                  {active && (
+                    <motion.span
+                      layoutId="desktop-nav-active"
+                      className="absolute inset-0 rounded-xl bg-[#EEF3FF] border border-blue-200/60"
+                      transition={{ type: 'spring', stiffness: 380, damping: 30 }}
+                    />
+                  )}
+                  <Icon
+                    className={cn(
+                      'relative z-10 h-[18px] w-[18px] shrink-0',
+                      active ? 'text-[#1B3B82]' : 'text-[#64748B]'
+                    )}
+                    strokeWidth={active ? 2.2 : 1.9}
+                  />
+                  <span className="relative z-10 truncate">{item.label}</span>
+                </button>
+              );
+            })}
 
-      {/* Fixed Glassmorphic 5-Tab Bottom Navigation */}
+            <div className="pt-4 mt-4 border-t border-[#E5E9F0] space-y-1">
+              {[
+                { id: 'saved' as NavSection, label: 'Saved', icon: Bookmark },
+                { id: 'profile' as NavSection, label: 'Profile', icon: User },
+                { id: 'settings' as NavSection, label: 'Settings', icon: Settings },
+              ].map((item) => {
+                const Icon = item.icon;
+                const active = activeSection === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => handleNavClick(item.id)}
+                    className={cn(
+                      'flex w-full items-center justify-between rounded-xl px-3.5 py-2 text-xs font-medium transition',
+                      active
+                        ? 'bg-[#EEF3FF] text-[#1B3B82] font-semibold'
+                        : 'text-[#64748B] hover:bg-white hover:text-[#0F172A]'
+                    )}
+                  >
+                    <span className="flex items-center gap-3">
+                      <Icon className="h-4 w-4 shrink-0" />
+                      <span>{item.label}</span>
+                    </span>
+                    {item.id === 'saved' && savedCount > 0 && (
+                      <span className="rounded-full bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-[#475569]">
+                        {savedCount}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </nav>
+        </aside>
+
+        {/* Central Feed / Workspace */}
+        <main className="min-w-0 flex-1 max-w-2xl mx-auto lg:mx-0">
+          {children}
+        </main>
+      </div>
+
+      {/* Mobile-First Fixed 4-Item Bottom Navigation */}
       <nav
-        aria-label="Primary navigation"
-        className="fixed bottom-0 inset-x-0 z-30 border-t border-slate-200/80 bg-white/85 backdrop-blur-md"
+        aria-label="Mobile Bottom Navigation"
+        className="fixed bottom-0 inset-x-0 z-30 border-t border-[#E5E9F0] bg-white/95 backdrop-blur-md lg:hidden"
       >
-        <div className="mx-auto grid max-w-2xl grid-cols-5 h-16 px-2">
-          {BOTTOM_NAV.map((item) => {
+        <div className="mx-auto grid max-w-md grid-cols-4 h-16 px-1">
+          {PRIMARY_NAV.map((item) => {
             const Icon = item.icon;
             const active = activeSection === item.id;
             return (
@@ -284,26 +360,22 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
                 type="button"
                 onClick={() => handleNavClick(item.id)}
                 className={cn(
-                  'flex flex-col items-center justify-center gap-1 rounded-xl transition',
-                  active ? 'text-[#1E3A8A]' : 'text-[#64748B] hover:text-[#0F172A]'
+                  'relative flex flex-col items-center justify-center gap-1 rounded-xl text-[11px] font-medium transition active:scale-95',
+                  active ? 'text-[#1B3B82] font-semibold' : 'text-[#64748B]'
                 )}
               >
-                <span
-                  className={cn(
-                    'flex h-7 w-12 items-center justify-center rounded-full transition-colors',
-                    active ? 'bg-[#1E3A8A]/10' : 'bg-transparent'
-                  )}
-                >
-                  <Icon className="h-[18px] w-[18px]" strokeWidth={2} />
-                </span>
-                <span
-                  className={cn(
-                    'text-[10px] leading-none tracking-tight',
-                    active ? 'font-semibold' : 'font-medium'
-                  )}
-                >
-                  {item.label}
-                </span>
+                {active && (
+                  <motion.span
+                    layoutId="mobile-nav-pill"
+                    className="absolute top-1 h-1 w-8 rounded-full bg-[#1B3B82]"
+                    transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                  />
+                )}
+                <Icon
+                  className="h-5 w-5"
+                  strokeWidth={active ? 2.3 : 1.85}
+                />
+                <span className="leading-none">{item.label}</span>
               </button>
             );
           })}

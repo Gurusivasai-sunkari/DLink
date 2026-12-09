@@ -14,7 +14,6 @@ import type {
   PublicAuthor,
   StudyDoubt,
   StudyGroup,
-  TeamListing,
   UserProfile,
 } from '../types';
 import { STUDENTS } from '../data/mockData';
@@ -34,7 +33,7 @@ interface SearchPageProps {
   doubts: StudyDoubt[];
   studyGroups: StudyGroup[];
   events: CampusEvent[];
-  teams: TeamListing[];
+  teams: Array<{ id: string; title: string; description: string; requiredSkills: string[] }>;
   onNavigate: (section: NavSection, subTab?: string) => void;
   onViewStudent: (student: PublicAuthor) => void;
 }
@@ -372,7 +371,7 @@ export const SearchPage: React.FC<SearchPageProps> = ({
                 <button
                   key={e.id}
                   type="button"
-                  onClick={() => onNavigate('calendar')}
+                  onClick={() => onNavigate('discover', 'calendar')}
                   className="block w-full rounded-xl border border-[#EFEFF4] bg-[#F9F9FB] p-3 text-left hover:border-indigo-300"
                 >
                   <p className="text-xs font-bold text-[#17171B]">{e.title}</p>

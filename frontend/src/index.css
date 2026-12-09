@@ -4,22 +4,47 @@
   --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   --font-display: "Plus Jakarta Sans", "Inter", sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
-  --color-portal-bg: #f8fafc;
-  --color-portal-card: #ffffff;
-  --color-portal-border: #e2e8f0;
-  --color-portal-accent: #1e3a8a;
+
+  /* DLink V1 Design System Tokens */
+  --color-dlink-canvas: #f7f8fa;
+  --color-dlink-surface: #ffffff;
+  --color-dlink-subtle: #f1f4f9;
+  --color-dlink-border: #e5e9f0;
+  --color-dlink-ink: #0f172a;
+  --color-dlink-secondary: #475569;
+  --color-dlink-muted: #64748b;
+  --color-dlink-primary: #1b3b82;
+  --color-dlink-primary-hover: #152e66;
+  --color-dlink-primary-soft: #eef3ff;
+  --color-dlink-anon: #0f172a;
 }
 
 @layer base {
-  body {
-    font-family: var(--font-sans);
-    background-color: #f8fafc;
-    color: #0f172a;
-    overflow-x: hidden;
+  html {
+    -webkit-tap-highlight-color: transparent;
+    scroll-behavior: smooth;
   }
 
-  h1, h2, h3, .font-display {
+  body {
+    font-family: var(--font-sans);
+    background-color: var(--color-dlink-canvas);
+    color: var(--color-dlink-ink);
+    overflow-x: hidden;
+    line-height: 1.5;
+  }
+
+  h1, h2, h3, h4, .font-display {
     font-family: var(--font-display);
+    letter-spacing: -0.015em;
+  }
+
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  textarea:focus-visible,
+  select:focus-visible {
+    outline: 2px solid var(--color-dlink-primary);
+    outline-offset: 2px;
   }
 }
 
@@ -42,6 +67,15 @@
   background: #94a3b8;
 }
 
+/* Hide scrollbars on horizontal pill rails while keeping scrollability */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
 @keyframes fadeSlideUp {
   from {
     opacity: 0;
@@ -54,5 +88,35 @@
 }
 
 .animate-fade-up {
-  animation: fadeSlideUp 0.22s ease-out forwards;
+  animation: fadeSlideUp 0.2s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes shimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+.skeleton-shimmer {
+  background: linear-gradient(90deg, #f1f4f9 25%, #e5e9f0 50%, #f1f4f9 75%);
+  background-size: 200% 100%;
+  animation: shimmer 1.4s infinite linear;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  .animate-fade-up,
+  .skeleton-shimmer {
+    animation: none !important;
+  }
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+  }
 }

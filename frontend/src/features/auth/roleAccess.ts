@@ -6,26 +6,36 @@ export interface RoleRoutePolicy {
   allowedRoles: UserRole[];
 }
 
-export const ROLE_ROUTES: RoleRoutePolicy[] = [
-  { section: 'home', path: '/home', allowedRoles: ['student', 'admin'] },
-  { section: 'communities', path: '/communities', allowedRoles: ['student', 'admin'] },
-  { section: 'study-hub', path: '/study-hub', allowedRoles: ['student', 'admin'] },
-  { section: 'discover', path: '/discover', allowedRoles: ['student', 'admin'] },
-  { section: 'calendar', path: '/calendar', allowedRoles: ['student', 'admin'] },
-  { section: 'admin', path: '/admin', allowedRoles: ['admin'] },
-  { section: 'saved', path: '/saved', allowedRoles: ['student', 'admin'] },
-  { section: 'profile', path: '/profile', allowedRoles: ['student', 'admin'] },
-  { section: 'notifications', path: '/notifications', allowedRoles: ['student', 'admin'] },
-  { section: 'search', path: '/search', allowedRoles: ['student', 'admin'] },
-  { section: 'settings', path: '/settings', allowedRoles: ['student', 'admin'] },
-  { section: 'access-denied', path: '/access-denied', allowedRoles: ['student', 'admin'] },
-  { section: 'dev-admin', path: '/dev-admin', allowedRoles: ['student', 'admin'] },
+const ALL_ROLES: UserRole[] = [
+  'student',
+  'community_moderator',
+  'moderator',
+  'admin',
+  'super_admin',
 ];
 
-/**
- * Checks whether a user role is explicitly authorized for a section.
- * Normal users default to 'student' and can never access 'admin'.
- */
+const STAFF_ROLES: UserRole[] = [
+  'community_moderator',
+  'moderator',
+  'admin',
+  'super_admin',
+];
+
+export const ROLE_ROUTES: RoleRoutePolicy[] = [
+  { section: 'home', path: '/home', allowedRoles: ALL_ROLES },
+  { section: 'communities', path: '/communities', allowedRoles: ALL_ROLES },
+  { section: 'study-hub', path: '/study-hub', allowedRoles: ALL_ROLES },
+  { section: 'discover', path: '/discover', allowedRoles: ALL_ROLES },
+  { section: 'saved', path: '/saved', allowedRoles: ALL_ROLES },
+  { section: 'profile', path: '/profile', allowedRoles: ALL_ROLES },
+  { section: 'notifications', path: '/notifications', allowedRoles: ALL_ROLES },
+  { section: 'search', path: '/search', allowedRoles: ALL_ROLES },
+  { section: 'settings', path: '/settings', allowedRoles: ALL_ROLES },
+  { section: 'admin', path: '/admin', allowedRoles: STAFF_ROLES },
+  { section: 'admin-login', path: '/admin/login', allowedRoles: ALL_ROLES },
+  { section: 'access-denied', path: '/access-denied', allowedRoles: ALL_ROLES },
+];
+
 export function canAccessSection(section: NavSection, role: UserRole): boolean {
   const policy = ROLE_ROUTES.find((r) => r.section === section);
   if (!policy) return false;
@@ -33,24 +43,30 @@ export function canAccessSection(section: NavSection, role: UserRole): boolean {
 }
 
 export function isAdminRole(role: UserRole | undefined | null): boolean {
-  return role === 'admin';
+  return (
+    role === 'super_admin' ||
+    role === 'admin' ||
+    role === 'moderator' ||
+    role === 'community_moderator'
+  );
+}
+
+export function isSuperAdminRole(role: UserRole | undefined | null): boolean {
+  return role === 'super_admin';
 }
 
 export function getPathForSection(section: NavSection): string {
   return ROLE_ROUTES.find((r) => r.section === section)?.path ?? '/home';
 }
 
-/**
- * Resolves a browser pathname/hash into a target NavSection.
- * `/` resolves cleanly to `'home'`.
- * Any `/admin` or `/admin/*` path (or `#/admin`) resolves to `'admin'`
- * so the route guard can enforce authorization and display Access Denied.
- */
 export function parseSectionFromLocation(
   pathname: string = window.location.pathname,
   hash: string = window.location.hash
 ): NavSection {
   const normalizedHash = hash.replace(/^#/, '').toLowerCase();
+  if (normalizedHash === '/admin/login') {
+    return 'admin-login';
+  }
   if (normalizedHash === '/admin' || normalizedHash.startsWith('/admin/')) {
     return 'admin';
   }
@@ -59,8 +75,15 @@ export function parseSectionFromLocation(
   if (normalizedPath === '/') {
     return 'home';
   }
+  if (normalizedPath === '/admin/login') {
+    return 'admin-login';
+  }
   if (normalizedPath === '/admin' || normalizedPath.startsWith('/admin/')) {
     return 'admin';
+  }
+  // Legacy /calendar URL redirects cleanly into Discover
+  if (normalizedPath === '/calendar') {
+    return 'discover';
   }
 
   const matched = ROLE_ROUTES.find((r) => r.path === normalizedPath);

@@ -24,9 +24,10 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({
     'All',
     'Comments',
     'Polls',
-    'Helpful Answers',
+    'Study',
     'Events',
-    'Teams',
+    'Community',
+    'Moderation',
   ];
 
   const filtered = notifications.filter((n) =>

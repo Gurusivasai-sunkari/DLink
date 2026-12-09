@@ -1,21 +1,20 @@
 import React, { useState } from 'react';
 import {
   ArrowBigUp,
-  Bookmark,
+  Award,
   CheckCircle2,
   Download,
   Eye,
   FileText,
+  Flag,
+  GraduationCap,
   HelpCircle,
-  Lock,
-  MessageSquare,
-  Upload,
-  Users,
+  Plus,
+  Search,
 } from 'lucide-react';
 import type {
   StudyCategory,
   StudyDoubt,
-  StudyGroup,
   StudyNote,
   UserProfile,
 } from '../../types';
@@ -26,10 +25,12 @@ import {
 import { Modal } from '../../components/Modal';
 import { cn } from '../../utils/cn';
 
-type StudyTab = 'discussions' | 'notes' | 'groups';
+type StudyTab = 'doubts' | 'notes';
 
-const STUDY_CATEGORIES: Array<'All' | StudyCategory> = [
-  'All',
+const DEPARTMENTS = ['All', 'CSE', 'ECE', 'AI & ML', 'Mechanical'];
+const SEMESTERS = ['All', 'Sem 1', 'Sem 2', 'Sem 3', 'Sem 4', 'Sem 5', 'Sem 6', 'Sem 7', 'Sem 8'];
+const FILE_TYPES: Array<'All' | StudyNote['fileType']> = ['All', 'PDF', 'Deck', 'MD'];
+const STUDY_CATEGORIES: StudyCategory[] = [
   'Programming',
   'Mathematics',
   'Engineering',
@@ -44,17 +45,15 @@ interface StudyHubPageProps {
   initialTab?: string;
   doubts: StudyDoubt[];
   notes: StudyNote[];
-  studyGroups: StudyGroup[];
   onAddDoubt: (doubt: StudyDoubt) => void;
   onAddDoubtAnswer: (doubtId: string, content: string, isAnonymous: boolean) => void;
   onUpvoteAnswer: (doubtId: string, answerId: string) => void;
+  onMarkUsefulAnswer: (doubtId: string, answerId: string) => void;
   onToggleDoubtSolved: (doubtId: string) => void;
   onToggleSaveNote: (noteId: string) => void;
   onDownloadNote: (noteId: string) => void;
+  onReportNote: (note: StudyNote) => void;
   onAddNote: (note: StudyNote) => void;
-  onToggleJoinGroup: (groupId: string) => void;
-  onAddStudyGroup: (group: StudyGroup) => void;
-  onNotify: (msg: string) => void;
 }
 
 export const StudyHubPage: React.FC<StudyHubPageProps> = ({
@@ -65,56 +64,82 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
   onAddDoubt,
   onAddDoubtAnswer,
   onUpvoteAnswer,
+  onMarkUsefulAnswer,
   onToggleDoubtSolved,
   onToggleSaveNote,
   onDownloadNote,
+  onReportNote,
   onAddNote,
 }) => {
   const [activeTab, setActiveTab] = useState<StudyTab>(
-    initialTab === 'notes'
-      ? 'notes'
-      : initialTab === 'groups'
-        ? 'groups'
-        : 'discussions'
+    initialTab === 'notes' ? 'notes' : 'doubts'
   );
-  const [doubtCat, setDoubtCat] = useState<'All' | StudyCategory>('All');
-  const [noteSubject, setNoteSubject] = useState('All');
-  const [expandedDoubtId, setExpandedDoubtId] = useState<string | null>(
-    doubts[0]?.id ?? null
-  );
+
+  // Doubt Hub filters
+  const [doubtDept, setDoubtDept] = useState('All');
+  const [doubtSem, setDoubtSem] = useState('All');
+  const [doubtSubject, setDoubtSubject] = useState('All');
+  const [expandedDoubtId, setExpandedDoubtId] = useState<string | null>(doubts[0]?.id ?? null);
   const [answerInputs, setAnswerInputs] = useState<Record<string, string>>({});
   const [answerAnon, setAnswerAnon] = useState(user.defaultAnonymous);
+
+  // Notes Library filters
+  const [noteQuery, setNoteQuery] = useState('');
+  const [noteSubject, setNoteSubject] = useState('All');
+  const [noteSem, setNoteSem] = useState('All');
+  const [noteType, setNoteType] = useState<'All' | StudyNote['fileType']>('All');
 
   // Modals
   const [askModalOpen, setAskModalOpen] = useState(false);
   const [doubtTitle, setDoubtTitle] = useState('');
-  const [doubtSubject, setDoubtSubject] = useState('Data Structures');
-  const [doubtCategory, setDoubtCategory] = useState<StudyCategory>('Programming');
+  const [doubtSubjInput, setDoubtSubjInput] = useState('Data Structures');
+  const [doubtDeptInput, setDoubtDeptInput] = useState(user.department || 'CSE');
+  const [doubtSemInput, setDoubtSemInput] = useState(user.semester || 'Sem 3');
+  const [doubtCatInput, setDoubtCatInput] = useState<StudyCategory>('Programming');
   const [doubtDetails, setDoubtDetails] = useState('');
-  const [doubtAnon, setDoubtAnon] = useState(true);
+  const [doubtAnon, setDoubtAnon] = useState(user.defaultAnonymous);
 
   const [previewNote, setPreviewNote] = useState<StudyNote | null>(null);
   const [shareNoteOpen, setShareNoteOpen] = useState(false);
   const [noteTitle, setNoteTitle] = useState('');
   const [noteSubjInput, setNoteSubjInput] = useState('Data Structures');
+  const [noteDeptInput, setNoteDeptInput] = useState(user.department || 'CSE');
+  const [noteSemInput, setNoteSemInput] = useState(user.semester || 'Sem 3');
+  const [noteTypeInput, setNoteTypeInput] = useState<StudyNote['fileType']>('PDF');
   const [noteDesc, setNoteDesc] = useState('');
 
-  const filteredDoubts = doubts.filter((d) =>
-    doubtCat === 'All' ? true : d.category === doubtCat
-  );
-
+  const doubtSubjects = ['All', ...Array.from(new Set(doubts.map((d) => d.subject)))];
   const noteSubjects = ['All', ...Array.from(new Set(notes.map((n) => n.subject)))];
-  const filteredNotes = notes.filter((n) =>
-    noteSubject === 'All' ? true : n.subject === noteSubject
-  );
+
+  const filteredDoubts = doubts.filter((d) => {
+    if (doubtDept !== 'All' && d.department !== doubtDept) return false;
+    if (doubtSem !== 'All' && d.semester !== doubtSem) return false;
+    if (doubtSubject !== 'All' && d.subject !== doubtSubject) return false;
+    return true;
+  });
+
+  const filteredNotes = notes.filter((n) => {
+    if (noteSubject !== 'All' && n.subject !== noteSubject) return false;
+    if (noteSem !== 'All' && n.semester !== noteSem) return false;
+    if (noteType !== 'All' && n.fileType !== noteType) return false;
+    const q = noteQuery.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      n.title.toLowerCase().includes(q) ||
+      n.subject.toLowerCase().includes(q) ||
+      n.description.toLowerCase().includes(q)
+    );
+  });
 
   const handleAskSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!doubtTitle.trim() || !doubtDetails.trim()) return;
     const newDoubt: StudyDoubt = {
       id: `d-${Date.now()}`,
-      subject: doubtSubject,
-      category: doubtCategory,
+      subject: doubtSubjInput.trim() || 'General',
+      department: doubtDeptInput,
+      semester: doubtSemInput,
+      category: doubtCatInput,
       title: doubtTitle.trim(),
       details: doubtDetails.trim(),
       isAnonymous: doubtAnon,
@@ -149,14 +174,16 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
     onAddNote({
       id: `n-${Date.now()}`,
       title: noteTitle.trim(),
-      subject: noteSubjInput,
+      subject: noteSubjInput.trim() || 'General',
+      department: noteDeptInput,
+      semester: noteSemInput,
       description: noteDesc.trim(),
       authorName: user.displayName,
-      fileType: 'PDF',
+      fileType: noteTypeInput,
       pages: 12,
       downloads: 1,
       timestamp: 'Just now',
-      previewText: `${noteTitle.trim()}\n\n${noteDesc.trim()}\n\nUploaded to DLink Study Hub.`,
+      previewText: `${noteTitle.trim()}\n\n${noteDesc.trim()}\n\nShared on SRM AP DLink Study Hub.`,
     });
     setNoteTitle('');
     setNoteDesc('');
@@ -165,114 +192,130 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
 
   return (
     <div className="space-y-4">
-      {/* Clean, Spacious Academic Header */}
-      <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_1px_3px_rgba(15,23,42,0.04)] space-y-4">
-        <div>
-          <h1 className="font-display text-2xl font-bold tracking-tight text-[#0F172A]">
-            Study Hub
-          </h1>
-          <p className="mt-1 text-sm text-[#64748B]">
-            Ask academic questions without hesitation and browse peer-verified course notes.
-          </p>
-        </div>
-
-        {/* Prominent, Balanced Primary CTAs */}
-        <div className="grid grid-cols-2 gap-2.5">
-          <button
-            type="button"
-            onClick={() => setAskModalOpen(true)}
-            className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#1E3A8A] px-4 py-2.5 text-xs sm:text-sm font-semibold text-white hover:bg-[#1E40AF] transition"
-          >
-            <HelpCircle className="h-4 w-4" />
-            Ask a Doubt
-          </button>
-          <button
-            type="button"
-            onClick={() => setShareNoteOpen(true)}
-            className="inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200/80 bg-[#F8FAFC] px-4 py-2.5 text-xs sm:text-sm font-semibold text-[#0F172A] hover:border-slate-300 hover:bg-white transition"
-          >
-            <Upload className="h-4 w-4 text-[#1E3A8A]" />
-            Upload Notes
-          </button>
-        </div>
-
-        {/* Full-Width 3-Tab Segmented Control */}
-        <div className="grid grid-cols-3 gap-1.5 rounded-xl border border-slate-200/80 bg-[#F8FAFC] p-1">
-          <button
-            type="button"
-            onClick={() => setActiveTab('discussions')}
-            className={cn(
-              'inline-flex items-center justify-center gap-1.5 rounded-lg py-2 px-2 text-xs font-semibold transition',
-              activeTab === 'discussions'
-                ? 'bg-white text-[#1E3A8A] shadow-xs'
-                : 'text-[#64748B] hover:text-[#0F172A]'
-            )}
-          >
-            <MessageSquare className="h-3.5 w-3.5 hidden sm:inline" />
-            <span>Discussions</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab('notes')}
-            className={cn(
-              'inline-flex items-center justify-center gap-1.5 rounded-lg py-2 px-2 text-xs font-semibold transition',
-              activeTab === 'notes'
-                ? 'bg-white text-[#1E3A8A] shadow-xs'
-                : 'text-[#64748B] hover:text-[#0F172A]'
-            )}
-          >
-            <FileText className="h-3.5 w-3.5 hidden sm:inline" />
-            <span>Notes Library</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab('groups')}
-            className={cn(
-              'inline-flex items-center justify-center gap-1.5 rounded-lg py-2 px-2 text-xs font-semibold transition',
-              activeTab === 'groups'
-                ? 'bg-white text-[#0F172A] shadow-xs'
-                : 'text-[#64748B] hover:text-[#0F172A]'
-            )}
-          >
-            <Lock className="h-3 w-3 shrink-0" />
-            <span className="truncate">Study Groups</span>
-            <span className="hidden sm:inline rounded-full bg-slate-200/80 px-1.5 py-0.5 text-[9px] font-bold text-[#475569]">
-              V2
+      {/* Header + 2-Tab Switcher */}
+      <section className="rounded-2xl border border-[#E5E9F0] bg-white p-4 sm:p-5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-[#EEF3FF] px-2.5 py-0.5 text-[11px] font-semibold text-[#1B3B82]">
+              <GraduationCap className="h-3.5 w-3.5" /> SRM AP Academic Workspace
             </span>
-          </button>
+            <h1 className="mt-1.5 font-display text-lg sm:text-xl font-bold text-[#0F172A]">
+              Study Hub
+            </h1>
+            <p className="text-xs text-[#64748B] mt-0.5">
+              Ask course doubts (publicly or anonymously) and browse peer-shared notes.
+            </p>
+          </div>
+          <div className="flex gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setAskModalOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-full bg-[#1B3B82] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#152E66] transition"
+            >
+              <HelpCircle className="h-3.5 w-3.5" /> Ask Doubt
+            </button>
+            <button
+              type="button"
+              onClick={() => setShareNoteOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-full border border-[#E5E9F0] bg-[#F7F8FA] px-3.5 py-2 text-xs font-semibold text-[#0F172A] hover:bg-slate-100 transition"
+            >
+              <Plus className="h-3.5 w-3.5" /> Upload Note
+            </button>
+          </div>
+        </div>
+
+        <div className="mt-4 grid grid-cols-2 gap-1.5 rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] p-1">
+          {[
+            { id: 'doubts' as const, label: `Doubt Hub (${doubts.length})`, icon: HelpCircle },
+            { id: 'notes' as const, label: `Notes Library (${notes.length})`, icon: FileText },
+          ].map((tab) => {
+            const Icon = tab.icon;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setActiveTab(tab.id)}
+                className={cn(
+                  'inline-flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-semibold transition',
+                  activeTab === tab.id
+                    ? 'bg-white text-[#1B3B82] shadow-xs'
+                    : 'text-[#64748B] hover:text-[#0F172A]'
+                )}
+              >
+                <Icon className="h-3.5 w-3.5" />
+                {tab.label}
+              </button>
+            );
+          })}
         </div>
       </section>
 
-      {/* TAB 1: DISCUSSIONS */}
-      {activeTab === 'discussions' && (
-        <div className="space-y-4">
-          <div className="flex flex-wrap gap-1.5">
-            {STUDY_CATEGORIES.map((cat) => (
-              <button
-                key={cat}
-                type="button"
-                onClick={() => setDoubtCat(cat)}
-                className={cn(
-                  'rounded-full border px-3 py-1 text-xs font-medium transition',
-                  doubtCat === cat
-                    ? 'border-[#1E3A8A] bg-[#EFF6FF] text-[#1E3A8A] font-semibold'
-                    : 'border-slate-200/80 bg-white text-[#64748B] hover:border-slate-300'
-                )}
-              >
-                {cat}
-              </button>
-            ))}
+      {/* DOUBT HUB */}
+      {activeTab === 'doubts' && (
+        <div className="space-y-3.5">
+          <div className="grid grid-cols-3 gap-2">
+            <select
+              value={doubtSubject}
+              onChange={(e) => setDoubtSubject(e.target.value)}
+              aria-label="Filter doubts by subject"
+              className="rounded-xl border border-[#E5E9F0] bg-white px-2.5 py-2 text-xs font-medium text-[#0F172A]"
+            >
+              {doubtSubjects.map((s) => (
+                <option key={s} value={s}>
+                  Subject: {s}
+                </option>
+              ))}
+            </select>
+            <select
+              value={doubtDept}
+              onChange={(e) => setDoubtDept(e.target.value)}
+              aria-label="Filter doubts by department"
+              className="rounded-xl border border-[#E5E9F0] bg-white px-2.5 py-2 text-xs font-medium text-[#0F172A]"
+            >
+              {DEPARTMENTS.map((d) => (
+                <option key={d} value={d}>
+                  Dept: {d}
+                </option>
+              ))}
+            </select>
+            <select
+              value={doubtSem}
+              onChange={(e) => setDoubtSem(e.target.value)}
+              aria-label="Filter doubts by semester"
+              className="rounded-xl border border-[#E5E9F0] bg-white px-2.5 py-2 text-xs font-medium text-[#0F172A]"
+            >
+              {SEMESTERS.map((s) => (
+                <option key={s} value={s}>
+                  {s === 'All' ? 'Sem: All' : s}
+                </option>
+              ))}
+            </select>
           </div>
 
-          <div className="space-y-4">
-            {filteredDoubts.map((doubt) => {
+          {filteredDoubts.length === 0 ? (
+            <div className="rounded-2xl border border-[#E5E9F0] bg-white p-8 text-center">
+              <p className="text-sm font-semibold text-[#0F172A]">
+                No doubts match these filters.
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setDoubtDept('All');
+                  setDoubtSem('All');
+                  setDoubtSubject('All');
+                }}
+                className="mt-2 text-xs font-semibold text-[#1B3B82] hover:underline"
+              >
+                Reset filters
+              </button>
+            </div>
+          ) : (
+            filteredDoubts.map((doubt) => {
               const expanded = expandedDoubtId === doubt.id;
               return (
                 <article
                   key={doubt.id}
-                  className="rounded-2xl border border-slate-200/80 bg-white p-4 sm:p-5 shadow-[0_1px_3px_rgba(15,23,42,0.04)]"
+                  className="rounded-2xl border border-[#E5E9F0] bg-white p-4 sm:p-5"
                 >
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <AuthorIdentity
@@ -282,17 +325,17 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
                       compact
                     />
                     <div className="flex items-center gap-1.5">
-                      <span className="rounded-full bg-[#F8FAFC] border border-slate-200/80 px-2.5 py-0.5 text-[11px] font-semibold text-[#475569]">
-                        {doubt.subject}
+                      <span className="rounded-full bg-[#F1F4F9] px-2.5 py-0.5 text-[10px] font-semibold text-[#475569]">
+                        {doubt.subject} • {doubt.department} • {doubt.semester}
                       </span>
                       <button
                         type="button"
                         onClick={() => onToggleDoubtSolved(doubt.id)}
                         className={cn(
-                          'inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold border transition',
+                          'inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-semibold border transition',
                           doubt.solved
                             ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                            : 'border-amber-200 bg-amber-50 text-amber-800 hover:bg-emerald-50'
+                            : 'border-amber-200 bg-amber-50 text-amber-700 hover:bg-emerald-50'
                         )}
                       >
                         <CheckCircle2 className="h-3 w-3" />
@@ -306,7 +349,7 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
                     onClick={() => setExpandedDoubtId(expanded ? null : doubt.id)}
                     className="mt-3 text-left w-full"
                   >
-                    <h2 className="font-display text-base font-bold tracking-tight text-[#0F172A] hover:text-[#1E3A8A] transition">
+                    <h2 className="font-display text-sm sm:text-base font-bold text-[#0F172A] hover:text-[#1B3B82] transition">
                       {doubt.title}
                     </h2>
                     <p className="mt-1 text-xs sm:text-sm text-[#475569] leading-relaxed">
@@ -316,15 +359,14 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
 
                   <div className="mt-3 flex items-center justify-between border-t border-slate-100 pt-2.5 text-xs">
                     <span className="text-[#64748B] font-medium">
-                      {doubt.answers.length} peer{' '}
-                      {doubt.answers.length === 1 ? 'answer' : 'answers'}
+                      {doubt.answers.length} {doubt.answers.length === 1 ? 'answer' : 'answers'}
                     </span>
                     <button
                       type="button"
                       onClick={() => setExpandedDoubtId(expanded ? null : doubt.id)}
-                      className="font-semibold text-[#1E3A8A] hover:underline"
+                      className="font-semibold text-[#1B3B82] hover:underline"
                     >
-                      {expanded ? 'Hide Answers' : 'View & Answer'}
+                      {expanded ? 'Hide Thread' : 'View / Answer'}
                     </button>
                   </div>
 
@@ -337,31 +379,46 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
                             'rounded-xl border p-3.5',
                             ans.isAccepted
                               ? 'border-emerald-200 bg-emerald-50/40'
-                              : 'border-slate-200/80 bg-[#F8FAFC]'
+                              : 'border-[#E5E9F0] bg-[#F7F8FA]'
                           )}
                         >
-                          <div className="flex items-start justify-between gap-2">
+                          <div className="flex flex-wrap items-start justify-between gap-2">
                             <AuthorIdentity
                               isAnonymous={ans.isAnonymous}
                               author={ans.isAnonymous ? undefined : ans.author}
                               timestamp={ans.timestamp}
                               compact
                             />
-                            <button
-                              type="button"
-                              onClick={() => onUpvoteAnswer(doubt.id, ans.id)}
-                              className={cn(
-                                'inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-semibold transition',
-                                ans.upvotedByMe
-                                  ? 'border-[#1E3A8A] bg-[#EFF6FF] text-[#1E3A8A]'
-                                  : 'border-slate-200/80 bg-white text-[#475569] hover:border-slate-300'
-                              )}
-                            >
-                              <ArrowBigUp className="h-4 w-4" />
-                              {ans.upvotes}
-                            </button>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => onMarkUsefulAnswer(doubt.id, ans.id)}
+                                className={cn(
+                                  'inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition',
+                                  ans.isAccepted
+                                    ? 'border-emerald-300 bg-emerald-100/70 text-emerald-800'
+                                    : 'border-[#E5E9F0] bg-white text-[#64748B] hover:text-emerald-700'
+                                )}
+                              >
+                                <Award className="h-3 w-3" />
+                                {ans.isAccepted ? 'Useful' : 'Mark Useful'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onUpvoteAnswer(doubt.id, ans.id)}
+                                className={cn(
+                                  'inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs font-semibold transition',
+                                  ans.upvotedByMe
+                                    ? 'border-[#1B3B82] bg-[#EEF3FF] text-[#1B3B82]'
+                                    : 'border-[#E5E9F0] bg-white text-[#475569]'
+                                )}
+                              >
+                                <ArrowBigUp className="h-4 w-4" />
+                                {ans.upvotes}
+                              </button>
+                            </div>
                           </div>
-                          <p className="mt-2 text-xs sm:text-sm text-[#334155] leading-relaxed">
+                          <p className="mt-2 text-xs sm:text-sm text-[#1E293B] leading-relaxed">
                             {ans.content}
                           </p>
                         </div>
@@ -377,141 +434,170 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
                         }}
                         className="space-y-2 pt-1"
                       >
-                        <input
-                          type="text"
-                          value={answerInputs[doubt.id] ?? ''}
-                          onChange={(e) =>
-                            setAnswerInputs((prev) => ({
-                              ...prev,
-                              [doubt.id]: e.target.value,
-                            }))
-                          }
-                          placeholder="Write a helpful explanation..."
-                          className="w-full rounded-xl border border-slate-200/80 bg-[#F8FAFC] px-3.5 py-2 text-xs focus:border-[#1E3A8A] focus:bg-white focus:outline-none"
-                        />
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <IdentitySelectorPill
-                            displayName={user.displayName}
-                            isAnonymous={answerAnon}
-                            onChange={setAnswerAnon}
+                        <div className="flex gap-2">
+                          <input
+                            type="text"
+                            value={answerInputs[doubt.id] ?? ''}
+                            onChange={(e) =>
+                              setAnswerInputs((prev) => ({
+                                ...prev,
+                                [doubt.id]: e.target.value,
+                              }))
+                            }
+                            placeholder="Write a helpful explanation..."
+                            className="flex-1 rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] px-3.5 py-2 text-xs focus:border-[#1B3B82] focus:bg-white focus:outline-none"
                           />
                           <button
                             type="submit"
-                            className="rounded-full bg-[#1E3A8A] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#1E40AF]"
+                            className="rounded-xl bg-[#1B3B82] px-4 py-2 text-xs font-semibold text-white hover:bg-[#152E66]"
                           >
-                            Post Answer
+                            Answer
                           </button>
                         </div>
+                        <IdentitySelectorPill
+                          displayName={user.displayName}
+                          isAnonymous={answerAnon}
+                          onChange={setAnswerAnon}
+                        />
                       </form>
                     </div>
                   )}
                 </article>
               );
-            })}
-          </div>
+            })
+          )}
         </div>
       )}
 
-      {/* TAB 2: NOTES LIBRARY */}
+      {/* NOTES LIBRARY */}
       {activeTab === 'notes' && (
-        <div className="space-y-4">
-          <div className="flex flex-wrap gap-1.5">
-            {noteSubjects.map((sub) => (
-              <button
-                key={sub}
-                type="button"
-                onClick={() => setNoteSubject(sub)}
-                className={cn(
-                  'rounded-full border px-3 py-1 text-xs font-medium transition',
-                  noteSubject === sub
-                    ? 'border-[#1E3A8A] bg-[#EFF6FF] text-[#1E3A8A] font-semibold'
-                    : 'border-slate-200/80 bg-white text-[#64748B] hover:border-slate-300'
-                )}
+        <div className="space-y-3.5">
+          <div className="rounded-2xl border border-[#E5E9F0] bg-white p-3.5 space-y-2.5">
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-[#64748B]" />
+              <input
+                type="search"
+                value={noteQuery}
+                onChange={(e) => setNoteQuery(e.target.value)}
+                placeholder="Search notes, cheat sheets, PYQs..."
+                className="w-full rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] py-2 pl-10 pr-3 text-xs focus:border-[#1B3B82] focus:bg-white focus:outline-none"
+              />
+            </div>
+            <div className="grid grid-cols-3 gap-2">
+              <select
+                value={noteSubject}
+                onChange={(e) => setNoteSubject(e.target.value)}
+                aria-label="Filter notes by subject"
+                className="rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] px-2.5 py-1.5 text-xs font-medium"
               >
-                {sub}
-              </button>
-            ))}
+                {noteSubjects.map((s) => (
+                  <option key={s} value={s}>
+                    Subject: {s}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={noteSem}
+                onChange={(e) => setNoteSem(e.target.value)}
+                aria-label="Filter notes by semester"
+                className="rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] px-2.5 py-1.5 text-xs font-medium"
+              >
+                {SEMESTERS.map((s) => (
+                  <option key={s} value={s}>
+                    {s === 'All' ? 'Sem: All' : s}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={noteType}
+                onChange={(e) => setNoteType(e.target.value as 'All' | StudyNote['fileType'])}
+                aria-label="Filter notes by file type"
+                className="rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] px-2.5 py-1.5 text-xs font-medium"
+              >
+                {FILE_TYPES.map((ft) => (
+                  <option key={ft} value={ft}>
+                    Type: {ft}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            {filteredNotes.map((note) => (
-              <article
-                key={note.id}
-                className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-[0_1px_3px_rgba(15,23,42,0.04)] flex flex-col justify-between"
-              >
-                <div>
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="rounded-full bg-[#EFF6FF] border border-blue-200/80 px-2.5 py-0.5 text-[11px] font-semibold text-[#1E3A8A]">
-                      {note.subject}
-                    </span>
-                    <span className="font-mono text-[11px] text-[#64748B]">
-                      {note.fileType} • {note.pages}p
-                    </span>
+          {filteredNotes.length === 0 ? (
+            <div className="rounded-2xl border border-[#E5E9F0] bg-white p-8 text-center">
+              <p className="text-sm font-semibold text-[#0F172A]">
+                No study resources match your search.
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              {filteredNotes.map((note) => (
+                <div
+                  key={note.id}
+                  className="rounded-2xl border border-[#E5E9F0] bg-white p-4 flex flex-col justify-between"
+                >
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="rounded-lg bg-[#EEF3FF] px-2 py-0.5 text-[10px] font-semibold text-[#1B3B82]">
+                        {note.subject} • {note.semester}
+                      </span>
+                      <span className="font-mono text-[11px] text-[#64748B]">
+                        {note.fileType} • {note.pages}p
+                      </span>
+                    </div>
+                    <h3 className="mt-2 font-display text-sm font-bold text-[#0F172A]">
+                      {note.title}
+                    </h3>
+                    <p className="mt-1 text-xs text-[#475569] leading-relaxed">
+                      {note.description}
+                    </p>
+                    <p className="mt-2 text-[11px] text-[#64748B]">
+                      By {note.authorName} • {note.downloads} downloads
+                    </p>
                   </div>
-                  <h2 className="mt-2.5 font-display text-sm font-bold tracking-tight text-[#0F172A]">
-                    {note.title}
-                  </h2>
-                  <p className="mt-1 text-xs text-[#64748B] leading-relaxed">
-                    {note.description}
-                  </p>
-                  <p className="mt-2 text-[11px] text-[#64748B]">
-                    By {note.authorName} • {note.downloads} downloads
-                  </p>
-                </div>
 
-                <div className="mt-4 flex items-center gap-2 border-t border-slate-100 pt-3">
-                  <button
-                    type="button"
-                    onClick={() => setPreviewNote(note)}
-                    className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-slate-200/80 bg-[#F8FAFC] py-1.5 text-xs font-semibold text-[#0F172A] hover:bg-white"
-                  >
-                    <Eye className="h-3.5 w-3.5" /> Preview
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onToggleSaveNote(note.id)}
-                    className={cn(
-                      'inline-flex items-center gap-1 rounded-xl border px-3 py-1.5 text-xs font-semibold transition',
-                      note.saved
-                        ? 'border-[#1E3A8A] bg-[#EFF6FF] text-[#1E3A8A]'
-                        : 'border-slate-200/80 text-[#64748B] hover:bg-slate-50'
-                    )}
-                  >
-                    <Bookmark className={cn('h-3.5 w-3.5', note.saved && 'fill-[#1E3A8A]')} />
-                    {note.saved ? 'Saved' : 'Save'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onDownloadNote(note.id)}
-                    className="inline-flex items-center gap-1 rounded-xl bg-[#1E3A8A] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#1E40AF]"
-                    aria-label="Download note"
-                  >
-                    <Download className="h-3.5 w-3.5" />
-                  </button>
+                  <div className="mt-4 flex items-center gap-1.5 border-t border-slate-100 pt-3">
+                    <button
+                      type="button"
+                      onClick={() => setPreviewNote(note)}
+                      className="inline-flex flex-1 items-center justify-center gap-1 rounded-xl border border-[#E5E9F0] py-1.5 text-xs font-semibold text-[#0F172A] hover:bg-slate-50"
+                    >
+                      <Eye className="h-3.5 w-3.5" /> Preview
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onToggleSaveNote(note.id)}
+                      className={cn(
+                        'rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition',
+                        note.saved
+                          ? 'border-[#1B3B82] bg-[#EEF3FF] text-[#1B3B82]'
+                          : 'border-[#E5E9F0] text-[#475569]'
+                      )}
+                    >
+                      {note.saved ? 'Saved' : 'Save'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onDownloadNote(note.id)}
+                      className="inline-flex items-center gap-1 rounded-xl bg-[#1B3B82] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#152E66]"
+                    >
+                      <Download className="h-3.5 w-3.5" /> Get
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onReportNote(note)}
+                      className="rounded-xl border border-[#E5E9F0] p-1.5 text-[#64748B] hover:text-rose-600 hover:bg-rose-50"
+                      title="Report resource"
+                      aria-label="Report resource"
+                    >
+                      <Flag className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
                 </div>
-              </article>
-            ))}
-          </div>
+              ))}
+            </div>
+          )}
         </div>
-      )}
-
-      {/* TAB 3: STUDY GROUPS (LOCKED — V2 COMING SOON) */}
-      {activeTab === 'groups' && (
-        <section className="rounded-2xl border border-slate-200/80 bg-white p-6 sm:p-8 text-center shadow-[0_1px_3px_rgba(15,23,42,0.04)] space-y-3">
-          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-[#EFF6FF] border border-blue-200/80 text-[#1E3A8A]">
-            <Users className="h-6 w-6" />
-          </div>
-          <span className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 border border-slate-200/80 px-3 py-1 text-[11px] font-bold uppercase tracking-wider text-[#475569]">
-            <Lock className="h-3 w-3 text-[#1E3A8A]" />
-            V2 Coming Soon
-          </span>
-          <h2 className="font-display text-lg font-bold tracking-tight text-[#0F172A]">
-            Structured Study Groups Are Launching in V2
-          </h2>
-          <p className="mx-auto max-w-md text-xs sm:text-sm text-[#64748B] leading-relaxed">
-            Scheduled peer study circles, shared exam prep checklists, and library table check-ins are being finalized for the V2 release. Meanwhile, use <strong>Discussions</strong> and <strong>Notes Library</strong>!
-          </p>
-        </section>
       )}
 
       {/* Ask Doubt Modal */}
@@ -519,26 +605,50 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
         open={askModalOpen}
         onClose={() => setAskModalOpen(false)}
         title="Ask a Study Doubt"
-        subtitle="Get clear explanations from classmates and seniors."
+        subtitle="Get clear explanations from SRM AP peers and seniors."
       >
         <form onSubmit={handleAskSubmit} className="space-y-3">
-          <div className="grid grid-cols-2 gap-2.5">
+          <div className="grid grid-cols-2 gap-2">
             <input
               type="text"
-              value={doubtSubject}
-              onChange={(e) => setDoubtSubject(e.target.value)}
+              value={doubtSubjInput}
+              onChange={(e) => setDoubtSubjInput(e.target.value)}
               placeholder="Subject (e.g. DBMS)"
-              className="rounded-xl border border-slate-200/80 bg-[#F8FAFC] px-3 py-2 text-xs focus:border-[#1E3A8A] focus:bg-white focus:outline-none"
+              className="rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] px-3 py-2 text-xs"
               required
             />
             <select
-              value={doubtCategory}
-              onChange={(e) => setDoubtCategory(e.target.value as StudyCategory)}
-              className="rounded-xl border border-slate-200/80 bg-[#F8FAFC] px-3 py-2 text-xs focus:border-[#1E3A8A] focus:outline-none"
+              value={doubtCatInput}
+              onChange={(e) => setDoubtCatInput(e.target.value as StudyCategory)}
+              className="rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] px-3 py-2 text-xs"
             >
-              {STUDY_CATEGORIES.filter((c) => c !== 'All').map((c) => (
+              {STUDY_CATEGORIES.map((c) => (
                 <option key={c} value={c}>
                   {c}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <select
+              value={doubtDeptInput}
+              onChange={(e) => setDoubtDeptInput(e.target.value)}
+              className="rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] px-3 py-2 text-xs"
+            >
+              {DEPARTMENTS.filter((d) => d !== 'All').map((d) => (
+                <option key={d} value={d}>
+                  {d}
+                </option>
+              ))}
+            </select>
+            <select
+              value={doubtSemInput}
+              onChange={(e) => setDoubtSemInput(e.target.value)}
+              className="rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] px-3 py-2 text-xs"
+            >
+              {SEMESTERS.filter((s) => s !== 'All').map((s) => (
+                <option key={s} value={s}>
+                  {s}
                 </option>
               ))}
             </select>
@@ -548,7 +658,7 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
             value={doubtTitle}
             onChange={(e) => setDoubtTitle(e.target.value)}
             placeholder="Summarize your question in one line..."
-            className="w-full rounded-xl border border-slate-200/80 bg-[#F8FAFC] px-3.5 py-2 text-sm focus:border-[#1E3A8A] focus:bg-white focus:outline-none"
+            className="w-full rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] px-3.5 py-2 text-sm"
             required
           />
           <textarea
@@ -556,7 +666,7 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
             value={doubtDetails}
             onChange={(e) => setDoubtDetails(e.target.value)}
             placeholder="Add context, what you tried, or where you got stuck..."
-            className="w-full rounded-xl border border-slate-200/80 bg-[#F8FAFC] px-3.5 py-2 text-xs focus:border-[#1E3A8A] focus:bg-white focus:outline-none resize-none"
+            className="w-full rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] px-3.5 py-2 text-xs resize-none"
             required
           />
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
@@ -565,21 +675,12 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
               isAnonymous={doubtAnon}
               onChange={setDoubtAnon}
             />
-            <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={() => setAskModalOpen(false)}
-                className="rounded-xl border border-slate-200/80 px-4 py-2 text-xs font-semibold text-[#475569]"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                className="rounded-full bg-[#1E3A8A] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1E40AF]"
-              >
-                Post Doubt
-              </button>
-            </div>
+            <button
+              type="submit"
+              className="rounded-xl bg-[#1B3B82] px-4 py-2 text-xs font-semibold text-white hover:bg-[#152E66]"
+            >
+              Post Doubt
+            </button>
           </div>
         </form>
       </Modal>
@@ -591,20 +692,20 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
         title={previewNote?.title ?? 'Note Preview'}
         subtitle={
           previewNote
-            ? `${previewNote.subject} • ${previewNote.pages} pages • By ${previewNote.authorName}`
+            ? `${previewNote.subject} • ${previewNote.semester} • ${previewNote.pages} pages`
             : ''
         }
       >
         {previewNote && (
           <div className="space-y-4">
-            <pre className="whitespace-pre-wrap rounded-xl border border-slate-200/80 bg-[#F8FAFC] p-4 font-mono text-xs text-[#0F172A] leading-relaxed">
+            <pre className="whitespace-pre-wrap rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] p-4 font-mono text-xs text-[#0F172A] leading-relaxed">
               {previewNote.previewText}
             </pre>
             <div className="flex justify-end gap-2">
               <button
                 type="button"
                 onClick={() => onToggleSaveNote(previewNote.id)}
-                className="rounded-xl border border-slate-200/80 px-4 py-2 text-xs font-semibold text-[#475569]"
+                className="rounded-xl border border-[#E5E9F0] px-4 py-2 text-xs font-semibold text-[#475569]"
               >
                 {previewNote.saved ? 'Saved' : 'Save Note'}
               </button>
@@ -614,7 +715,7 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
                   onDownloadNote(previewNote.id);
                   setPreviewNote(null);
                 }}
-                className="rounded-full bg-[#1E3A8A] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1E40AF]"
+                className="rounded-xl bg-[#1B3B82] px-4 py-2 text-xs font-semibold text-white hover:bg-[#152E66]"
               >
                 Download ({previewNote.fileType})
               </button>
@@ -623,12 +724,12 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
         )}
       </Modal>
 
-      {/* Upload Note Modal */}
+      {/* Share Note Modal */}
       <Modal
         open={shareNoteOpen}
         onClose={() => setShareNoteOpen(false)}
         title="Upload Study Notes"
-        subtitle="Help classmates revise faster with clean notes or cheat sheets."
+        subtitle="Help SRM AP classmates revise faster."
       >
         <form onSubmit={handleShareNoteSubmit} className="space-y-3">
           <input
@@ -636,38 +737,71 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
             value={noteTitle}
             onChange={(e) => setNoteTitle(e.target.value)}
             placeholder="Note title (e.g. OS Scheduling Summary)"
-            className="w-full rounded-xl border border-slate-200/80 bg-[#F8FAFC] px-3.5 py-2 text-xs focus:border-[#1E3A8A] focus:bg-white focus:outline-none"
+            className="w-full rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] px-3.5 py-2 text-xs"
             required
           />
-          <input
-            type="text"
-            value={noteSubjInput}
-            onChange={(e) => setNoteSubjInput(e.target.value)}
-            placeholder="Subject"
-            className="w-full rounded-xl border border-slate-200/80 bg-[#F8FAFC] px-3.5 py-2 text-xs focus:border-[#1E3A8A] focus:bg-white focus:outline-none"
-            required
-          />
+          <div className="grid grid-cols-3 gap-2">
+            <input
+              type="text"
+              value={noteSubjInput}
+              onChange={(e) => setNoteSubjInput(e.target.value)}
+              placeholder="Subject"
+              className="rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] px-3 py-2 text-xs"
+              required
+            />
+            <select
+              value={noteDeptInput}
+              onChange={(e) => setNoteDeptInput(e.target.value)}
+              className="rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] px-2.5 py-2 text-xs"
+            >
+              {DEPARTMENTS.filter((d) => d !== 'All').map((d) => (
+                <option key={d} value={d}>
+                  {d}
+                </option>
+              ))}
+            </select>
+            <select
+              value={noteSemInput}
+              onChange={(e) => setNoteSemInput(e.target.value)}
+              className="rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] px-2.5 py-2 text-xs"
+            >
+              {SEMESTERS.filter((s) => s !== 'All').map((s) => (
+                <option key={s} value={s}>
+                  {s}
+                </option>
+              ))}
+            </select>
+          </div>
+          <select
+            value={noteTypeInput}
+            onChange={(e) => setNoteTypeInput(e.target.value as StudyNote['fileType'])}
+            className="w-full rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] px-3 py-2 text-xs"
+          >
+            <option value="PDF">PDF Document</option>
+            <option value="Deck">Slide Deck</option>
+            <option value="MD">Markdown Cheat Sheet</option>
+          </select>
           <textarea
             rows={3}
             value={noteDesc}
             onChange={(e) => setNoteDesc(e.target.value)}
             placeholder="What topics does this cover?"
-            className="w-full rounded-xl border border-slate-200/80 bg-[#F8FAFC] px-3.5 py-2 text-xs focus:border-[#1E3A8A] focus:bg-white focus:outline-none"
+            className="w-full rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] px-3.5 py-2 text-xs resize-none"
             required
           />
           <div className="flex justify-end gap-2">
             <button
               type="button"
               onClick={() => setShareNoteOpen(false)}
-              className="rounded-xl border border-slate-200/80 px-4 py-2 text-xs font-semibold text-[#475569]"
+              className="rounded-xl border border-[#E5E9F0] px-4 py-2 text-xs font-semibold text-[#475569]"
             >
               Cancel
             </button>
             <button
               type="submit"
-              className="rounded-full bg-[#1E3A8A] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1E40AF]"
+              className="rounded-xl bg-[#1B3B82] px-4 py-2 text-xs font-semibold text-white hover:bg-[#152E66]"
             >
-              Upload Note
+              Publish Note
             </button>
           </div>
         </form>

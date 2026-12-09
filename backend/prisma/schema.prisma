@@ -1,0 +1,395 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  STUDENT
+  COMMUNITY_MODERATOR
+  MODERATOR
+  ADMIN
+  SUPER_ADMIN
+}
+
+enum ModerationStatus {
+  PUBLISHED
+  PENDING_REVIEW
+  REMOVED
+}
+
+enum CommunityCategory {
+  DEPARTMENT
+  HOSTEL
+  CLUB
+  INTEREST
+}
+
+enum KeywordSeverity {
+  LOW
+  MEDIUM
+  HIGH
+}
+
+enum ReportStatus {
+  PENDING
+  REVIEWED
+  RESOLVED
+  DISMISSED
+}
+
+model User {
+  id                 String   @id @default(cuid())
+  email              String?  @unique
+  googleId           String?  @unique
+  registrationNumber String?  @unique
+  passwordHash       String?
+  displayName        String
+  handle             String   @unique
+  department         String   @default("CSE")
+  semester           String   @default("Sem 1")
+  year               String   @default("1st Year")
+  bio                String   @default("")
+  interests          String[] @default([])
+  skills             String[] @default([])
+  role               UserRole @default(STUDENT)
+  strikeCount        Int      @default(0)
+  isSuspended        Boolean  @default(false)
+  mustChangePassword Boolean  @default(false)
+  defaultAnonymous   Boolean  @default(false)
+  discoverable       Boolean  @default(true)
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  posts              Post[]
+  comments           Comment[]
+  reactions          PostReaction[]
+  bookmarks          Bookmark[]
+  memberships        CommunityMember[]
+  messages           CommunityMessage[]
+  reports            Report[]
+  appeals            Appeal[]
+  auditLogs          AuditLog[]
+  doubts             StudyDoubt[]
+  doubtAnswers       DoubtAnswer[]
+  notes              StudyNote[]
+  eventInterests     EventInterest[]
+  eventReminders     EventReminder[]
+  notifications      Notification[]
+
+  @@index([email])
+  @@index([registrationNumber])
+  @@index([role])
+  @@index([isSuspended])
+}
+
+model Community {
+  id          String            @id @default(cuid())
+  name        String            @unique
+  description String
+  category    CommunityCategory
+  coverUrl    String?
+  rules       String[]          @default([])
+  createdAt   DateTime          @default(now())
+  updatedAt   DateTime          @updatedAt
+
+  members     CommunityMember[]
+  posts       Post[]
+  messages    CommunityMessage[]
+
+  @@index([category])
+}
+
+model CommunityMember {
+  id          String    @id @default(cuid())
+  userId      String
+  communityId String
+  isModerator Boolean   @default(false)
+  joinedAt    DateTime  @default(now())
+
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  community   Community @relation(fields: [communityId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, communityId])
+  @@index([communityId])
+}
+
+model Post {
+  id                 String           @id @default(cuid())
+  communityId        String?
+  category           String
+  isAnonymous        Boolean          @default(false)
+  authorId           String
+  title              String?
+  content            String
+  imageUrls          String[]         @default([])
+  tags               String[]         @default([])
+  pollJson           Json?
+  isAnnouncement     Boolean          @default(false)
+  moderationStatus   ModerationStatus @default(PUBLISHED)
+  moderationEvidence Json?
+  createdAt          DateTime         @default(now())
+  updatedAt          DateTime         @updatedAt
+
+  author             User             @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  community          Community?       @relation(fields: [communityId], references: [id], onDelete: SetNull)
+  comments           Comment[]
+  reactions          PostReaction[]
+  bookmarks          Bookmark[]
+
+  @@index([moderationStatus, createdAt])
+  @@index([communityId, moderationStatus, createdAt])
+  @@index([category, moderationStatus])
+  @@index([authorId])
+}
+
+model Bookmark {
+  id        String   @id @default(cuid())
+  userId    String
+  postId    String
+  createdAt DateTime @default(now())
+
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  post      Post     @relation(fields: [postId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, postId])
+  @@index([userId, createdAt])
+}
+
+model PostReaction {
+  id        String   @id @default(cuid())
+  postId    String
+  userId    String
+  type      String
+  createdAt DateTime @default(now())
+
+  post      Post     @relation(fields: [postId], references: [id], onDelete: Cascade)
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([postId, userId])
+  @@index([postId])
+}
+
+model Comment {
+  id                 String           @id @default(cuid())
+  postId             String
+  authorId           String
+  parentId           String?
+  isAnonymous        Boolean          @default(false)
+  content            String
+  moderationStatus   ModerationStatus @default(PUBLISHED)
+  moderationEvidence Json?
+  createdAt          DateTime         @default(now())
+  updatedAt          DateTime         @updatedAt
+
+  post               Post             @relation(fields: [postId], references: [id], onDelete: Cascade)
+  author             User             @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  parent             Comment?         @relation("CommentReplies", fields: [parentId], references: [id], onDelete: Cascade)
+  replies            Comment[]        @relation("CommentReplies")
+
+  @@index([postId, moderationStatus, createdAt])
+  @@index([parentId])
+}
+
+model CommunityMessage {
+  id                 String           @id @default(cuid())
+  communityId        String
+  authorId           String
+  isAnonymous        Boolean          @default(false)
+  text               String
+  imageUrl           String?
+  fileName           String?
+  replyToId          String?
+  reactionsJson      Json             @default("{}")
+  moderationStatus   ModerationStatus @default(PUBLISHED)
+  moderationEvidence Json?
+  createdAt          DateTime         @default(now())
+  updatedAt          DateTime         @updatedAt
+
+  community          Community        @relation(fields: [communityId], references: [id], onDelete: Cascade)
+  author             User             @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  replyTo            CommunityMessage? @relation("MessageReplies", fields: [replyToId], references: [id], onDelete: SetNull)
+  replies            CommunityMessage[] @relation("MessageReplies")
+
+  @@index([communityId, moderationStatus, createdAt])
+}
+
+model ModerationKeyword {
+  id        String          @id @default(cuid())
+  word      String          @unique
+  category  String          @default("other")
+  severity  KeywordSeverity @default(MEDIUM)
+  isEnabled Boolean         @default(true)
+  addedAt   DateTime        @default(now())
+  updatedAt DateTime        @updatedAt
+
+  @@index([isEnabled])
+  @@index([category])
+}
+
+model Report {
+  id          String       @id @default(cuid())
+  reporterId  String
+  targetType  String
+  targetId    String
+  snippet     String
+  reason      String
+  status      ReportStatus @default(PENDING)
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+
+  reporter    User         @relation(fields: [reporterId], references: [id], onDelete: Cascade)
+
+  @@unique([reporterId, targetType, targetId])
+  @@index([status, createdAt])
+  @@index([targetType, targetId])
+}
+
+model Appeal {
+  id        String   @id @default(cuid())
+  userId    String
+  reason    String
+  status    String   @default("Pending")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([status, createdAt])
+}
+
+model AuditLog {
+  id        String   @id @default(cuid())
+  adminId   String
+  action    String
+  targetId  String
+  details   String
+  createdAt DateTime @default(now())
+
+  admin     User     @relation(fields: [adminId], references: [id], onDelete: Cascade)
+
+  @@index([createdAt])
+  @@index([adminId])
+}
+
+model StudyDoubt {
+  id          String   @id @default(cuid())
+  authorId    String
+  subject     String
+  department  String
+  semester    String
+  category    String
+  title       String
+  details     String
+  isAnonymous Boolean  @default(false)
+  solved      Boolean  @default(false)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  author      User          @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  answers     DoubtAnswer[]
+
+  @@index([department, semester])
+  @@index([subject])
+}
+
+model DoubtAnswer {
+  id          String     @id @default(cuid())
+  doubtId     String
+  authorId    String
+  isAnonymous Boolean    @default(false)
+  content     String
+  upvotes     Int        @default(0)
+  isAccepted  Boolean    @default(false)
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+
+  doubt       StudyDoubt @relation(fields: [doubtId], references: [id], onDelete: Cascade)
+  author      User       @relation(fields: [authorId], references: [id], onDelete: Cascade)
+
+  @@index([doubtId, upvotes])
+}
+
+model StudyNote {
+  id          String   @id @default(cuid())
+  uploaderId  String
+  title       String
+  subject     String
+  department  String
+  semester    String
+  description String
+  fileType    String
+  fileUrl     String?
+  previewText String   @default("")
+  downloads   Int      @default(0)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  uploader    User     @relation(fields: [uploaderId], references: [id], onDelete: Cascade)
+
+  @@index([department, semester, fileType])
+  @@index([subject])
+}
+
+model CampusEvent {
+  id          String   @id @default(cuid())
+  title       String
+  description String
+  date        String
+  time        String
+  venue       String
+  category    String
+  organizer   String   @default("SRM AP Administration")
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  interests   EventInterest[]
+  reminders   EventReminder[]
+
+  @@index([date])
+  @@index([category])
+}
+
+model EventInterest {
+  id        String      @id @default(cuid())
+  userId    String
+  eventId   String
+  createdAt DateTime    @default(now())
+
+  user      User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  event     CampusEvent @relation(fields: [eventId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, eventId])
+  @@index([eventId])
+}
+
+model EventReminder {
+  id        String      @id @default(cuid())
+  userId    String
+  eventId   String
+  createdAt DateTime    @default(now())
+
+  user      User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  event     CampusEvent @relation(fields: [eventId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, eventId])
+  @@index([userId])
+}
+
+model Notification {
+  id            String   @id @default(cuid())
+  userId        String
+  category      String
+  title         String
+  body          String
+  targetSection String   @default("home")
+  read          Boolean  @default(false)
+  createdAt     DateTime @default(now())
+
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, read, createdAt])
+}

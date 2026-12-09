@@ -379,7 +379,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
           {[
             { title: 'First Post', detail: 'Published on Campus Community' },
             { title: 'Helpful Student', detail: 'Supported peers in Study Hub' },
-            { title: `${user.streakDays}-Day Streak`, detail: 'Active this week' },
+            { title: 'SRM AP Verified', detail: `${user.department} • ${user.year}` },
           ].map((a) => (
             <div
               key={a.title}

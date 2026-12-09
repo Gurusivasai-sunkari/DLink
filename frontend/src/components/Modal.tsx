@@ -9,8 +9,6 @@ interface ModalProps {
   subtitle?: string;
   children: React.ReactNode;
   maxWidthClass?: string;
-  hideHeader?: boolean;
-  bodyClassName?: string;
 }
 
 export const Modal: React.FC<ModalProps> = ({
@@ -20,16 +18,19 @@ export const Modal: React.FC<ModalProps> = ({
   subtitle,
   children,
   maxWidthClass = 'max-w-lg',
-  hideHeader = false,
-  bodyClassName = 'p-5',
 }) => {
   useEffect(() => {
     if (!open) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      document.removeEventListener('keydown', onKey);
+    };
   }, [open, onClose]);
 
   if (!open) return null;
@@ -44,30 +45,36 @@ export const Modal: React.FC<ModalProps> = ({
         aria-modal="true"
         aria-label={title}
         className={cn(
-          'w-full bg-white border border-slate-200/80 rounded-t-2xl sm:rounded-2xl shadow-xl overflow-hidden animate-fade-up max-h-[90vh] flex flex-col',
+          'w-full bg-white border border-[#E5E9F0] rounded-t-3xl sm:rounded-2xl shadow-2xl overflow-hidden animate-fade-up max-h-[92vh] flex flex-col',
           maxWidthClass
         )}
         onClick={(e) => e.stopPropagation()}
       >
-        {!hideHeader && (
-          <div className="flex items-start justify-between gap-3 border-b border-slate-200/80 px-5 py-4">
-            <div>
-              <h3 className="font-display text-base font-bold tracking-tight text-[#0F172A]">
-                {title}
-              </h3>
-              {subtitle && <p className="text-xs text-[#64748B] mt-0.5">{subtitle}</p>}
-            </div>
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded-lg p-1.5 text-[#64748B] hover:bg-slate-100 hover:text-[#0F172A] transition"
-              aria-label="Close modal"
-            >
-              <X className="h-4 w-4" />
-            </button>
+        {/* Mobile drag handle */}
+        <div className="flex justify-center pt-2.5 sm:hidden">
+          <span className="h-1 w-10 rounded-full bg-slate-200" />
+        </div>
+
+        <div className="flex items-start justify-between gap-3 border-b border-[#E5E9F0] px-5 py-3.5 sm:py-4">
+          <div className="min-w-0">
+            <h3 className="font-display text-base font-bold text-[#0F172A] truncate">
+              {title}
+            </h3>
+            {subtitle && (
+              <p className="text-xs text-[#64748B] mt-0.5 line-clamp-2">{subtitle}</p>
+            )}
           </div>
-        )}
-        <div className={cn('overflow-y-auto', bodyClassName)}>{children}</div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-xl p-1.5 text-[#64748B] hover:bg-slate-100 hover:text-[#0F172A] transition shrink-0"
+            aria-label="Close modal"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="overflow-y-auto p-5">{children}</div>
       </div>
     </div>
   );

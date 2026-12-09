@@ -2,16 +2,19 @@ import React from 'react';
 
 interface DLinkLogoProps {
   compact?: boolean;
-  showTagline?: boolean;
+  showCampusTag?: boolean;
 }
 
-export const DLinkLogo: React.FC<DLinkLogoProps> = ({ compact = false, showTagline = false }) => {
+export const DLinkLogo: React.FC<DLinkLogoProps> = ({
+  compact = false,
+  showCampusTag = true,
+}) => {
   return (
     <div className="flex items-center gap-2.5 select-none">
-      <div className="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-[#1E3A8A] to-[#1E40AF] shadow-xs">
+      <div className="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#1B3B82] shadow-xs">
         <svg
-          width="18"
-          height="18"
+          width="17"
+          height="17"
           viewBox="0 0 24 24"
           fill="none"
           xmlns="http://www.w3.org/2000/svg"
@@ -24,24 +27,17 @@ export const DLinkLogo: React.FC<DLinkLogoProps> = ({ compact = false, showTagli
             strokeLinejoin="round"
           />
           <circle cx="11.5" cy="13" r="2.2" fill="white" />
-          <path
-            d="M17.5 5.5L20 3"
-            stroke="#BFDBFE"
-            strokeWidth="2.2"
-            strokeLinecap="round"
-          />
-          <circle cx="20" cy="3" r="1.3" fill="#EFF6FF" />
         </svg>
       </div>
       {!compact && (
-        <div className="leading-tight">
-          <span className="font-display text-lg font-bold tracking-tight text-[#0F172A]">
+        <div className="flex items-center gap-1.5 leading-none">
+          <span className="font-display text-lg font-extrabold tracking-tight text-[#0F172A]">
             DLink
           </span>
-          {showTagline && (
-            <p className="text-[11px] font-medium text-[#64748B]">
-              Your Campus. Your Connection.
-            </p>
+          {showCampusTag && (
+            <span className="rounded-md bg-[#EEF3FF] px-1.5 py-0.5 text-[10px] font-bold tracking-wide text-[#1B3B82]">
+              SRM AP
+            </span>
           )}
         </div>
       )}
