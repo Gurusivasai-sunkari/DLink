@@ -1,5 +1,5 @@
 import React from 'react';
-import { Eye, EyeOff, ShieldCheck, VenetianMask } from 'lucide-react';
+import { ChevronDown, Eye, EyeOff, ShieldCheck, VenetianMask } from 'lucide-react';
 import type { PublicAuthor } from '../../types';
 import { cn } from '../../utils/cn';
 
@@ -24,10 +24,10 @@ export const AuthorIdentity: React.FC<AuthorIdentityProps> = ({
 }) => {
   if (isAnonymous || !author) {
     return (
-      <div className="flex items-center gap-2.5">
+      <div className="flex items-center gap-2.5 min-w-0">
         <div
           className={cn(
-            'flex shrink-0 items-center justify-center rounded-full bg-slate-900 text-indigo-200 ring-2 ring-indigo-100',
+            'flex shrink-0 items-center justify-center rounded-full bg-slate-900 text-blue-100 ring-1 ring-slate-200',
             compact ? 'h-7 w-7' : 'h-9 w-9'
           )}
           title="Anonymous Student — public identity hidden"
@@ -36,29 +36,27 @@ export const AuthorIdentity: React.FC<AuthorIdentityProps> = ({
         </div>
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-sm font-semibold text-[#17171B]">
+            <span className="text-sm font-semibold tracking-tight text-[#0F172A]">
               Anonymous Student
             </span>
-            <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-700 border border-slate-200">
-              <EyeOff className="h-2.5 w-2.5 text-indigo-600" />
-              Identity Hidden
+            <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-[#475569] border border-slate-200/80">
+              <EyeOff className="h-2.5 w-2.5 text-[#1E3A8A]" />
+              Hidden
             </span>
           </div>
-          <p className="text-xs text-[#7E7E8F]">
-            Campus Verified • {timestamp}
-          </p>
+          <p className="text-xs text-[#64748B]">Campus Verified • {timestamp}</p>
         </div>
       </div>
     );
   }
 
   return (
-    <div className="flex items-center gap-2.5">
+    <div className="flex items-center gap-2.5 min-w-0">
       <button
         type="button"
         onClick={() => onAuthorClick?.(author)}
         className={cn(
-          'flex shrink-0 items-center justify-center rounded-full font-display font-bold shadow-xs transition hover:opacity-90',
+          'flex shrink-0 items-center justify-center rounded-full font-display font-bold transition hover:opacity-90',
           author.avatarColor,
           compact ? 'h-7 w-7 text-[11px]' : 'h-9 w-9 text-xs'
         )}
@@ -70,23 +68,63 @@ export const AuthorIdentity: React.FC<AuthorIdentityProps> = ({
           <button
             type="button"
             onClick={() => onAuthorClick?.(author)}
-            className="truncate text-sm font-semibold text-[#17171B] hover:text-indigo-600 transition-colors"
+            className="truncate text-sm font-semibold tracking-tight text-[#0F172A] hover:text-[#1E3A8A] transition-colors"
           >
             {author.name}
           </button>
           {author.verified && (
             <ShieldCheck
-              className="h-3.5 w-3.5 shrink-0 text-indigo-600"
+              className="h-3.5 w-3.5 shrink-0 text-[#1E3A8A]"
               aria-label="Campus verified"
             />
           )}
-          <span className="text-xs text-[#7E7E8F] truncate">{author.handle}</span>
         </div>
-        <p className="text-xs text-[#7E7E8F] truncate">
+        <p className="text-xs text-[#64748B] truncate">
           {author.department} • {author.year} • {timestamp}
         </p>
       </div>
     </div>
+  );
+};
+
+interface IdentitySelectorPillProps {
+  displayName: string;
+  isAnonymous: boolean;
+  onChange: (value: boolean) => void;
+}
+
+/**
+ * Subtle, compact identity selector pill placed beside submit buttons.
+ * Defaults to `Posting as [Display Name]` and toggles smoothly to
+ * `Anonymous (Hidden from students)`.
+ */
+export const IdentitySelectorPill: React.FC<IdentitySelectorPillProps> = ({
+  displayName,
+  isAnonymous,
+  onChange,
+}) => {
+  return (
+    <button
+      type="button"
+      onClick={() => onChange(!isAnonymous)}
+      title="Click to switch between your public display name and anonymous mode"
+      className={cn(
+        'inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition select-none',
+        isAnonymous
+          ? 'border-slate-800 bg-slate-900 text-slate-100 hover:bg-slate-800'
+          : 'border-slate-200/80 bg-[#F8FAFC] text-[#475569] hover:border-[#1E3A8A]/40 hover:text-[#0F172A]'
+      )}
+    >
+      {isAnonymous ? (
+        <VenetianMask className="h-3.5 w-3.5 text-blue-200 shrink-0" />
+      ) : (
+        <Eye className="h-3.5 w-3.5 text-[#1E3A8A] shrink-0" />
+      )}
+      <span className="truncate max-w-[200px]">
+        {isAnonymous ? 'Anonymous (Hidden from students)' : `Posting as ${displayName}`}
+      </span>
+      <ChevronDown className="h-3 w-3 opacity-70 shrink-0" />
+    </button>
   );
 };
 
@@ -108,8 +146,8 @@ export const AnonymousModeToggle: React.FC<AnonymousToggleProps> = ({
       className={cn(
         'flex items-center justify-between gap-3 rounded-xl border transition-colors',
         isAnonymous
-          ? 'border-indigo-200 bg-indigo-50/70'
-          : 'border-[#E4E4EA] bg-[#F9F9FB]',
+          ? 'border-[#BFDBFE] bg-[#EFF6FF]/70'
+          : 'border-slate-200/80 bg-[#F8FAFC]',
         compact ? 'px-3 py-2' : 'px-3.5 py-2.5'
       )}
     >
@@ -117,20 +155,22 @@ export const AnonymousModeToggle: React.FC<AnonymousToggleProps> = ({
         <div
           className={cn(
             'flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-colors',
-            isAnonymous ? 'bg-slate-900 text-indigo-200' : 'bg-white text-slate-600 border border-[#E4E4EA]'
+            isAnonymous
+              ? 'bg-slate-900 text-blue-200'
+              : 'bg-white text-slate-600 border border-slate-200'
           )}
         >
           {isAnonymous ? <VenetianMask className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
         </div>
         <div className="min-w-0">
-          <p className="text-xs font-semibold text-[#17171B] flex items-center gap-1.5">
+          <p className="text-xs font-semibold text-[#0F172A] flex items-center gap-1.5">
             {label}:{' '}
-            <span className={isAnonymous ? 'text-indigo-700' : 'text-slate-700'}>
+            <span className={isAnonymous ? 'text-[#1E3A8A]' : 'text-slate-700'}>
               {isAnonymous ? 'Anonymous Student' : 'Public Profile'}
             </span>
           </p>
           {!compact && (
-            <p className="text-[11px] text-[#525260] truncate">
+            <p className="text-[11px] text-[#64748B] truncate">
               {isAnonymous
                 ? 'Name, handle, photo, department & year stay hidden publicly.'
                 : 'Your verified student name & department will be visible.'}
@@ -144,8 +184,8 @@ export const AnonymousModeToggle: React.FC<AnonymousToggleProps> = ({
         aria-checked={isAnonymous}
         onClick={() => onChange(!isAnonymous)}
         className={cn(
-          'relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-1',
-          isAnonymous ? 'bg-indigo-600' : 'bg-slate-300'
+          'relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none focus:ring-2 focus:ring-[#1E3A8A] focus:ring-offset-1',
+          isAnonymous ? 'bg-[#1E3A8A]' : 'bg-slate-300'
         )}
       >
         <span

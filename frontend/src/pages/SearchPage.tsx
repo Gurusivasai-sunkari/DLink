@@ -80,7 +80,7 @@ export const SearchPage: React.FC<SearchPageProps> = ({
       ? [
           {
             id: user.id,
-            name: user.name,
+            name: user.displayName,
             handle: user.handle,
             avatarColor: user.avatarColor,
             initials: user.initials,
@@ -308,7 +308,7 @@ export const SearchPage: React.FC<SearchPageProps> = ({
                 <button
                   key={p.id}
                   type="button"
-                  onClick={() => onNavigate('community')}
+                  onClick={() => onNavigate('communities')}
                   className="block w-full rounded-xl border border-[#EFEFF4] bg-[#F9F9FB] p-3 text-left hover:border-indigo-300"
                 >
                   <div className="flex items-center justify-between text-[11px] text-[#7E7E8F]">
@@ -372,11 +372,11 @@ export const SearchPage: React.FC<SearchPageProps> = ({
                 <button
                   key={e.id}
                   type="button"
-                  onClick={() => onNavigate('utilities', 'events')}
+                  onClick={() => onNavigate('calendar')}
                   className="block w-full rounded-xl border border-[#EFEFF4] bg-[#F9F9FB] p-3 text-left hover:border-indigo-300"
                 >
                   <p className="text-xs font-bold text-[#17171B]">{e.title}</p>
-                  <p className="text-[11px] text-[#7E7E8F]">{e.dateLabel}</p>
+                  <p className="text-[11px] text-[#7E7E8F]">{e.date} • {e.time} • {e.venue}</p>
                 </button>
               ))}
             </section>
@@ -391,7 +391,7 @@ export const SearchPage: React.FC<SearchPageProps> = ({
                 <button
                   key={t.id}
                   type="button"
-                  onClick={() => onNavigate('utilities', 'team')}
+                  onClick={() => onNavigate('discover', 'team')}
                   className="block w-full rounded-xl border border-[#EFEFF4] bg-[#F9F9FB] p-3 text-left hover:border-indigo-300"
                 >
                   <p className="text-xs font-bold text-[#17171B]">{t.title}</p>

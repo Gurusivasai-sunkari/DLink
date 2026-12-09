@@ -340,7 +340,7 @@ export const EngagementPage: React.FC<EngagementPageProps> = ({
               {events[0]?.title}
             </p>
             <p className="mt-1 text-[11px] text-[#7E7E8F] flex items-center gap-1">
-              <Calendar className="h-3 w-3" /> {events[0]?.dateLabel}
+              <Calendar className="h-3 w-3" /> {events[0]?.date} • {events[0]?.time}
             </p>
           </div>
         </div>

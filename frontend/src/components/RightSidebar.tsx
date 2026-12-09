@@ -11,6 +11,7 @@ import {
 import type {
   CampusEvent,
   CampusMood,
+  Community,
   NavSection,
   StudyGroup,
   UserProfile,
@@ -32,10 +33,10 @@ interface RightSidebarProps {
   user: UserProfile;
   events: CampusEvent[];
   studyGroups: StudyGroup[];
+  communities: Community[];
   moodCounts: Record<CampusMood, number>;
-  joinedCommunities: string[];
   onSelectMood: (mood: CampusMood) => void;
-  onToggleCommunity: (name: string) => void;
+  onToggleCommunity: (communityId: string) => void;
   onNavigate: (section: NavSection) => void;
   onSearchTag: (tag: string) => void;
 }
@@ -45,8 +46,8 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
   user,
   events,
   studyGroups,
+  communities,
   moodCounts,
-  joinedCommunities,
   onSelectMood,
   onToggleCommunity,
   onNavigate,
@@ -57,20 +58,17 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
     (a, b) => moodCounts[b] - moodCounts[a]
   )[0];
 
-  const showTrending =
-    activeSection === 'home' ||
-    activeSection === 'community' ||
-    activeSection === 'engagement';
-  const showQotd = activeSection === 'home' || activeSection === 'engagement';
-  const showMood = activeSection === 'home' || activeSection === 'fun-zone';
+  const showTrending = activeSection === 'home' || activeSection === 'communities';
+  const showQotd = activeSection === 'home';
+  const showMood = activeSection === 'home' || activeSection === 'discover';
   const showEvents =
     activeSection === 'home' ||
-    activeSection === 'utilities' ||
-    activeSection === 'engagement';
-  const showStreak = activeSection === 'home' || activeSection === 'fun-zone';
+    activeSection === 'discover' ||
+    activeSection === 'communities';
+  const showStreak = activeSection === 'home' || activeSection === 'discover';
   const showCommunities =
     activeSection === 'home' ||
-    activeSection === 'community' ||
+    activeSection === 'communities' ||
     activeSection === 'study-hub';
 
   if (
@@ -78,7 +76,8 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
     activeSection === 'access-denied' ||
     activeSection === 'dev-admin' ||
     activeSection === 'settings' ||
-    activeSection === 'profile'
+    activeSection === 'profile' ||
+    activeSection === 'calendar'
   ) {
     return null;
   }
@@ -87,25 +86,25 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
     <aside className="hidden xl:flex w-80 shrink-0 flex-col gap-4">
       {/* Daily Streak Card */}
       {showStreak && (
-        <div className="rounded-2xl border border-[#E4E4EA] bg-white p-4">
+        <div className="rounded-2xl border border-[#E2E8F0] bg-white p-4">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
-              <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-amber-50 text-amber-600 border border-amber-100">
+              <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-amber-50 text-amber-600 border border-amber-200">
                 <Flame className="h-4 w-4" />
               </div>
               <div>
-                <p className="text-xs font-semibold text-[#17171B]">
+                <p className="text-xs font-semibold text-[#0F172A]">
                   {user.streakDays}-Day Campus Streak
                 </p>
-                <p className="text-[11px] text-[#7E7E8F]">
-                  Consistent & healthy participation
+                <p className="text-[11px] text-[#64748B]">
+                  Steady portal engagement
                 </p>
               </div>
             </div>
             <button
               type="button"
-              onClick={() => onNavigate('engagement')}
-              className="text-xs font-semibold text-indigo-600 hover:underline"
+              onClick={() => onNavigate('discover')}
+              className="text-xs font-semibold text-[#1E3A8A] hover:underline"
             >
               View
             </button>
@@ -117,8 +116,8 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
                 className={cn(
                   'flex h-7 items-center justify-center rounded-lg text-[11px] font-semibold',
                   i < user.streakDays
-                    ? 'bg-indigo-600 text-white'
-                    : 'bg-[#F3F3F7] text-[#7E7E8F]'
+                    ? 'bg-[#1E3A8A] text-white'
+                    : 'bg-[#F1F5F9] text-[#64748B]'
                 )}
               >
                 {d}
@@ -130,36 +129,36 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
 
       {/* Question of the Day */}
       {showQotd && (
-        <div className="rounded-2xl border border-indigo-200/80 bg-gradient-to-br from-indigo-50/90 via-white to-violet-50/70 p-4">
+        <div className="rounded-2xl border border-[#BFDBFE] bg-gradient-to-br from-[#EFF6FF] via-white to-slate-50 p-4">
           <div className="flex items-center justify-between">
-            <span className="inline-flex items-center gap-1 rounded-full bg-indigo-600 px-2.5 py-0.5 text-[10px] font-semibold text-white">
+            <span className="inline-flex items-center gap-1 rounded-full bg-[#1E3A8A] px-2.5 py-0.5 text-[10px] font-semibold text-white">
               <Sparkles className="h-3 w-3" /> Question of the Day
             </span>
-            <span className="text-[11px] font-medium text-[#7E7E8F]">142 replies</span>
+            <span className="text-[11px] font-medium text-[#64748B]">142 replies</span>
           </div>
-          <p className="mt-2.5 font-display text-sm font-bold text-[#17171B] leading-snug">
+          <p className="mt-2.5 font-display text-sm font-bold text-[#0F172A] leading-snug">
             If you could add one hidden feature to campus overnight, what would it be?
           </p>
           <button
             type="button"
-            onClick={() => onNavigate('fun-zone')}
-            className="mt-3 inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-white border border-indigo-200 px-3 py-2 text-xs font-semibold text-indigo-700 hover:bg-indigo-50 transition"
+            onClick={() => onNavigate('discover')}
+            className="mt-3 inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-white border border-[#BFDBFE] px-3 py-2 text-xs font-semibold text-[#1E3A8A] hover:bg-[#EFF6FF] transition"
           >
-            Answer in Fun Zone <ArrowUpRight className="h-3.5 w-3.5" />
+            Answer in Discover <ArrowUpRight className="h-3.5 w-3.5" />
           </button>
         </div>
       )}
 
       {/* Campus Mood Meter */}
       {showMood && (
-        <div className="rounded-2xl border border-[#E4E4EA] bg-white p-4">
+        <div className="rounded-2xl border border-[#E2E8F0] bg-white p-4">
           <div className="flex items-center justify-between mb-2.5">
             <div>
-              <h4 className="font-display text-sm font-bold text-[#17171B]">
+              <h4 className="font-display text-sm font-bold text-[#0F172A]">
                 Campus Mood Meter
               </h4>
-              <p className="text-[11px] text-[#7E7E8F]">
-                Top vibe: <span className="font-semibold text-indigo-600">{topMood}</span> ({totalMoods} check-ins)
+              <p className="text-[11px] text-[#64748B]">
+                Top vibe: <span className="font-semibold text-[#1E3A8A]">{topMood}</span> ({totalMoods} check-ins)
               </p>
             </div>
           </div>
@@ -174,8 +173,8 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
                   className={cn(
                     'flex flex-col items-center gap-0.5 rounded-xl border px-2 py-2 text-xs transition',
                     selected
-                      ? 'border-indigo-500 bg-indigo-50 text-indigo-900 font-semibold'
-                      : 'border-[#E4E4EA] bg-[#F9F9FB] text-[#525260] hover:border-indigo-200'
+                      ? 'border-[#1E3A8A] bg-[#EFF6FF] text-[#1E3A8A] font-semibold'
+                      : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#475569] hover:border-[#93C5FD]'
                   )}
                 >
                   <span className="text-base">{m.emoji}</span>
@@ -189,12 +188,12 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
 
       {/* Trending on Campus */}
       {showTrending && (
-        <div className="rounded-2xl border border-[#E4E4EA] bg-white p-4">
+        <div className="rounded-2xl border border-[#E2E8F0] bg-white p-4">
           <div className="flex items-center justify-between mb-3">
-            <h4 className="font-display text-sm font-bold text-[#17171B]">
+            <h4 className="font-display text-sm font-bold text-[#0F172A]">
               Trending on Campus
             </h4>
-            <Hash className="h-4 w-4 text-[#7E7E8F]" />
+            <Hash className="h-4 w-4 text-[#64748B]" />
           </div>
           <div className="space-y-2">
             {TRENDING_TOPICS.map((item) => (
@@ -202,18 +201,18 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
                 key={item.tag}
                 type="button"
                 onClick={() => onSearchTag(item.tag.replace('#', ''))}
-                className="flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-left hover:bg-[#F9F9FB] transition"
+                className="flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-left hover:bg-[#F8FAFC] transition"
               >
                 <div>
-                  <p className="text-xs font-semibold text-[#17171B]">{item.tag}</p>
-                  <p className="text-[11px] text-[#7E7E8F]">{item.posts} campus posts</p>
+                  <p className="text-xs font-semibold text-[#0F172A]">{item.tag}</p>
+                  <p className="text-[11px] text-[#64748B]">{item.posts} campus posts</p>
                 </div>
                 <span
                   className={cn(
                     'rounded-full px-2 py-0.5 text-[10px] font-semibold',
                     item.trend === 'hot'
-                      ? 'bg-rose-50 text-rose-600'
-                      : 'bg-indigo-50 text-indigo-600'
+                      ? 'bg-rose-50 text-rose-700'
+                      : 'bg-[#EFF6FF] text-[#1E3A8A]'
                   )}
                 >
                   {item.trend === 'hot' ? 'Buzzing' : 'Rising'}
@@ -226,34 +225,34 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
 
       {/* Upcoming Events */}
       {showEvents && (
-        <div className="rounded-2xl border border-[#E4E4EA] bg-white p-4">
+        <div className="rounded-2xl border border-[#E2E8F0] bg-white p-4">
           <div className="flex items-center justify-between mb-3">
-            <h4 className="font-display text-sm font-bold text-[#17171B]">
+            <h4 className="font-display text-sm font-bold text-[#0F172A]">
               Upcoming Events
             </h4>
             <button
               type="button"
-              onClick={() => onNavigate('utilities')}
-              className="text-xs font-semibold text-indigo-600 hover:underline"
+              onClick={() => onNavigate('calendar')}
+              className="text-xs font-semibold text-[#1E3A8A] hover:underline"
             >
-              See all
+              Calendar
             </button>
           </div>
           <div className="space-y-2.5">
             {events.slice(0, 2).map((ev) => (
               <div
                 key={ev.id}
-                onClick={() => onNavigate('utilities')}
-                className="cursor-pointer rounded-xl border border-[#EFEFF4] bg-[#F9F9FB] p-3 hover:border-indigo-200 transition"
+                onClick={() => onNavigate('calendar')}
+                className="cursor-pointer rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3 hover:border-[#93C5FD] transition"
               >
-                <div className="flex items-center justify-between text-[11px] font-semibold text-indigo-600">
-                  <span>{ev.countdown}</span>
+                <div className="flex items-center justify-between text-[11px] font-semibold text-[#1E3A8A]">
+                  <span>{ev.date} • {ev.time}</span>
                   <Calendar className="h-3.5 w-3.5" />
                 </div>
-                <p className="mt-1 text-xs font-semibold text-[#17171B] line-clamp-1">
+                <p className="mt-1 text-xs font-semibold text-[#0F172A] line-clamp-1">
                   {ev.title}
                 </p>
-                <p className="text-[11px] text-[#7E7E8F] mt-0.5">{ev.dateLabel}</p>
+                <p className="text-[11px] text-[#64748B] mt-0.5">{ev.venue}</p>
               </div>
             ))}
           </div>
@@ -262,22 +261,22 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
 
       {/* Suggested Communities / Study Groups */}
       {showCommunities && (
-        <div className="rounded-2xl border border-[#E4E4EA] bg-white p-4">
+        <div className="rounded-2xl border border-[#E2E8F0] bg-white p-4">
           <div className="flex items-center justify-between mb-3">
-            <h4 className="font-display text-sm font-bold text-[#17171B]">
-              {activeSection === 'study-hub' ? 'Active Study Groups' : 'Campus Clubs'}
+            <h4 className="font-display text-sm font-bold text-[#0F172A]">
+              {activeSection === 'study-hub' ? 'Active Study Groups' : 'Campus Communities'}
             </h4>
-            <Users className="h-4 w-4 text-[#7E7E8F]" />
+            <Users className="h-4 w-4 text-[#64748B]" />
           </div>
           {activeSection === 'study-hub' ? (
             <div className="space-y-2">
               {studyGroups.slice(0, 3).map((g) => (
                 <div
                   key={g.id}
-                  className="rounded-xl border border-[#EFEFF4] bg-[#F9F9FB] p-2.5"
+                  className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-2.5"
                 >
-                  <p className="text-xs font-semibold text-[#17171B]">{g.name}</p>
-                  <p className="text-[11px] text-[#7E7E8F]">
+                  <p className="text-xs font-semibold text-[#0F172A]">{g.name}</p>
+                  <p className="text-[11px] text-[#64748B]">
                     {g.memberCount}/{g.maxMembers} members • {g.schedule}
                   </p>
                 </div>
@@ -285,46 +284,43 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
             </div>
           ) : (
             <div className="space-y-2">
-              {['Coding Club', 'Photography', 'Entrepreneurship', 'Music & Lit'].map(
-                (club) => {
-                  const joined = joinedCommunities.includes(club);
-                  return (
-                    <div
-                      key={club}
-                      className="flex items-center justify-between rounded-xl px-2 py-1.5"
-                    >
-                      <span className="text-xs font-medium text-[#17171B]">{club}</span>
-                      <button
-                        type="button"
-                        onClick={() => onToggleCommunity(club)}
-                        className={cn(
-                          'rounded-lg px-2.5 py-1 text-[11px] font-semibold transition',
-                          joined
-                            ? 'bg-indigo-50 text-indigo-700'
-                            : 'bg-[#F3F3F7] text-[#525260] hover:bg-indigo-600 hover:text-white'
-                        )}
-                      >
-                        {joined ? 'Joined' : 'Join'}
-                      </button>
-                    </div>
-                  );
-                }
-              )}
+              {communities.map((comm) => (
+                <div
+                  key={comm.id}
+                  className="flex items-center justify-between gap-2 rounded-xl px-2 py-1.5"
+                >
+                  <div className="min-w-0">
+                    <p className="truncate text-xs font-medium text-[#0F172A]">{comm.name}</p>
+                    <p className="text-[11px] text-[#64748B]">{comm.memberCount} members</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onToggleCommunity(comm.id)}
+                    className={cn(
+                      'shrink-0 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition',
+                      comm.isJoined
+                        ? 'bg-[#EFF6FF] text-[#1E3A8A]'
+                        : 'bg-[#F1F5F9] text-[#475569] hover:bg-[#1E3A8A] hover:text-white'
+                    )}
+                  >
+                    {comm.isJoined ? 'Joined' : 'Join'}
+                  </button>
+                </div>
+              ))}
             </div>
           )}
         </div>
       )}
 
-      {/* Privacy Notice Card on Community */}
-      {activeSection === 'community' && (
-        <div className="rounded-2xl border border-[#E4E4EA] bg-slate-900 p-4 text-white">
-          <div className="flex items-center gap-2 text-indigo-300 text-xs font-semibold">
+      {/* Privacy Notice Card on Communities */}
+      {activeSection === 'communities' && (
+        <div className="rounded-2xl border border-[#E2E8F0] bg-[#0F172A] p-4 text-white">
+          <div className="flex items-center gap-2 text-blue-200 text-xs font-semibold">
             <ShieldCheck className="h-4 w-4" />
             Anonymous Mode Promise
           </div>
           <p className="mt-2 text-xs leading-relaxed text-slate-300">
-            Choosing Anonymous Mode hides your name, handle, photo, department, and year
-            across posts and replies. Keep discussions kind and respectful.
+            Anonymous posts and group messages hide your public profile from classmates while keeping authorized campus moderation active.
           </p>
         </div>
       )}

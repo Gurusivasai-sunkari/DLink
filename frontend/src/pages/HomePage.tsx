@@ -1,23 +1,33 @@
 import React, { useState } from 'react';
-import {
-  BarChart3,
-  BookOpenCheck,
-  Compass,
-  PenSquare,
-  Search,
-  Sparkles,
-  Users,
-  VenetianMask,
-} from 'lucide-react';
+import { CheckCircle2, Flame, Plus } from 'lucide-react';
 import type {
   CommunityPost,
-  NavSection,
+  ModerationStatus,
   PostCategory,
   PublicAuthor,
   UserProfile,
 } from '../types';
+import { isAdminRole } from '../features/auth/roleAccess';
 import { PostCard } from '../components/PostCard';
 import { cn } from '../utils/cn';
+
+type SortTab = 'for_you' | 'latest' | 'trending';
+type CategoryFilter = 'all' | PostCategory;
+
+const SORT_TABS: { id: SortTab; label: string }[] = [
+  { id: 'for_you', label: 'For You' },
+  { id: 'latest', label: 'Latest' },
+  { id: 'trending', label: 'Trending' },
+];
+
+const CATEGORY_FILTERS: { id: CategoryFilter; label: string }[] = [
+  { id: 'all', label: 'All' },
+  { id: 'campus_voice', label: 'Campus Voice' },
+  { id: 'opinion', label: 'Opinions' },
+  { id: 'confession', label: 'Confessions' },
+  { id: 'experience', label: 'Experiences' },
+  { id: 'poll', label: 'Polls' },
+];
 
 interface HomePageProps {
   user: UserProfile;
@@ -27,13 +37,19 @@ interface HomePageProps {
     anonymous?: boolean;
     withPoll?: boolean;
   }) => void;
-  onNavigate: (section: NavSection, subTab?: string) => void;
+  onAdminModeratePost?: (postId: string, status: ModerationStatus) => void;
   onToggleLike: (postId: string) => void;
   onToggleBookmark: (postId: string) => void;
   onShare: (postId: string) => void;
   onVotePoll: (postId: string, optionId: string) => void;
   onAddComment: (postId: string, content: string, isAnonymous: boolean) => void;
-  onAddReply: (postId: string, commentId: string, content: string, isAnonymous: boolean) => void;
+  onAddReply: (
+    postId: string,
+    parentCommentId: string,
+    content: string,
+    isAnonymous: boolean,
+    replyToAuthor?: string
+  ) => void;
   onToggleCommentLike: (postId: string, commentId: string) => void;
   onReportPost: (post: CommunityPost) => void;
   onBlockAuthor: (author: PublicAuthor) => void;
@@ -44,7 +60,7 @@ export const HomePage: React.FC<HomePageProps> = ({
   user,
   posts,
   onOpenComposer,
-  onNavigate,
+  onAdminModeratePost,
   onToggleLike,
   onToggleBookmark,
   onShare,
@@ -56,156 +72,204 @@ export const HomePage: React.FC<HomePageProps> = ({
   onBlockAuthor,
   onAuthorClick,
 }) => {
-  const [feedMode, setFeedMode] = useState<'all' | 'for-you' | 'anonymous'>('all');
+  const [sortTab, setSortTab] = useState<SortTab>('for_you');
+  const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>('all');
+  const [battleVote, setBattleVote] = useState<'left' | 'right' | null>(null);
+  const [battleCounts, setBattleCounts] = useState({ left: 84, right: 204 });
 
-  const filteredPosts = posts.filter((post) => {
-    if (feedMode === 'anonymous') return post.isAnonymous;
-    if (feedMode === 'for-you') {
-      return (
-        post.category === 'Achievements' ||
-        post.category === 'Campus Life' ||
-        post.category === 'Questions' ||
-        post.tags.some((t) =>
-          user.interests.some((int) =>
-            int.toLowerCase().includes(t.toLowerCase()) ||
-            t.toLowerCase().includes(int.split(' ')[0].toLowerCase())
+  const isAdmin = isAdminRole(user.role);
+
+  const handleBattlePick = (side: 'left' | 'right') => {
+    if (battleVote === side) return;
+    setBattleCounts((prev) => ({
+      left:
+        side === 'left'
+          ? prev.left + 1
+          : battleVote === 'left'
+            ? prev.left - 1
+            : prev.left,
+      right:
+        side === 'right'
+          ? prev.right + 1
+          : battleVote === 'right'
+            ? prev.right - 1
+            : prev.right,
+    }));
+    setBattleVote(side);
+  };
+
+  const totalBattleVotes = battleCounts.left + battleCounts.right;
+  const leftPct = Math.round((battleCounts.left / totalBattleVotes) * 100);
+  const rightPct = 100 - leftPct;
+
+  const filteredPosts = posts
+    .filter((post) => {
+      if (!isAdmin && post.moderationStatus !== 'published') return false;
+      if (isAdmin && post.moderationStatus === 'removed') return false;
+      if (categoryFilter !== 'all' && post.category !== categoryFilter) return false;
+      return true;
+    })
+    .sort((a, b) => {
+      if (sortTab === 'latest') {
+        return b.createdAtMs - a.createdAtMs;
+      }
+      if (sortTab === 'trending') {
+        const scoreA = a.likes + a.comments.length * 4 + a.shares * 2;
+        const scoreB = b.likes + b.comments.length * 4 + b.shares * 2;
+        return scoreB - scoreA;
+      }
+      const interestScore = (p: CommunityPost) =>
+        p.tags.some((t) =>
+          user.interests.some(
+            (int) =>
+              int.toLowerCase().includes(t.toLowerCase()) ||
+              t.toLowerCase().includes(int.split(' ')[0].toLowerCase())
           )
         )
-      );
-    }
-    return true;
-  });
-
-  const quickActions = [
-    {
-      label: 'Create Post',
-      icon: PenSquare,
-      accent: 'bg-indigo-50 text-indigo-700 border-indigo-200',
-      onClick: () => onOpenComposer({ category: 'Campus Life' }),
-    },
-    {
-      label: 'Ask a Doubt',
-      icon: BookOpenCheck,
-      accent: 'bg-sky-50 text-sky-700 border-sky-200',
-      onClick: () => onNavigate('study-hub', 'doubts'),
-    },
-    {
-      label: 'Create Poll',
-      icon: BarChart3,
-      accent: 'bg-emerald-50 text-emerald-700 border-emerald-200',
-      onClick: () => onOpenComposer({ category: 'Campus Life', withPoll: true }),
-    },
-    {
-      label: 'Confess Anonymously',
-      icon: VenetianMask,
-      accent: 'bg-violet-50 text-violet-700 border-violet-200',
-      onClick: () => onOpenComposer({ category: 'Confessions', anonymous: true }),
-    },
-    {
-      label: 'Find a Team',
-      icon: Users,
-      accent: 'bg-amber-50 text-amber-700 border-amber-200',
-      onClick: () => onNavigate('utilities', 'team'),
-    },
-    {
-      label: 'Lost & Found',
-      icon: Search,
-      accent: 'bg-rose-50 text-rose-700 border-rose-200',
-      onClick: () => onNavigate('utilities', 'lost-found'),
-    },
-  ];
+          ? 1
+          : 0;
+      const diff = interestScore(b) - interestScore(a);
+      return diff !== 0 ? diff : b.createdAtMs - a.createdAtMs;
+    });
 
   return (
-    <div className="space-y-5">
-      {/* Welcome Banner */}
-      <section className="relative overflow-hidden rounded-2xl border border-[#E4E4EA] bg-white p-5 sm:p-6">
-        <div className="absolute right-0 top-0 h-32 w-48 bg-gradient-to-bl from-indigo-100/60 via-violet-50/40 to-transparent pointer-events-none" />
-        <div className="relative flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="flex items-center gap-3.5">
-            {user.defaultAnonymous ? (
-              <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-slate-900 text-indigo-200 shadow-xs">
-                <VenetianMask className="h-6 w-6" />
-              </div>
-            ) : (
-              <div
+    <div className="space-y-4">
+      {/* Minimal Single-Row Post Trigger Card */}
+      <button
+        type="button"
+        onClick={() =>
+          onOpenComposer(
+            categoryFilter !== 'all' ? { category: categoryFilter } : undefined
+          )
+        }
+        disabled={user.isSuspended}
+        className="flex w-full items-center justify-between gap-3 rounded-2xl border border-slate-200/80 bg-white p-4 text-left shadow-[0_1px_3px_rgba(15,23,42,0.04)] hover:border-slate-300 transition group disabled:opacity-60"
+      >
+        <div className="flex items-center gap-3 min-w-0">
+          <span
+            className={cn(
+              'flex h-9 w-9 shrink-0 items-center justify-center rounded-full font-display text-xs font-bold',
+              user.avatarColor
+            )}
+          >
+            {user.initials}
+          </span>
+          <span className="truncate text-sm text-[#64748B] group-hover:text-[#0F172A] transition-colors">
+            Share an update, opinion, or campus voice...
+          </span>
+        </div>
+
+        <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#1E3A8A] px-3.5 py-1.5 text-xs font-semibold text-white group-hover:bg-[#1E40AF] transition">
+          <Plus className="h-3.5 w-3.5" strokeWidth={2.2} />
+          Post
+        </span>
+      </button>
+
+      {/* Compact Interactive "This or That" Campus Battle Card */}
+      <section
+        aria-label="Campus This or That battle"
+        className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-[0_1px_3px_rgba(15,23,42,0.04)]"
+      >
+        <div className="flex items-center justify-between gap-2 mb-2.5">
+          <div className="flex items-center gap-1.5">
+            <span className="inline-flex items-center gap-1 rounded-full bg-[#EFF6FF] border border-blue-200/80 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[#1E3A8A]">
+              <Flame className="h-3 w-3" /> This or That
+            </span>
+            <h2 className="text-xs font-semibold tracking-tight text-[#0F172A]">
+              Which lab slot wins?
+            </h2>
+          </div>
+          <span className="text-[11px] font-medium text-[#64748B]">
+            {totalBattleVotes} votes
+          </span>
+        </div>
+
+        <div className="grid grid-cols-2 gap-2.5">
+          <button
+            type="button"
+            onClick={() => handleBattlePick('left')}
+            className={cn(
+              'relative overflow-hidden rounded-xl border p-3 text-left transition',
+              battleVote === 'left'
+                ? 'border-[#1E3A8A] bg-white'
+                : 'border-slate-200/80 bg-[#F8FAFC] hover:border-slate-300'
+            )}
+          >
+            <span
+              className={cn(
+                'absolute inset-y-0 left-0 transition-all duration-500 ease-out',
+                battleVote === 'left' ? 'bg-[#1E3A8A]/12' : 'bg-slate-200/50'
+              )}
+              style={{ width: battleVote ? `${leftPct}%` : '0%' }}
+            />
+            <div className="relative flex items-center justify-between gap-1.5">
+              <span
                 className={cn(
-                  'flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl font-display text-base font-bold shadow-xs',
-                  user.avatarColor
+                  'text-xs font-semibold tracking-tight',
+                  battleVote === 'left' ? 'text-[#1E3A8A]' : 'text-[#0F172A]'
                 )}
               >
-                {user.initials}
-              </div>
-            )}
-            <div>
-              <h1 className="font-display text-xl sm:text-2xl font-bold tracking-tight text-[#17171B]">
-                Hey, welcome back, {user.name.split(' ')[0]} 👋
-              </h1>
-              <p className="text-sm text-[#525260] mt-0.5">
-                Your campus is buzzing today.{' '}
-                <span className="font-medium text-indigo-600">
-                  {user.defaultAnonymous
-                    ? 'Posting in Anonymous Mode by default.'
-                    : 'Ready to connect, share, or study.'}
-                </span>
-              </p>
+                8:30 AM Labs
+              </span>
+              {battleVote === 'left' && (
+                <CheckCircle2 className="h-3.5 w-3.5 text-[#1E3A8A] shrink-0" />
+              )}
             </div>
-          </div>
+            <p className="relative mt-1 font-mono text-[11px] text-[#64748B]">
+              {battleVote ? `${leftPct}% (${battleCounts.left})` : 'Tap to vote'}
+            </p>
+          </button>
 
           <button
             type="button"
-            onClick={() => onOpenComposer()}
-            className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 py-2.5 text-xs font-semibold text-white shadow-xs hover:bg-indigo-700 transition"
+            onClick={() => handleBattlePick('right')}
+            className={cn(
+              'relative overflow-hidden rounded-xl border p-3 text-left transition',
+              battleVote === 'right'
+                ? 'border-[#1E3A8A] bg-white'
+                : 'border-slate-200/80 bg-[#F8FAFC] hover:border-slate-300'
+            )}
           >
-            <Sparkles className="h-4 w-4" />
-            Create Post
-          </button>
-        </div>
-
-        {/* Quick Actions Grid */}
-        <div className="relative mt-5 grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-          {quickActions.map((qa) => {
-            const Icon = qa.icon;
-            return (
-              <button
-                key={qa.label}
-                type="button"
-                onClick={qa.onClick}
-                className="flex items-center gap-2.5 rounded-xl border border-[#E4E4EA] bg-[#F9F9FB] px-3 py-2.5 text-left hover:border-indigo-300 hover:bg-white transition group"
+            <span
+              className={cn(
+                'absolute inset-y-0 left-0 transition-all duration-500 ease-out',
+                battleVote === 'right' ? 'bg-[#1E3A8A]/12' : 'bg-slate-200/50'
+              )}
+              style={{ width: battleVote ? `${rightPct}%` : '0%' }}
+            />
+            <div className="relative flex items-center justify-between gap-1.5">
+              <span
+                className={cn(
+                  'text-xs font-semibold tracking-tight',
+                  battleVote === 'right' ? 'text-[#1E3A8A]' : 'text-[#0F172A]'
+                )}
               >
-                <span
-                  className={cn(
-                    'flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border',
-                    qa.accent
-                  )}
-                >
-                  <Icon className="h-4 w-4" />
-                </span>
-                <span className="text-xs font-semibold text-[#17171B] group-hover:text-indigo-700 transition">
-                  {qa.label}
-                </span>
-              </button>
-            );
-          })}
+                6:00 PM Labs
+              </span>
+              {battleVote === 'right' && (
+                <CheckCircle2 className="h-3.5 w-3.5 text-[#1E3A8A] shrink-0" />
+              )}
+            </div>
+            <p className="relative mt-1 font-mono text-[11px] text-[#64748B]">
+              {battleVote ? `${rightPct}% (${battleCounts.right})` : 'Tap to vote'}
+            </p>
+          </button>
         </div>
       </section>
 
-      {/* Feed Filter Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-1.5 rounded-xl border border-[#E4E4EA] bg-white p-1">
-          {[
-            { id: 'all' as const, label: 'Campus Pulse' },
-            { id: 'for-you' as const, label: 'Personalized Feed' },
-            { id: 'anonymous' as const, label: 'Anonymous Voices' },
-          ].map((tab) => (
+      {/* Unified Sort Segmented Control & Category Pills */}
+      <div className="space-y-2.5">
+        <div className="inline-flex rounded-xl border border-slate-200/80 bg-white p-1 shadow-[0_1px_3px_rgba(15,23,42,0.04)]">
+          {SORT_TABS.map((tab) => (
             <button
               key={tab.id}
               type="button"
-              onClick={() => setFeedMode(tab.id)}
+              onClick={() => setSortTab(tab.id)}
               className={cn(
-                'rounded-lg px-3 py-1.5 text-xs font-semibold transition',
-                feedMode === tab.id
-                  ? 'bg-indigo-600 text-white shadow-xs'
-                  : 'text-[#525260] hover:text-[#17171B]'
+                'rounded-lg px-3.5 py-1.5 text-xs font-semibold tracking-tight transition',
+                sortTab === tab.id
+                  ? 'bg-[#1E3A8A] text-white'
+                  : 'text-[#64748B] hover:text-[#0F172A]'
               )}
             >
               {tab.label}
@@ -213,25 +277,34 @@ export const HomePage: React.FC<HomePageProps> = ({
           ))}
         </div>
 
-        <button
-          type="button"
-          onClick={() => onNavigate('community')}
-          className="inline-flex items-center gap-1.5 text-xs font-semibold text-indigo-600 hover:underline"
-        >
-          <Compass className="h-3.5 w-3.5" />
-          Explore Campus Community
-        </button>
+        <div className="flex flex-wrap gap-1.5">
+          {CATEGORY_FILTERS.map((cat) => (
+            <button
+              key={cat.id}
+              type="button"
+              onClick={() => setCategoryFilter(cat.id)}
+              className={cn(
+                'rounded-full border px-3 py-1 text-xs font-medium transition',
+                categoryFilter === cat.id
+                  ? 'border-[#1E3A8A] bg-[#EFF6FF] text-[#1E3A8A] font-semibold'
+                  : 'border-slate-200/80 bg-white text-[#64748B] hover:border-slate-300 hover:text-[#0F172A]'
+              )}
+            >
+              {cat.label}
+            </button>
+          ))}
+        </div>
       </div>
 
-      {/* Main Activity Feed */}
+      {/* Unified Home Feed */}
       <div className="space-y-4">
         {filteredPosts.length === 0 ? (
-          <div className="rounded-2xl border border-[#E4E4EA] bg-white p-8 text-center">
-            <p className="text-sm font-semibold text-[#17171B]">
-              No posts match this feed filter yet.
+          <div className="rounded-2xl border border-slate-200/80 bg-white p-8 text-center shadow-[0_1px_3px_rgba(15,23,42,0.04)]">
+            <p className="text-sm font-semibold tracking-tight text-[#0F172A]">
+              No posts in this category yet.
             </p>
-            <p className="mt-1 text-xs text-[#7E7E8F]">
-              Customize your interests in Settings or switch back to Campus Pulse.
+            <p className="mt-1 text-xs text-[#64748B]">
+              Be the first to start a conversation on campus.
             </p>
           </div>
         ) : (
@@ -239,7 +312,10 @@ export const HomePage: React.FC<HomePageProps> = ({
             <PostCard
               key={post.id}
               post={post}
+              currentUserDisplayName={user.displayName}
               defaultAnonymous={user.defaultAnonymous}
+              isAdminView={isAdmin}
+              onAdminModeratePost={onAdminModeratePost}
               onToggleLike={onToggleLike}
               onToggleBookmark={onToggleBookmark}
               onShare={onShare}

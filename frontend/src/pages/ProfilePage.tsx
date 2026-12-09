@@ -24,7 +24,13 @@ interface ProfilePageProps {
   onShare: (postId: string) => void;
   onVotePoll: (postId: string, optionId: string) => void;
   onAddComment: (postId: string, content: string, isAnonymous: boolean) => void;
-  onAddReply: (postId: string, commentId: string, content: string, isAnonymous: boolean) => void;
+  onAddReply: (
+    postId: string,
+    parentCommentId: string,
+    content: string,
+    isAnonymous: boolean,
+    replyToAuthor?: string
+  ) => void;
   onToggleCommentLike: (postId: string, commentId: string) => void;
   onReportPost: (post: CommunityPost) => void;
 }
@@ -47,7 +53,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
   const [tab, setTab] = useState<'posts' | 'saved' | 'achievements'>('posts');
   const [editOpen, setEditOpen] = useState(false);
 
-  const [nameInput, setNameInput] = useState(user.name);
+  const [nameInput, setNameInput] = useState(user.displayName);
   const [bioInput, setBioInput] = useState(user.bio);
   const [deptInput, setDeptInput] = useState(user.department);
   const [yearInput, setYearInput] = useState(user.year);
@@ -68,7 +74,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
     e.preventDefault();
     onUpdateProfile({
       ...user,
-      name: nameInput.trim() || user.name,
+      displayName: nameInput.trim() || user.displayName,
       bio: bioInput.trim(),
       department: deptInput.trim() || user.department,
       year: yearInput.trim() || user.year,
@@ -84,7 +90,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
     setEditOpen(false);
   };
 
-  const displayName = isOwnProfile ? user.name : viewingStudent!.name;
+  const displayName = isOwnProfile ? user.displayName : viewingStudent!.name;
   const displayHandle = isOwnProfile ? user.handle : viewingStudent!.handle;
   const displayInitials = isOwnProfile ? user.initials : viewingStudent!.initials;
   const displayAvatarColor = isOwnProfile
@@ -325,6 +331,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
               <PostCard
                 key={post.id}
                 post={post}
+                currentUserDisplayName={user.displayName}
                 defaultAnonymous={user.defaultAnonymous}
                 onToggleLike={onToggleLike}
                 onToggleBookmark={onToggleBookmark}
@@ -351,6 +358,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
               <PostCard
                 key={post.id}
                 post={post}
+                currentUserDisplayName={user.displayName}
                 defaultAnonymous={user.defaultAnonymous}
                 onToggleLike={onToggleLike}
                 onToggleBookmark={onToggleBookmark}

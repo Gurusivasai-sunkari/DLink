@@ -7,18 +7,17 @@ export interface RoleRoutePolicy {
 }
 
 export const ROLE_ROUTES: RoleRoutePolicy[] = [
-  { section: 'home', path: '/', allowedRoles: ['student', 'admin'] },
-  { section: 'community', path: '/community', allowedRoles: ['student', 'admin'] },
-  { section: 'fun-zone', path: '/fun-zone', allowedRoles: ['student', 'admin'] },
+  { section: 'home', path: '/home', allowedRoles: ['student', 'admin'] },
+  { section: 'communities', path: '/communities', allowedRoles: ['student', 'admin'] },
   { section: 'study-hub', path: '/study-hub', allowedRoles: ['student', 'admin'] },
-  { section: 'engagement', path: '/engagement', allowedRoles: ['student', 'admin'] },
-  { section: 'utilities', path: '/utilities', allowedRoles: ['student', 'admin'] },
+  { section: 'discover', path: '/discover', allowedRoles: ['student', 'admin'] },
+  { section: 'calendar', path: '/calendar', allowedRoles: ['student', 'admin'] },
+  { section: 'admin', path: '/admin', allowedRoles: ['admin'] },
   { section: 'saved', path: '/saved', allowedRoles: ['student', 'admin'] },
   { section: 'profile', path: '/profile', allowedRoles: ['student', 'admin'] },
   { section: 'notifications', path: '/notifications', allowedRoles: ['student', 'admin'] },
   { section: 'search', path: '/search', allowedRoles: ['student', 'admin'] },
   { section: 'settings', path: '/settings', allowedRoles: ['student', 'admin'] },
-  { section: 'admin', path: '/admin', allowedRoles: ['admin'] },
   { section: 'access-denied', path: '/access-denied', allowedRoles: ['student', 'admin'] },
   { section: 'dev-admin', path: '/dev-admin', allowedRoles: ['student', 'admin'] },
 ];
@@ -38,11 +37,12 @@ export function isAdminRole(role: UserRole | undefined | null): boolean {
 }
 
 export function getPathForSection(section: NavSection): string {
-  return ROLE_ROUTES.find((r) => r.section === section)?.path ?? '/';
+  return ROLE_ROUTES.find((r) => r.section === section)?.path ?? '/home';
 }
 
 /**
  * Resolves a browser pathname/hash into a target NavSection.
+ * `/` resolves cleanly to `'home'`.
  * Any `/admin` or `/admin/*` path (or `#/admin`) resolves to `'admin'`
  * so the route guard can enforce authorization and display Access Denied.
  */
@@ -56,6 +56,9 @@ export function parseSectionFromLocation(
   }
 
   const normalizedPath = pathname.toLowerCase().replace(/\/+$/, '') || '/';
+  if (normalizedPath === '/') {
+    return 'home';
+  }
   if (normalizedPath === '/admin' || normalizedPath.startsWith('/admin/')) {
     return 'admin';
   }

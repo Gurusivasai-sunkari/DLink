@@ -9,6 +9,8 @@ interface ModalProps {
   subtitle?: string;
   children: React.ReactNode;
   maxWidthClass?: string;
+  hideHeader?: boolean;
+  bodyClassName?: string;
 }
 
 export const Modal: React.FC<ModalProps> = ({
@@ -18,6 +20,8 @@ export const Modal: React.FC<ModalProps> = ({
   subtitle,
   children,
   maxWidthClass = 'max-w-lg',
+  hideHeader = false,
+  bodyClassName = 'p-5',
 }) => {
   useEffect(() => {
     if (!open) return;
@@ -40,26 +44,30 @@ export const Modal: React.FC<ModalProps> = ({
         aria-modal="true"
         aria-label={title}
         className={cn(
-          'w-full bg-white border border-[#E4E4EA] rounded-t-2xl sm:rounded-2xl shadow-xl overflow-hidden animate-fade-up max-h-[90vh] flex flex-col',
+          'w-full bg-white border border-slate-200/80 rounded-t-2xl sm:rounded-2xl shadow-xl overflow-hidden animate-fade-up max-h-[90vh] flex flex-col',
           maxWidthClass
         )}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-start justify-between gap-3 border-b border-[#E4E4EA] px-5 py-4">
-          <div>
-            <h3 className="font-display text-base font-bold text-[#17171B]">{title}</h3>
-            {subtitle && <p className="text-xs text-[#7E7E8F] mt-0.5">{subtitle}</p>}
+        {!hideHeader && (
+          <div className="flex items-start justify-between gap-3 border-b border-slate-200/80 px-5 py-4">
+            <div>
+              <h3 className="font-display text-base font-bold tracking-tight text-[#0F172A]">
+                {title}
+              </h3>
+              {subtitle && <p className="text-xs text-[#64748B] mt-0.5">{subtitle}</p>}
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-lg p-1.5 text-[#64748B] hover:bg-slate-100 hover:text-[#0F172A] transition"
+              aria-label="Close modal"
+            >
+              <X className="h-4 w-4" />
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-lg p-1.5 text-[#7E7E8F] hover:bg-slate-100 hover:text-[#17171B] transition"
-            aria-label="Close modal"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-        <div className="overflow-y-auto p-5">{children}</div>
+        )}
+        <div className={cn('overflow-y-auto', bodyClassName)}>{children}</div>
       </div>
     </div>
   );

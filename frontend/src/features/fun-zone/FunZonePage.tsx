@@ -135,7 +135,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
     setQotdResponses((prev) => [
       {
         id: `q-${Date.now()}`,
-        authorLabel: qotdAnon ? 'Anonymous Student' : user.name,
+        authorLabel: qotdAnon ? 'Anonymous Student' : user.displayName,
         isAnonymous: qotdAnon,
         text: qotdInput.trim(),
         likes: 1,
@@ -170,7 +170,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
       {
         id: `m-${Date.now()}`,
         text: mysteryAnswer.trim(),
-        author: mysteryAnon ? 'Anonymous Student' : user.name,
+        author: mysteryAnon ? 'Anonymous Student' : user.displayName,
       },
       ...prev,
     ]);
@@ -186,7 +186,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
         id: `ht-${Date.now()}`,
         text: hotTakeInput.trim(),
         isAnonymous: hotTakeAnon,
-        authorLabel: hotTakeAnon ? 'Anonymous Student' : user.name,
+        authorLabel: hotTakeAnon ? 'Anonymous Student' : user.displayName,
         agree: 1,
         disagree: 0,
         myVote: 'agree',
@@ -577,7 +577,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                     : 'bg-white text-slate-700 border-[#E4E4EA]'
                 )}
               >
-                {mysteryAnon ? 'Anonymous Student' : user.name}
+                {mysteryAnon ? 'Anonymous Student' : user.displayName}
               </button>
             </div>
             <div className="flex gap-2">

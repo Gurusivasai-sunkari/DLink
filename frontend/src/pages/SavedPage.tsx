@@ -13,7 +13,13 @@ interface SavedPageProps {
   onShare: (postId: string) => void;
   onVotePoll: (postId: string, optionId: string) => void;
   onAddComment: (postId: string, content: string, isAnonymous: boolean) => void;
-  onAddReply: (postId: string, commentId: string, content: string, isAnonymous: boolean) => void;
+  onAddReply: (
+    postId: string,
+    parentCommentId: string,
+    content: string,
+    isAnonymous: boolean,
+    replyToAuthor?: string
+  ) => void;
   onToggleCommentLike: (postId: string, commentId: string) => void;
   onReportPost: (post: CommunityPost) => void;
   onAuthorClick: (author: PublicAuthor) => void;
@@ -91,6 +97,7 @@ export const SavedPage: React.FC<SavedPageProps> = ({
               <PostCard
                 key={post.id}
                 post={post}
+                currentUserDisplayName={user.displayName}
                 defaultAnonymous={user.defaultAnonymous}
                 onToggleLike={onToggleLike}
                 onToggleBookmark={onToggleBookmark}

@@ -157,7 +157,7 @@ export const StudentUtilitiesPage: React.FC<StudentUtilitiesPageProps> = ({
         : {
             author: {
               id: user.id,
-              name: user.name,
+              name: user.displayName,
               handle: user.handle,
               avatarColor: user.avatarColor,
               initials: user.initials,
@@ -188,7 +188,7 @@ export const StudentUtilitiesPage: React.FC<StudentUtilitiesPageProps> = ({
       membersNeeded: teamNeeded,
       postedBy: {
         id: user.id,
-        name: user.name,
+        name: user.displayName,
         handle: user.handle,
         avatarColor: user.avatarColor,
         initials: user.initials,
@@ -240,7 +240,7 @@ export const StudentUtilitiesPage: React.FC<StudentUtilitiesPageProps> = ({
         : {
             author: {
               id: user.id,
-              name: user.name,
+              name: user.displayName,
               handle: user.handle,
               avatarColor: user.avatarColor,
               initials: user.initials,
@@ -270,7 +270,7 @@ export const StudentUtilitiesPage: React.FC<StudentUtilitiesPageProps> = ({
         : {
             author: {
               id: user.id,
-              name: user.name,
+              name: user.displayName,
               handle: user.handle,
               avatarColor: user.avatarColor,
               initials: user.initials,
@@ -732,14 +732,14 @@ export const StudentUtilitiesPage: React.FC<StudentUtilitiesPageProps> = ({
                     {ev.category}
                   </span>
                   <span className="rounded-full bg-amber-50 px-2.5 py-0.5 text-[11px] font-bold text-amber-700">
-                    ⏳ {ev.countdown}
+                    {ev.date}
                   </span>
                 </div>
                 <h3 className="mt-2.5 font-display text-base font-bold text-[#17171B]">
                   {ev.title}
                 </h3>
                 <p className="mt-1 text-xs font-medium text-[#525260]">
-                  {ev.dateLabel} • {ev.location}
+                  {ev.time} • {ev.venue}
                 </p>
                 <p className="mt-2 text-xs text-[#525260] leading-relaxed">
                   {ev.description}

@@ -2,30 +2,27 @@ export type UserRole = 'student' | 'admin';
 
 export type NavSection =
   | 'home'
-  | 'community'
-  | 'fun-zone'
+  | 'communities'
   | 'study-hub'
-  | 'engagement'
-  | 'utilities'
+  | 'discover'
+  | 'calendar'
+  | 'admin'
   | 'saved'
   | 'profile'
   | 'notifications'
   | 'search'
   | 'settings'
-  | 'admin'
   | 'access-denied'
   | 'dev-admin';
 
 export type PostCategory =
-  | 'General'
-  | 'Campus Life'
-  | 'Opinions'
-  | 'Confessions'
-  | 'Questions'
-  | 'Events'
-  | 'Achievements'
-  | 'Random Talks'
-  | 'Campus Stories';
+  | 'campus_voice'
+  | 'opinion'
+  | 'confession'
+  | 'experience'
+  | 'poll';
+
+export type ModerationStatus = 'published' | 'pending_review' | 'removed';
 
 export type CampusMood =
   | 'Happy'
@@ -46,26 +43,23 @@ export interface PublicAuthor {
   verified?: boolean;
 }
 
-export interface CommentReply {
-  id: string;
-  isAnonymous: boolean;
-  author?: PublicAuthor;
-  content: string;
-  timestamp: string;
-  likes: number;
-  likedByMe?: boolean;
-}
-
 export interface PostComment {
   id: string;
   isAnonymous: boolean;
+  /** Stored for authorized admin moderation visibility only; never exposed publicly */
+  realAuthorId: string;
   author?: PublicAuthor;
+  replyToAuthor?: string;
   content: string;
   timestamp: string;
   likes: number;
   likedByMe?: boolean;
-  replies: CommentReply[];
+  moderationStatus: ModerationStatus;
+  reportedBy: string[];
+  replies: PostComment[];
 }
+
+export type CommentReply = PostComment;
 
 export interface PollOption {
   id: string;
@@ -82,10 +76,13 @@ export interface PollData {
 
 export interface CommunityPost {
   id: string;
-  isAnonymous: boolean;
-  /** Only populated when isAnonymous is false; omitted/ignored for anonymous posts in public UI */
-  author?: PublicAuthor;
+  communityId?: string;
   category: PostCategory;
+  isAnonymous: boolean;
+  /** Stored for authorized admin moderation visibility only; never exposed in student UI */
+  realAuthorId: string;
+  /** Only populated/rendered when isAnonymous is false */
+  author?: PublicAuthor;
   title?: string;
   content: string;
   imageUrl?: string;
@@ -98,9 +95,72 @@ export interface CommunityPost {
   shares: number;
   poll?: PollData;
   comments: PostComment[];
-  isHotTake?: boolean;
-  isFunZone?: boolean;
-  moderationStatus?: 'approved' | 'under_review' | 'flagged';
+  moderationStatus: ModerationStatus;
+  reportedBy: string[];
+}
+
+export interface Community {
+  id: string;
+  name: string;
+  description: string;
+  category: 'department' | 'hostel' | 'club' | 'interest';
+  memberCount: number;
+  isJoined: boolean;
+}
+
+export interface CommunityMessageAuthor {
+  id: string;
+  displayName: string;
+  initials: string;
+  avatarColor: string;
+}
+
+export interface CommunityMessage {
+  id: string;
+  communityId: string;
+  author: CommunityMessageAuthor;
+  isAnonymous: boolean;
+  text: string;
+  imageUrl?: string;
+  fileName?: string;
+  replyTo?: {
+    id: string;
+    authorLabel: string;
+    text: string;
+  };
+  reactions: Record<string, number>;
+  moderationStatus: ModerationStatus;
+  reportedBy: string[];
+  timestamp: string;
+}
+
+export interface ModerationKeyword {
+  id: string;
+  word: string;
+  severity: 'low' | 'medium' | 'high';
+  addedAt: string;
+}
+
+export interface AuditLog {
+  id: string;
+  adminId: string;
+  action: string;
+  targetId: string;
+  details: string;
+  timestamp: string;
+}
+
+export interface CampusEvent {
+  id: string;
+  title: string;
+  description: string;
+  date: string;
+  time: string;
+  venue: string;
+  category: 'Workshop' | 'Competition' | 'Cultural' | 'Club Event' | 'Talk' | 'Academic';
+  organizer?: string;
+  interestedCount?: number;
+  interested?: boolean;
 }
 
 export interface DoubtAnswer {
@@ -217,19 +277,6 @@ export interface CampusIdea {
   timestamp: string;
 }
 
-export interface CampusEvent {
-  id: string;
-  title: string;
-  category: 'Workshop' | 'Competition' | 'Cultural' | 'Club Event' | 'Talk';
-  dateLabel: string;
-  countdown: string;
-  location: string;
-  organizer: string;
-  description: string;
-  interestedCount: number;
-  interested?: boolean;
-}
-
 export interface OpenMicEntry {
   id: string;
   kind: 'Poetry' | 'Story' | 'Photography' | 'Artwork' | 'Creative Writing';
@@ -255,7 +302,7 @@ export interface AppNotification {
 
 export interface ModerationReport {
   id: string;
-  targetType: 'Post' | 'Comment' | 'User';
+  targetType: 'Post' | 'Comment' | 'Message' | 'User';
   targetId: string;
   targetSnippet: string;
   reason: string;
@@ -266,8 +313,10 @@ export interface ModerationReport {
 
 export interface UserProfile {
   id: string;
+  displayName: string;
   role: UserRole;
-  name: string;
+  strikeCount: number;
+  isSuspended: boolean;
   handle: string;
   initials: string;
   avatarColor: string;
