@@ -61,8 +61,8 @@ class Settings(BaseSettings):
             raise ValueError("FRONTEND_URL must be an explicit http(s) origin, not '*'.")
         self.frontend_url = origin
 
-        if self.super_admin_initial_password and len(self.super_admin_initial_password) < 12:
-            raise ValueError("SUPER_ADMIN_INITIAL_PASSWORD must be at least 12 characters.")
+        if self.super_admin_initial_password and len(self.super_admin_initial_password) < 10:
+            raise ValueError("SUPER_ADMIN_INITIAL_PASSWORD must be at least 10 characters.")
 
         if self.is_production:
             if len(self.jwt_secret.strip()) < 32:

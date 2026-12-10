@@ -259,6 +259,9 @@ export function App() {
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const [backendLoading, setBackendLoading] = useState(false);
   const [backendError, setBackendError] = useState<string | null>(null);
+  const [postsPage, setPostsPage] = useState(1);
+  const [hasMorePosts, setHasMorePosts] = useState(false);
+  const [loadingMorePosts, setLoadingMorePosts] = useState(false);
 
   const hasBackendAuth = () => isBackendConfigured() && Boolean(authStorage.getToken());
 
@@ -270,7 +273,7 @@ export function App() {
     try {
       const [postsRes, commRes, doubtsRes, notesRes, notifRes, creativeRes] =
         await Promise.allSettled([
-          apiClient.listPosts({ page: 1, limit: 50 }),
+          apiClient.listPosts({ page: 1, limit: 20 }),
           apiClient.listCommunities(),
           apiClient.listDoubts(),
           apiClient.listNotes(),
@@ -281,6 +284,8 @@ export function App() {
       if (epoch !== sessionEpoch.current) return;
       if (postsRes.status === 'fulfilled') {
         setPosts(postsRes.value.posts.map((p) => mapBackendPost(p, currentUid)));
+        setPostsPage(1);
+        setHasMorePosts(postsRes.value.posts.length === 20);
       } else {
         const reason = postsRes.reason;
         setBackendError(reason instanceof Error ? reason.message : 'Unable to load campus feed from backend.');
@@ -318,13 +323,14 @@ export function App() {
       }
 
       if (isAdminRole(activeRole)) {
-        const [studentsRes, reportsRes, dictRes, appealsRes, logsRes] =
+        const [studentsRes, reportsRes, dictRes, appealsRes, logsRes, queueRes] =
           await Promise.allSettled([
             apiClient.listStudents(),
             apiClient.listReports(),
             apiClient.listDictionary(),
             apiClient.listAppeals(),
             apiClient.listAuditLogs(),
+            apiClient.getModerationQueue(),
           ]);
         if (epoch !== sessionEpoch.current) return;
         if (studentsRes.status === 'fulfilled') {
@@ -341,6 +347,31 @@ export function App() {
         }
         if (logsRes.status === 'fulfilled') {
           setAuditLogs(logsRes.value.logs.map(mapBackendAuditLog));
+        }
+        if (queueRes.status === 'fulfilled' && Array.isArray(queueRes.value.flaggedPosts)) {
+          const flaggedMapped: CommunityPost[] = queueRes.value.flaggedPosts.map((fp: any) => ({
+            id: fp.id,
+            category: 'campus_voice',
+            isAnonymous: Boolean(fp.isAnonymous),
+            realAuthorId: fp.authorId ?? undefined,
+            title: fp.title ?? undefined,
+            content: fp.content ?? '',
+            tags: [],
+            timestamp: fp.createdAt ? new Date(fp.createdAt).toLocaleString() : 'Just now',
+            createdAtMs: fp.createdAt ? Date.parse(fp.createdAt) : Date.now(),
+            likes: 0,
+            reactions: {},
+            shares: 0,
+            comments: [],
+            moderationStatus: 'pending_review',
+            moderationFlagReason: fp.moderationEvidence?.matchedWords?.join(', ') || 'Flagged for review',
+            reportedBy: [],
+          }));
+          setPosts((prev) => {
+            const existingIds = new Set(prev.map((p) => p.id));
+            const additions = flaggedMapped.filter((p) => !existingIds.has(p.id));
+            return additions.length > 0 ? [...additions, ...prev] : prev;
+          });
         }
       }
     } catch (err) {
@@ -417,6 +448,27 @@ export function App() {
     });
     return () => setUnauthorizedHandler(null);
   });
+
+  const loadMorePosts = useCallback(async () => {
+    if (!hasBackendAuth() || loadingMorePosts || !hasMorePosts) return;
+    const nextPage = postsPage + 1;
+    setLoadingMorePosts(true);
+    try {
+      const res = await apiClient.listPosts({ page: nextPage, limit: 20 });
+      const mapped = res.posts.map((p) => mapBackendPost(p, user.id));
+      setPosts((prev) => {
+        const existing = new Set(prev.map((p) => p.id));
+        const additions = mapped.filter((p) => !existing.has(p.id));
+        return [...prev, ...additions];
+      });
+      setPostsPage(nextPage);
+      setHasMorePosts(res.posts.length === 20);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to load more posts', 'warning');
+    } finally {
+      setLoadingMorePosts(false);
+    }
+  }, [hasMorePosts, loadingMorePosts, postsPage, user.id]);
 
   useEffect(() => {
     const token = authStorage.getToken();
@@ -1342,6 +1394,9 @@ export function App() {
     setSessionRole('student');
     setStoredUser(GUEST_USER);
     setPosts([]);
+    setPostsPage(1);
+    setHasMorePosts(false);
+    setLoadingMorePosts(false);
     setCommunities([]);
     setCommunityMessages([]);
     setKeywords([]);
@@ -1382,7 +1437,8 @@ export function App() {
           demoEnabled={demoEnabled}
           onEnterDemo={() => {
             setDemoActive(true);
-            setStoredUser({ ...CURRENT_USER, onboardingCompleted: true });
+            setSessionRole('student');
+            setStoredUser({ ...CURRENT_USER, role: 'student', onboardingCompleted: true });
             setPosts(INITIAL_POSTS);
             setCommunities(INITIAL_COMMUNITIES);
             setCommunityMessages(INITIAL_COMMUNITY_MESSAGES);
@@ -1395,7 +1451,7 @@ export function App() {
             setNotifications(INITIAL_NOTIFICATIONS);
             setReports(INITIAL_REPORTS);
             navigate('home', undefined, true);
-            showToast('Development preview active — local mock data only', 'info');
+            showToast('Local development preview active — mock data only', 'info');
           }}
         />
         <ToastBanner toast={toast} onDismiss={() => setToast(null)} />
@@ -1445,7 +1501,7 @@ export function App() {
       {demoActive && !hasBackendAuth() && (
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E7E3DC] bg-white px-3.5 py-2 text-xs text-[#55544E]">
           <span>
-            <strong className="text-[#20211F]">Development Preview Session</strong> — exploring with local mock data (no backend persistence or real Google auth).
+            <strong className="text-[#20211F]">Local Development Preview</strong> — exploring with mock data only (not real authentication or production deployment).
           </span>
           <button
             type="button"
@@ -1478,6 +1534,9 @@ export function App() {
           isLoading={backendLoading}
           loadError={backendError}
           onRetry={() => hydrateFromBackend(user.role, user.id)}
+          hasMore={hasMorePosts}
+          isLoadingMore={loadingMorePosts}
+          onLoadMore={loadMorePosts}
           onOpenComposer={openComposer}
           onAdminModeratePost={handleAdminModeratePost}
           onToggleLike={handleToggleLike}

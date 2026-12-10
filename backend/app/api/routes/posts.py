@@ -245,9 +245,106 @@ def list_posts(
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    query = (
+    start = (page - 1) * limit
+    filter_norm = filter.strip().lower()
+
+    def _apply_filters(q):
+        q = q.filter(Post.moderationStatus == ModerationStatus.PUBLISHED)
+        if communityId:
+            q = q.filter(Post.communityId == communityId)
+        if category:
+            q = q.filter(Post.category == category)
+        if filter_norm == "opinions":
+            q = q.filter(func.lower(Post.category).in_(["opinion", "opinions", "confession"]))
+        return q
+
+    id_query = _apply_filters(db.query(Post.id))
+
+    if filter_norm == "latest":
+        page_ids = [
+            row[0]
+            for row in id_query.order_by(Post.createdAt.desc(), Post.id.desc())
+            .offset(start)
+            .limit(limit)
+            .all()
+        ]
+    elif filter_norm == "popular":
+        reaction_counts = (
+            db.query(PostReaction.postId.label("post_id"), func.count(PostReaction.id).label("cnt"))
+            .group_by(PostReaction.postId)
+            .subquery()
+        )
+        page_ids = [
+            row[0]
+            for row in id_query.outerjoin(reaction_counts, Post.id == reaction_counts.c.post_id)
+            .order_by(
+                func.coalesce(reaction_counts.c.cnt, 0).desc(),
+                Post.createdAt.desc(),
+                Post.id.desc(),
+            )
+            .offset(start)
+            .limit(limit)
+            .all()
+        ]
+    elif filter_norm == "trending":
+        reaction_counts = (
+            db.query(PostReaction.postId.label("post_id"), func.count(PostReaction.id).label("cnt"))
+            .group_by(PostReaction.postId)
+            .subquery()
+        )
+        comment_counts = (
+            db.query(Comment.postId.label("post_id"), func.count(Comment.id).label("cnt"))
+            .filter(Comment.moderationStatus == ModerationStatus.PUBLISHED)
+            .group_by(Comment.postId)
+            .subquery()
+        )
+        score_expr = (
+            func.coalesce(reaction_counts.c.cnt, 0)
+            + func.coalesce(comment_counts.c.cnt, 0) * 4
+        )
+        page_ids = [
+            row[0]
+            for row in id_query.outerjoin(reaction_counts, Post.id == reaction_counts.c.post_id)
+            .outerjoin(comment_counts, Post.id == comment_counts.c.post_id)
+            .order_by(score_expr.desc(), Post.createdAt.desc(), Post.id.desc())
+            .offset(start)
+            .limit(limit)
+            .all()
+        ]
+    else:
+        # Lightweight candidate projection for personalized ranking (no eager-loaded collections)
+        candidates = (
+            _apply_filters(db.query(Post.id, Post.communityId, Post.tags, Post.createdAt))
+            .order_by(Post.createdAt.desc(), Post.id.desc())
+            .limit(200)
+            .all()
+        )
+        user = db.query(User.interests).filter(User.id == auth.user_id).first()
+        joined = {
+            row[0]
+            for row in db.query(CommunityMember.communityId)
+            .filter(CommunityMember.userId == auth.user_id)
+            .all()
+        }
+        interests = {i.lower() for i in (user[0] if user and user[0] else [])}
+
+        def _score(row) -> tuple[int, float, str]:
+            boost = 0
+            if row.communityId and row.communityId in joined:
+                boost += 2
+            if any(tag.lower() in interests for tag in (row.tags or [])):
+                boost += 1
+            return (boost, row.createdAt.timestamp(), row.id)
+
+        ranked_candidates = sorted(candidates, key=_score, reverse=True)
+        page_ids = [row.id for row in ranked_candidates[start : start + limit]]
+
+    if not page_ids:
+        return {"posts": [], "page": page, "limit": limit}
+
+    hydrated = (
         db.query(Post)
-        .filter(Post.moderationStatus == ModerationStatus.PUBLISHED)
+        .filter(Post.id.in_(page_ids))
         .options(
             selectinload(Post.author),
             selectinload(Post.community),
@@ -259,35 +356,10 @@ def list_posts(
             selectinload(Post.comments).selectinload(Comment.replies).selectinload(Comment.author),
             selectinload(Post.comments).selectinload(Comment.replies).selectinload(Comment.likes),
         )
+        .all()
     )
-
-    if communityId:
-        query = query.filter(Post.communityId == communityId)
-    if category:
-        query = query.filter(Post.category == category)
-    filter_norm = filter.strip().lower()
-    if filter_norm == "opinions":
-        query = query.filter(func.lower(Post.category).in_(["opinion", "opinions", "confession"]))
-
-    all_posts = query.order_by(Post.createdAt.desc()).limit(200).all()
-
-    user = db.query(User).filter(User.id == auth.user_id).first()
-    joined_ids = [
-        m.communityId
-        for m in db.query(CommunityMember).filter(CommunityMember.userId == auth.user_id).all()
-    ]
-    ranked = feed_ranker.rank(
-        all_posts,
-        RankingContext(
-            user_id=auth.user_id,
-            user_interests=user.interests if user else [],
-            joined_community_ids=joined_ids,
-            filter_mode=filter_norm,
-        ),
-    )
-
-    start = (page - 1) * limit
-    sliced = ranked[start : start + limit]
+    order_map = {pid: idx for idx, pid in enumerate(page_ids)}
+    sliced = sorted(hydrated, key=lambda p: order_map[p.id])
 
     sanitized = []
     for p in sliced:

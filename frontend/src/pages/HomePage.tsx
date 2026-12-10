@@ -28,6 +28,9 @@ interface HomePageProps {
   isLoading?: boolean;
   loadError?: string | null;
   onRetry?: () => void;
+  hasMore?: boolean;
+  isLoadingMore?: boolean;
+  onLoadMore?: () => void;
   onOpenComposer: (opts?: {
     category?: PostCategory;
     anonymous?: boolean;
@@ -61,6 +64,9 @@ export const HomePage: React.FC<HomePageProps> = ({
   isLoading = false,
   loadError = null,
   onRetry,
+  hasMore = false,
+  isLoadingMore = false,
+  onLoadMore,
   onOpenComposer,
   onAdminModeratePost,
   onToggleLike,
@@ -289,6 +295,18 @@ export const HomePage: React.FC<HomePageProps> = ({
               onAuthorClick={onAuthorClick}
             />
           ))
+        )}
+        {hasMore && onLoadMore && !isLoading && (
+          <div className="pt-2 flex justify-center">
+            <button
+              type="button"
+              disabled={isLoadingMore}
+              onClick={onLoadMore}
+              className="rounded-xl border border-[#E7E3DC] bg-white px-5 py-2.5 text-xs font-semibold text-[#20211F] hover:bg-[#F5F2EC] disabled:opacity-50 transition cursor-pointer"
+            >
+              {isLoadingMore ? 'Loading more...' : 'Load more posts'}
+            </button>
+          </div>
         )}
       </div>
     </div>

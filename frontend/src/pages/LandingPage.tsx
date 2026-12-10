@@ -35,10 +35,6 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   };
 
   const handleEntryAction = (mode: 'get-started' | 'sign-in') => {
-    if (demoEnabled && onEnterDemo) {
-      onEnterDemo();
-      return;
-    }
     openAuthModal(mode);
   };
 
@@ -207,6 +203,15 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             </span>
           </div>
           <div className="flex items-center gap-5 shrink-0">
+            {demoEnabled && onEnterDemo && (
+              <button
+                type="button"
+                onClick={onEnterDemo}
+                className="text-[#D4D4D8] hover:text-white underline underline-offset-4 transition cursor-pointer"
+              >
+                Local Demo Preview
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setTermsOpen(true)}
@@ -254,16 +259,21 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           </div>
 
           {demoEnabled && onEnterDemo && (
-            <Button
-              variant="secondary"
-              className="w-full"
-              onClick={() => {
-                setAuthModalOpen(false);
-                onEnterDemo();
-              }}
-            >
-              Enter Development Demo Mode
-            </Button>
+            <div className="rounded-2xl border border-[#E7E3DC] bg-[#FAF8F4] p-3 space-y-2">
+              <p className="text-[11px] text-[#77766F] leading-relaxed">
+                Local development only: explore UI pages with mock data without authenticating.
+              </p>
+              <Button
+                variant="secondary"
+                className="w-full"
+                onClick={() => {
+                  setAuthModalOpen(false);
+                  onEnterDemo();
+                }}
+              >
+                Enter Local Demo Preview (Dev Only)
+              </Button>
+            </div>
           )}
 
           <div className="flex items-center justify-between border-t border-[#E7E3DC] pt-3 text-[11px] text-[#77766F]">
