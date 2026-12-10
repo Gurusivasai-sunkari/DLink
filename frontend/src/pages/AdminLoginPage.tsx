@@ -8,7 +8,10 @@ interface AdminLoginPageProps {
     error?: string;
     mustChangePassword?: boolean;
   }>;
-  onChangeInitialPassword?: (newPassword: string) => Promise<{
+  onChangeInitialPassword?: (payload: {
+    currentPassword: string;
+    newPassword: string;
+  }) => Promise<{
     ok: boolean;
     error?: string;
   }>;
@@ -27,6 +30,7 @@ export const AdminLoginPage: React.FC<AdminLoginPageProps> = ({
 
   // Forced password change flow for initial bootstrap Super Admin
   const [needsPasswordChange, setNeedsPasswordChange] = useState(false);
+  const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
 
@@ -43,8 +47,11 @@ export const AdminLoginPage: React.FC<AdminLoginPageProps> = ({
       if (!res.ok) {
         setError(res.error || 'Invalid credentials or insufficient permissions.');
       } else if (res.mustChangePassword) {
+        setPassword('');
         setNeedsPasswordChange(true);
       }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Sign in failed.');
     } finally {
       setLoading(false);
     }
@@ -53,6 +60,14 @@ export const AdminLoginPage: React.FC<AdminLoginPageProps> = ({
   const handleChangePassword = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    if (!currentPassword) {
+      setError('Enter your current password.');
+      return;
+    }
+    if (newPassword === currentPassword) {
+      setError('New password must be different from the current password.');
+      return;
+    }
     if (newPassword.length < 10) {
       setError('New password must be at least 10 characters.');
       return;
@@ -64,10 +79,16 @@ export const AdminLoginPage: React.FC<AdminLoginPageProps> = ({
     if (!onChangeInitialPassword) return;
     setLoading(true);
     try {
-      const res = await onChangeInitialPassword(newPassword);
+      const res = await onChangeInitialPassword({ currentPassword, newPassword });
       if (!res.ok) {
         setError(res.error || 'Failed to update password.');
+      } else {
+        setCurrentPassword('');
+        setNewPassword('');
+        setConfirmPassword('');
       }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update password.');
     } finally {
       setLoading(false);
     }
@@ -126,12 +147,26 @@ export const AdminLoginPage: React.FC<AdminLoginPageProps> = ({
             <form onSubmit={handleChangePassword} className="space-y-3.5">
               <div>
                 <label className="block text-xs font-semibold text-[#20211F] mb-1">
+                  Current Password
+                </label>
+                <input
+                  type="password"
+                  value={currentPassword}
+                  onChange={(e) => setCurrentPassword(e.target.value)}
+                  autoComplete="current-password"
+                  className="w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3.5 py-2.5 text-xs focus:border-[#526457] focus:bg-white focus:outline-none"
+                  required
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-[#20211F] mb-1">
                   New Password (min 10 chars)
                 </label>
                 <input
                   type="password"
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
+                  autoComplete="new-password"
                   className="w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3.5 py-2.5 text-xs focus:border-[#526457] focus:bg-white focus:outline-none"
                   required
                 />
@@ -144,6 +179,7 @@ export const AdminLoginPage: React.FC<AdminLoginPageProps> = ({
                   type="password"
                   value={confirmPassword}
                   onChange={(e) => setConfirmPassword(e.target.value)}
+                  autoComplete="new-password"
                   className="w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3.5 py-2.5 text-xs focus:border-[#526457] focus:bg-white focus:outline-none"
                   required
                 />

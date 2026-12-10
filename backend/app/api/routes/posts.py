@@ -1,11 +1,13 @@
 from typing import Any
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy import func
 from sqlalchemy.orm import Session, selectinload
 
+from app.core.config import get_settings
 from app.database.session import get_db
 from app.middleware.rate_limit import content_write_rate_limiter, report_rate_limiter
 from app.models import (
@@ -24,42 +26,168 @@ from app.moderation.pipeline import moderation_pipeline
 from app.recommendations.ranker import RankingContext, feed_ranker
 from app.security.jwt import AuthPayload
 from app.security.rbac import get_current_user
+from app.security.sanitize import clean_name, clean_text, require_text, validate_https_url
 
 router = APIRouter(prefix="/api/posts", tags=["Posts"])
 
 
+def _allowed_media_hosts() -> set[str]:
+    """Hosts our own media storage serves from. Post images may only point here."""
+    settings = get_settings()
+    hosts: set[str] = set()
+    for raw in (settings.s3_public_url, settings.s3_endpoint_url):
+        raw = raw.strip()
+        if raw:
+            host = urlsplit(raw).hostname
+            if host:
+                hosts.add(host.lower())
+    return hosts
+
+
+class PollOption(BaseModel):
+    id: str | None = Field(default=None, max_length=40, pattern=r"^[A-Za-z0-9_-]+$")
+    text: str = Field(min_length=1, max_length=100)
+
+    @field_validator("text")
+    @classmethod
+    def _clean_text(cls, v: str) -> str:
+        return require_text(v, max_length=100)
+
+
+class PollPayload(BaseModel):
+    question: str = Field(min_length=1, max_length=200)
+    endsIn: str = Field(default="24h", max_length=16)
+    options: list[PollOption] = Field(min_length=2, max_length=6)
+
+    @field_validator("question")
+    @classmethod
+    def _clean_question(cls, v: str) -> str:
+        return require_text(v, max_length=200)
+
+    @field_validator("endsIn")
+    @classmethod
+    def _clean_ends_in(cls, v: str) -> str:
+        return clean_name(v, max_length=16)
+
+    @model_validator(mode="after")
+    def _assign_unique_ids(self):
+        seen: set[str] = set()
+        for index, opt in enumerate(self.options, start=1):
+            opt.id = opt.id or f"opt-{index}"
+            if opt.id in seen:
+                raise ValueError("poll option ids must be unique")
+            seen.add(opt.id)
+        return self
+
+
 class CreatePostRequest(BaseModel):
-    communityId: str | None = None
+    communityId: str | None = Field(default=None, max_length=64)
     category: str = Field(min_length=1, max_length=40)
     isAnonymous: bool = False
     title: str | None = Field(default=None, max_length=180)
     content: str = Field(min_length=1, max_length=4000)
     imageUrls: list[str] = Field(default_factory=list, max_length=4)
     tags: list[str] = Field(default_factory=list, max_length=6)
-    pollJson: dict[str, Any] | None = None
+    pollJson: PollPayload | None = None
+
+    @field_validator("category")
+    @classmethod
+    def _clean_category(cls, v: str) -> str:
+        return clean_name(v, max_length=40)
+
+    @field_validator("title")
+    @classmethod
+    def _clean_title(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        return clean_text(v, max_length=180) or None
+
+    @field_validator("content")
+    @classmethod
+    def _clean_content(cls, v: str) -> str:
+        return require_text(v, max_length=4000, multiline=True)
+
+    @field_validator("imageUrls")
+    @classmethod
+    def _validate_image_urls(cls, urls: list[str]) -> list[str]:
+        if not urls:
+            return []
+        hosts = _allowed_media_hosts()
+        if not hosts:
+            raise ValueError("Image attachments are unavailable: media storage hosts are not configured.")
+        return [validate_https_url(u, allowed_hosts=hosts) for u in urls]
+
+    @field_validator("tags")
+    @classmethod
+    def _clean_tags(cls, tags: list[str]) -> list[str]:
+        cleaned: list[str] = []
+        for raw in tags:
+            tag = clean_name(raw.lstrip("#"), max_length=30, allow_empty=True).lower()
+            if tag and tag not in cleaned:
+                cleaned.append(tag)
+        return cleaned
 
 
 class EditPostRequest(BaseModel):
     title: str | None = Field(default=None, max_length=180)
     content: str = Field(min_length=1, max_length=4000)
 
+    @field_validator("title")
+    @classmethod
+    def _clean_title(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        return clean_text(v, max_length=180) or None
+
+    @field_validator("content")
+    @classmethod
+    def _clean_content(cls, v: str) -> str:
+        return require_text(v, max_length=4000, multiline=True)
+
 
 class CreateCommentRequest(BaseModel):
     content: str = Field(min_length=1, max_length=1500)
     isAnonymous: bool = False
-    parentId: str | None = None
+    parentId: str | None = Field(default=None, max_length=64)
+
+    @field_validator("content")
+    @classmethod
+    def _clean_content(cls, v: str) -> str:
+        return require_text(v, max_length=1500, multiline=True)
 
 
 class ReactRequest(BaseModel):
     type: str = Field(default="like", max_length=30)
 
+    @field_validator("type")
+    @classmethod
+    def _clean_type(cls, v: str) -> str:
+        return clean_name(v, max_length=30)
+
 
 class ReportRequest(BaseModel):
     reason: str = Field(min_length=1, max_length=500)
 
+    @field_validator("reason")
+    @classmethod
+    def _clean_reason(cls, v: str) -> str:
+        return require_text(v, max_length=500, multiline=True)
+
 
 class PollVoteRequest(BaseModel):
     optionId: str = Field(min_length=1, max_length=80)
+
+
+def _get_published_post(db: Session, post_id: str) -> Post:
+    """Single choke point: interactions are only allowed on posts that are visible to everyone."""
+    post = (
+        db.query(Post)
+        .filter(Post.id == post_id, Post.moderationStatus == ModerationStatus.PUBLISHED)
+        .first()
+    )
+    if post is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Post not found.")
+    return post
 
 
 def _build_poll_payload(post: Post, current_user_id: str) -> dict[str, Any] | None:
@@ -111,9 +239,9 @@ def _public_author(u: User | None) -> dict[str, Any] | None:
 def list_posts(
     page: int = Query(default=1, ge=1),
     limit: int = Query(default=20, ge=1, le=50),
-    communityId: str | None = None,
-    filter: str = Query(default="latest"),
-    category: str | None = None,
+    communityId: str | None = Query(default=None, max_length=64),
+    filter: str = Query(default="latest", max_length=30),
+    category: str | None = Query(default=None, max_length=40),
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -261,12 +389,17 @@ def toggle_bookmark(
         .first()
     )
     if existing:
+        # Removing is always allowed, even if the post was taken down meanwhile.
         db.delete(existing)
         db.commit()
         return {"bookmarked": False}
 
-    db.add(Bookmark(userId=auth.user_id, postId=post_id))
-    db.commit()
+    post = _get_published_post(db, post_id)
+    db.add(Bookmark(userId=auth.user_id, postId=post.id))
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()  # double-tap race: the bookmark already exists
     return {"bookmarked": True}
 
 
@@ -276,11 +409,31 @@ def create_post(
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    decision = moderation_pipeline.evaluate(
-        db,
-        f"{body.title or ''} {body.content}",
-        "post",
-    )
+    # IDOR: a client-supplied communityId must not let anyone post into a community they
+    # have not joined. (Assumes community creators are stored as members.)
+    if body.communityId:
+        membership = (
+            db.query(CommunityMember)
+            .filter(
+                CommunityMember.userId == auth.user_id,
+                CommunityMember.communityId == body.communityId,
+            )
+            .first()
+        )
+        if membership is None:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Join this community before posting in it.",
+            )
+
+    poll_json = body.pollJson.model_dump() if body.pollJson else None
+
+    # The poll question and options are user text too; they must go through moderation.
+    moderated_text = f"{body.title or ''} {body.content}"
+    if poll_json:
+        option_text = " ".join(o["text"] for o in poll_json["options"])
+        moderated_text = f"{moderated_text} {poll_json['question']} {option_text}"
+    decision = moderation_pipeline.evaluate(db, moderated_text, "post")
 
     post = Post(
         authorId=auth.user_id,
@@ -291,7 +444,7 @@ def create_post(
         content=body.content,
         imageUrls=body.imageUrls,
         tags=body.tags,
-        pollJson=body.pollJson,
+        pollJson=poll_json,
         moderationStatus=decision.status,
         moderationEvidence=decision.evidence,
     )
@@ -309,6 +462,19 @@ def create_post(
     }
 
 
+def _get_own_live_post(db: Session, post_id: str, user_id: str) -> Post:
+    """Posts the caller authored and that have not been removed. Anything else is a 404, so
+    callers cannot probe which post ids exist or who owns them."""
+    post = db.query(Post).filter(Post.id == post_id).first()
+    if (
+        post is None
+        or post.authorId != user_id
+        or post.moderationStatus == ModerationStatus.REMOVED
+    ):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Post not found.")
+    return post
+
+
 @router.patch("/{post_id}", dependencies=[Depends(content_write_rate_limiter)])
 def edit_post(
     post_id: str,
@@ -316,12 +482,9 @@ def edit_post(
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    existing = db.query(Post).filter(Post.id == post_id).first()
-    if existing is None or existing.authorId != auth.user_id:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only the post author can edit this post.",
-        )
+    # Previously an author could edit a REMOVED post and, if the new text passed the automatic
+    # check, bring it back to PUBLISHED, undoing a moderator's removal or their own delete.
+    existing = _get_own_live_post(db, post_id, auth.user_id)
 
     next_title = body.title if body.title is not None else existing.title
     decision = moderation_pipeline.evaluate(db, f"{next_title or ''} {body.content}", "post")
@@ -345,12 +508,7 @@ def delete_post(
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    existing = db.query(Post).filter(Post.id == post_id).first()
-    if existing is None or existing.authorId != auth.user_id:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only the post author can delete this post.",
-        )
+    existing = _get_own_live_post(db, post_id, auth.user_id)
     existing.moderationStatus = ModerationStatus.REMOVED
     db.commit()
     return {"ok": True}
@@ -363,13 +521,33 @@ def create_comment(
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    target_type = "reply" if body.parentId else "comment"
+    post = _get_published_post(db, post_id)
+
+    parent_id = body.parentId
+    if parent_id:
+        # The parent must be a visible comment on THIS post. Without this check a reply could
+        # be attached to a comment on a different (or removed/private) post.
+        parent = (
+            db.query(Comment)
+            .filter(
+                Comment.id == parent_id,
+                Comment.postId == post.id,
+                Comment.moderationStatus == ModerationStatus.PUBLISHED,
+            )
+            .first()
+        )
+        if parent is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Parent comment not found.")
+        # Threads are two levels deep; replying to a reply attaches to the same top-level comment.
+        parent_id = parent.parentId or parent.id
+
+    target_type = "reply" if parent_id else "comment"
     decision = moderation_pipeline.evaluate(db, body.content, target_type)
 
     comment = Comment(
-        postId=post_id,
+        postId=post.id,
         authorId=auth.user_id,
-        parentId=body.parentId,
+        parentId=parent_id,
         isAnonymous=body.isAnonymous,
         content=body.content,
         moderationStatus=decision.status,
@@ -396,9 +574,11 @@ def react_to_post(
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    post = _get_published_post(db, post_id)
+
     existing = (
         db.query(PostReaction)
-        .filter(PostReaction.postId == post_id, PostReaction.userId == auth.user_id)
+        .filter(PostReaction.postId == post.id, PostReaction.userId == auth.user_id)
         .first()
     )
     if existing and existing.type == body.type:
@@ -409,8 +589,19 @@ def react_to_post(
     if existing:
         existing.type = body.type
     else:
-        db.add(PostReaction(postId=post_id, userId=auth.user_id, type=body.type))
-    db.commit()
+        db.add(PostReaction(postId=post.id, userId=auth.user_id, type=body.type))
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()  # concurrent double-tap created the row first
+        existing = (
+            db.query(PostReaction)
+            .filter(PostReaction.postId == post.id, PostReaction.userId == auth.user_id)
+            .first()
+        )
+        if existing:
+            existing.type = body.type
+            db.commit()
     return {"reacted": body.type}
 
 
@@ -421,16 +612,14 @@ def report_post(
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    post = db.query(Post).filter(Post.id == post_id).first()
-    if post is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Post not found.")
+    post = _get_published_post(db, post_id)
 
     report = Report(
         reporterId=auth.user_id,
         targetType="Post",
         targetId=post.id,
         snippet=post.content[:120],
-        reason=body.reason.strip(),
+        reason=body.reason,
     )
     db.add(report)
     try:
@@ -459,10 +648,8 @@ def vote_poll(
         .filter(Post.id == post_id)
         .first()
     )
-    if post is None:
+    if post is None or post.moderationStatus != ModerationStatus.PUBLISHED:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Post not found.")
-    if post.moderationStatus != ModerationStatus.PUBLISHED:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot vote on an unpublished poll.")
     if not post.pollJson or not isinstance(post.pollJson, dict):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Post does not have a poll.")
 
@@ -492,9 +679,14 @@ def toggle_comment_like(
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    post = _get_published_post(db, post_id)
     comment = (
         db.query(Comment)
-        .filter(Comment.id == comment_id, Comment.postId == post_id)
+        .filter(
+            Comment.id == comment_id,
+            Comment.postId == post.id,
+            Comment.moderationStatus == ModerationStatus.PUBLISHED,
+        )
         .first()
     )
     if comment is None:

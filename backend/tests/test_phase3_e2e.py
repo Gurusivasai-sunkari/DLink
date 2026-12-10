@@ -149,7 +149,7 @@ def test_media_complete_runs_image_processing_and_rejects_corrupt_images(e2e_db)
     assert variants["thumbnailUrl"].endswith("_thumb.webp")
     assert variants["feedUrl"].endswith("_feed.webp")
 
-    # Corrupt image with valid JPEG magic bytes -> 400 and NOT marked VERIFIED
+    # Corrupt image with valid JPEG magic bytes -> 400 and marked DELETED
     corrupt_bytes = b"\xff\xd8\xff" + b"corrupt-payload"
     presign_bad = client.post(
         "/api/media/presign",
@@ -162,7 +162,7 @@ def test_media_complete_runs_image_processing_and_rejects_corrupt_images(e2e_db)
     bad_done = client.post(f"/api/media/{bad_id}/complete", headers=headers)
     assert bad_done.status_code == 400
     asset = e2e_db.query(MediaAsset).filter(MediaAsset.id == bad_id).first()
-    assert asset is not None and asset.status == MediaStatus.PENDING_UPLOAD
+    assert asset is not None and asset.status == MediaStatus.DELETED
 
 
 def test_full_student_anonymous_and_admin_e2e_workflows(e2e_db, monkeypatch: pytest.MonkeyPatch):

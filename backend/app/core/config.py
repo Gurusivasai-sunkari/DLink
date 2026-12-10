@@ -1,4 +1,6 @@
 from functools import lru_cache
+
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -21,10 +23,11 @@ class Settings(BaseSettings):
 
     # JWT
     jwt_secret: str = ""
-    jwt_expires_minutes: int = 10080
+    jwt_expires_minutes: int = 1440
 
     # Google OAuth (any verified Google account)
     google_client_id: str = ""
+    allowed_email_domain: str = "srmapu.edu.in"
 
     # Super Admin Bootstrap
     super_admin_reg_no: str = "DLINK-SUPER-001"
@@ -45,6 +48,28 @@ class Settings(BaseSettings):
     # Future Video Streaming (disabled in V1)
     video_stream_provider: str = "none"
     video_stream_enabled: bool = False
+
+    @property
+    def is_production(self) -> bool:
+        # Fail-safe: anything other than development/test is treated as production.
+        return self.environment.strip().lower() not in ("development", "test")
+
+    @model_validator(mode="after")
+    def _validate_security(self):
+        origin = self.frontend_url.strip().rstrip("/")
+        if origin == "*" or not origin.startswith(("http://", "https://")):
+            raise ValueError("FRONTEND_URL must be an explicit http(s) origin, not '*'.")
+        self.frontend_url = origin
+
+        if self.super_admin_initial_password and len(self.super_admin_initial_password) < 12:
+            raise ValueError("SUPER_ADMIN_INITIAL_PASSWORD must be at least 12 characters.")
+
+        if self.is_production:
+            if len(self.jwt_secret.strip()) < 32:
+                raise ValueError("JWT_SECRET must be at least 32 characters in production.")
+            if not origin.startswith("https://"):
+                raise ValueError("FRONTEND_URL must use https in production.")
+        return self
 
 
 @lru_cache

@@ -4,11 +4,23 @@ export interface AuthSession {
   userId: string;
   role: UserRole;
   token?: string;
-  source: 'google_oauth' | 'admin_credentials' | 'demo_student';
+  source: 'google_oauth' | 'admin_credentials' | 'demo_student' | 'signed_out';
+}
+
+// Fail closed: a production bundle without a backend must not run.
+if (import.meta.env.PROD && !import.meta.env.VITE_API_URL?.trim()) {
+  throw new Error('VITE_API_URL is required in production.');
 }
 
 const AUTH_TOKEN_KEY = 'dlink_auth_token';
-const AUTH_ROLE_KEY = 'dlink_auth_role';
+
+// Remove the long-lived token and editable role left by earlier versions.
+try {
+  window.localStorage.removeItem(AUTH_TOKEN_KEY);
+  window.localStorage.removeItem('dlink_auth_role');
+} catch {
+  // Ignore storage errors
+}
 
 export function isDemoModeEnabled(): boolean {
   return Boolean(import.meta.env.DEV && import.meta.env.VITE_ENABLE_DEMO_MODE === 'true');
@@ -20,65 +32,50 @@ export function isLocalDevHost(): boolean {
   return host === 'localhost' || host === '127.0.0.1';
 }
 
+// sessionStorage ends with the tab. It is still readable by injected scripts (XSS).
 export const authStorage = {
   getToken(): string | null {
     try {
-      return window.localStorage.getItem(AUTH_TOKEN_KEY);
+      return window.sessionStorage.getItem(AUTH_TOKEN_KEY);
     } catch {
       return null;
     }
   },
-  setSession(token: string, role: UserRole) {
+  setSession(token: string) {
     try {
-      window.localStorage.setItem(AUTH_TOKEN_KEY, token);
-      window.localStorage.setItem(AUTH_ROLE_KEY, role);
+      window.sessionStorage.setItem(AUTH_TOKEN_KEY, token);
     } catch {
       // Ignore storage errors
     }
   },
   clearSession() {
     try {
-      window.localStorage.removeItem(AUTH_TOKEN_KEY);
-      window.localStorage.removeItem(AUTH_ROLE_KEY);
+      window.sessionStorage.removeItem(AUTH_TOKEN_KEY);
     } catch {
       // Ignore storage errors
-    }
-  },
-  getStoredRole(): UserRole {
-    try {
-      const val = window.localStorage.getItem(AUTH_ROLE_KEY) as UserRole | null;
-      if (
-        val === 'student' ||
-        val === 'community_moderator' ||
-        val === 'moderator' ||
-        val === 'admin' ||
-        val === 'super_admin'
-      ) {
-        return val;
-      }
-      return 'student';
-    } catch {
-      return 'student';
     }
   },
 };
 
 export const mockAuthService = {
   getInitialRole(): UserRole {
-    return authStorage.getStoredRole();
+    // Always least privilege until the server confirms a role.
+    return 'student';
   },
 
   getSession(userId: string, activeRole: UserRole): AuthSession {
     const token = authStorage.getToken() ?? undefined;
     return {
       userId,
-      role: activeRole,
+      role: token ? activeRole : 'student',
       token,
       source: token
         ? activeRole === 'student'
           ? 'google_oauth'
           : 'admin_credentials'
-        : 'demo_student',
+        : import.meta.env.PROD
+          ? 'signed_out'
+          : 'demo_student',
     };
   },
 };

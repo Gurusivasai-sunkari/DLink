@@ -127,11 +127,11 @@ def test_poll_voting_duplicate_concurrent_and_comment_likes(p5_db):
     lk2 = client.post(f"/api/posts/{post_id}/comments/{c_id}/like", headers=_hdr(s2))
     assert lk2.status_code == 200 and lk2.json() == {"liked": False, "likes": 0}
 
-    # Deleted/unpublished poll cannot be voted on (400)
+    # Deleted/unpublished poll cannot be voted on (404)
     assert client.delete(f"/api/posts/{post_id}", headers=_hdr(s1)).status_code == 200
     assert (
         client.post(f"/api/posts/{post_id}/poll/vote", headers=_hdr(s2), json={"optionId": "opt1"}).status_code
-        == 400
+        == 404
     )
 
 

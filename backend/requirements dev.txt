@@ -1,0 +1,4 @@
+# Test-only dependencies. Do NOT install these in the production image.
+-r requirements.txt
+pytest>=9.0.3,<10
+httpx>=0.29.0,<1

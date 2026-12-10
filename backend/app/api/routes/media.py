@@ -1,7 +1,9 @@
+import logging
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from PIL import Image
 from pydantic import BaseModel, Field
 from sqlalchemy import func
 from sqlalchemy.orm import Session
@@ -15,13 +17,29 @@ from app.integrations.storage.registry import (
     get_media_storage,
     validate_magic_bytes,
 )
-from app.middleware.rate_limit import upload_rate_limiter
-from app.models import MediaAsset, MediaStatus, UserRole
+from app.middleware.rate_limit import SlidingWindowRateLimiter, upload_rate_limiter
+from app.models import AuditLog, MediaAsset, MediaStatus, UserRole
 from app.security.jwt import AuthPayload
 from app.security.rbac import get_current_user, require_roles
 from app.services.image_processor import process_image_variants
 
+logger = logging.getLogger("dlink.media")
+
+# Decompression-bomb guard. Pillow warns above this many pixels and raises
+# DecompressionBombError above twice this value, so ~80 MP is the hard ceiling.
+# (The default is ~179 MP, enough to exhaust memory with a tiny file.)
+Image.MAX_IMAGE_PIXELS = 40_000_000
+
 router = APIRouter(prefix="/api/media", tags=["Media"])
+
+# /complete downloads and decodes the image (CPU + memory heavy), so it is rate limited too.
+# Separate instance so presign + complete do not halve each other's budget.
+complete_rate_limiter = SlidingWindowRateLimiter(
+    30, 900, "Upload verification rate limit exceeded. Please wait before trying again."
+)
+
+# Roles that may remove other people's media (previously: every non-student role).
+MEDIA_MODERATOR_ROLES = (UserRole.MODERATOR, UserRole.ADMIN, UserRole.SUPER_ADMIN)
 
 
 class PresignUploadRequest(BaseModel):
@@ -29,6 +47,20 @@ class PresignUploadRequest(BaseModel):
     mimeType: str = Field(min_length=3, max_length=100)
     sizeBytes: int = Field(gt=0)
     purpose: Literal["post_image", "chat_attachment", "study_note"]
+
+
+def _reject_upload(
+    db: Session, storage, asset: MediaAsset, detail: str, *, status_code: int = status.HTTP_400_BAD_REQUEST
+):
+    """Delete the stored object, mark the record DELETED (so it no longer counts against the
+    user's quota or lingers as PENDING), and return a client error."""
+    try:
+        storage.delete(asset.objectKey)
+    except Exception:
+        logger.warning("Could not delete rejected object %s", asset.objectKey, exc_info=True)
+    asset.status = MediaStatus.DELETED
+    db.commit()
+    raise HTTPException(status_code=status_code, detail=detail)
 
 
 @router.post("/presign", status_code=status.HTTP_201_CREATED, dependencies=[Depends(upload_rate_limiter)])
@@ -42,6 +74,12 @@ def request_presigned_upload(
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f'Unsupported MIME type "{body.mimeType}".',
+        )
+
+    if body.purpose == "post_image" and not body.mimeType.startswith("image/"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Post images must be image files.",
         )
 
     ext = body.fileName.rsplit(".", 1)[-1].lower() if "." in body.fileName else ""
@@ -101,8 +139,12 @@ def request_presigned_upload(
             size_bytes=body.sizeBytes,
             expires_in_seconds=300,
         )
-    except StorageNotConfiguredError as exc:
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc))
+    except StorageNotConfiguredError:
+        logger.exception("Storage not configured while creating presigned URL")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Media storage is temporarily unavailable.",
+        )
 
     asset = MediaAsset(
         ownerId=auth.user_id,
@@ -127,23 +169,19 @@ def request_presigned_upload(
     }
 
 
-@router.post("/{media_id}/complete")
+@router.post("/{media_id}/complete", dependencies=[Depends(complete_rate_limiter)])
 def complete_media_upload(
     media_id: str,
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     asset = db.query(MediaAsset).filter(MediaAsset.id == media_id).first()
-    if asset is None or asset.status == MediaStatus.DELETED:
+    # Someone else's upload looks exactly like a missing one (404, not 403), so media ids
+    # cannot be probed.
+    if asset is None or asset.status == MediaStatus.DELETED or asset.ownerId != auth.user_id:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Media upload record not found.",
-        )
-
-    if asset.ownerId != auth.user_id:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only the upload owner can complete verification.",
         )
 
     if asset.status == MediaStatus.VERIFIED:
@@ -168,8 +206,12 @@ def complete_media_upload(
     storage = get_media_storage()
     try:
         meta = storage.get_metadata(asset.objectKey)
-    except StorageNotConfiguredError as exc:
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc))
+    except StorageNotConfiguredError:
+        logger.exception("Storage not configured while reading object metadata")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Media storage is temporarily unavailable.",
+        )
 
     if meta is None:
         raise HTTPException(
@@ -180,23 +222,11 @@ def complete_media_upload(
     rule = ALLOWED_MEDIA_RULES.get(asset.mimeType)
     max_bytes = int(rule["max_bytes"]) if rule else 0  # type: ignore[arg-type]
     if rule is None or meta.content_length <= 0 or meta.content_length > max_bytes:
-        try:
-            storage.delete(asset.objectKey)
-        except Exception:
-            pass
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Uploaded file size is invalid.",
-        )
+        _reject_upload(db, storage, asset, "Uploaded file size is invalid.")
 
     if not validate_magic_bytes(meta.header_bytes, asset.mimeType):
-        try:
-            storage.delete(asset.objectKey)
-        except Exception:
-            pass
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Uploaded file content does not match the declared MIME type.",
+        _reject_upload(
+            db, storage, asset, "Uploaded file content does not match the declared MIME type."
         )
 
     variants_json = None
@@ -210,14 +240,14 @@ def complete_media_upload(
                 "width": variants.width,
                 "height": variants.height,
             }
-        except Exception as exc:
-            try:
-                storage.delete(asset.objectKey)
-            except Exception:
-                pass
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Image processing failed: {exc}",
+        except Exception:
+            # Never echo library/exception text to the client (paths, library versions, etc.).
+            logger.exception("Image processing failed for %s", asset.objectKey)
+            _reject_upload(
+                db,
+                storage,
+                asset,
+                "Image could not be processed. It may be corrupted or too large.",
             )
 
     public_url = storage.generate_access_url(asset.objectKey, 3600)
@@ -249,20 +279,28 @@ def delete_media(
     if asset is None or asset.status == MediaStatus.DELETED:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Media asset not found.")
 
-    if asset.ownerId != auth.user_id and auth.role == UserRole.STUDENT:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Insufficient permissions to delete this media asset.",
-        )
+    is_owner = asset.ownerId == auth.user_id
+    if not is_owner and auth.role not in MEDIA_MODERATOR_ROLES:
+        # Students and community moderators must not learn that someone else's asset exists.
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Media asset not found.")
 
     storage = get_media_storage()
     if storage.is_configured():
         try:
             storage.delete(asset.objectKey)
         except Exception:
-            pass
+            logger.warning("Could not delete object %s from storage", asset.objectKey, exc_info=True)
 
     asset.status = MediaStatus.DELETED
+    if not is_owner:
+        db.add(
+            AuditLog(
+                adminId=auth.user_id,
+                action="MEDIA_REMOVED",
+                targetId=asset.id,
+                details=f"Removed media asset owned by user {asset.ownerId}",
+            )
+        )
     db.commit()
     return {"ok": True}
 
@@ -289,7 +327,7 @@ def cleanup_expired_media(db: Session = Depends(get_db)):
             try:
                 storage.delete(item.objectKey)
             except Exception:
-                pass
+                logger.warning("Could not delete expired object %s", item.objectKey, exc_info=True)
         item.status = MediaStatus.DELETED
         cleaned += 1
 
