@@ -1,13 +1,15 @@
 import json
+import logging
 import time
 from contextlib import asynccontextmanager
 
 import socketio
-from fastapi import FastAPI, HTTPException, Request, status
+from fastapi import FastAPI, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import IntegrityError, OperationalError
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.api.routes import admin, auth, communities, events, fun_zone, media, posts, study, users
 from app.core.config import get_settings
@@ -15,6 +17,8 @@ from app.database.session import check_database_readiness, get_session_factory
 from app.integrations.realtime.socketio_server import sio
 from app.integrations.storage.registry import get_media_storage
 from app.services.bootstrap import ensure_super_admin_bootstrap
+
+logger = logging.getLogger("dlink")
 
 
 @asynccontextmanager
@@ -25,7 +29,8 @@ async def lifespan(_app: FastAPI):
             with factory() as db:
                 ensure_super_admin_bootstrap(db)
         except Exception as exc:
-            print(f"[bootstrap] Database not reachable yet: {exc}")
+            # Log only the type: connection errors can contain hostnames or credentials.
+            print(f"[bootstrap] Database not reachable yet: {type(exc).__name__}")
     else:
         print("[startup] DATABASE_URL not set; skipping database bootstrap.")
     yield
@@ -33,28 +38,53 @@ async def lifespan(_app: FastAPI):
 
 def create_fastapi_app() -> FastAPI:
     settings = get_settings()
+    is_prod = settings.is_production
+
     app = FastAPI(
         title="DLink SRM AP API",
         version="1.0.0",
         description="Python FastAPI backend for DLink (SRM AP digital campus platform).",
         lifespan=lifespan,
+        debug=False,
+        docs_url=None if is_prod else "/docs",
+        redoc_url=None if is_prod else "/redoc",
+        openapi_url=None if is_prod else "/openapi.json",
     )
 
     app.add_middleware(
         CORSMiddleware,
         allow_origins=[settings.frontend_url],
         allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type", "Accept"],
+        max_age=600,
     )
 
     @app.middleware("http")
     async def security_and_logging_middleware(request: Request, call_next):
         started = time.monotonic()
-        response = await call_next(request)
+        try:
+            response = await call_next(request)
+        except Exception:
+            logger.exception("Unhandled error on %s %s", request.method, request.url.path)
+            response = JSONResponse(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                content={"error": "Internal server error."},
+            )
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+        response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+        response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
+        # Respect any Cache-Control set by a route (e.g. media); default to no-store.
+        response.headers.setdefault("Cache-Control", "no-store")
+        if is_prod:
+            response.headers["Strict-Transport-Security"] = (
+                "max-age=63072000; includeSubDomains"
+            )
+            response.headers["Content-Security-Policy"] = (
+                "default-src 'none'; frame-ancestors 'none'"
+            )
         if settings.environment != "test":
             elapsed_ms = round((time.monotonic() - started) * 1000, 1)
             print(
@@ -69,18 +99,24 @@ def create_fastapi_app() -> FastAPI:
             )
         return response
 
-    @app.exception_handler(HTTPException)
-    async def http_exception_handler(_req: Request, exc: HTTPException):
+    @app.exception_handler(StarletteHTTPException)
+    async def http_exception_handler(_req: Request, exc: StarletteHTTPException):
         return JSONResponse(
             status_code=exc.status_code,
             content={"error": exc.detail, "detail": exc.detail},
+            headers=getattr(exc, "headers", None),
         )
 
     @app.exception_handler(RequestValidationError)
     async def validation_exception_handler(_req: Request, exc: RequestValidationError):
+        # Strip "input"/"ctx" so submitted values (e.g. passwords) are never echoed back.
+        safe_errors = [
+            {"loc": list(err.get("loc", [])), "msg": err.get("msg"), "type": err.get("type")}
+            for err in exc.errors()
+        ]
         return JSONResponse(
             status_code=status.HTTP_400_BAD_REQUEST,
-            content={"error": "Invalid request payload.", "detail": exc.errors()},
+            content={"error": "Invalid request payload.", "detail": safe_errors},
         )
 
     @app.exception_handler(IntegrityError)
@@ -99,6 +135,8 @@ def create_fastapi_app() -> FastAPI:
 
     @app.get("/api/health", tags=["System"])
     def health_check():
+        if is_prod:
+            return {"ok": True, "service": "dlink-fastapi-backend"}
         database = check_database_readiness()
         storage = get_media_storage()
         return {

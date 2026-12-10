@@ -1,12 +1,14 @@
+import logging
 import re
 import secrets
 from datetime import date, datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel, Field
-from sqlalchemy import func, or_
+from pydantic import BaseModel, Field, field_validator
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
 from app.database.session import get_db
 from app.integrations.authentication.google_oauth import verify_google_id_token
 from app.middleware.rate_limit import auth_rate_limiter
@@ -18,15 +20,19 @@ from app.security.rbac import (
     get_current_user_allow_onboarding,
     get_current_user_allow_suspended,
 )
+from app.security.sanitize import clean_name, clean_text
+
+logger = logging.getLogger("dlink.auth")
 
 router = APIRouter(prefix="/api/auth", tags=["Authentication"])
 
 CURRENT_TERMS_VERSION = "v1.0"
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+_REG_NO_RE = re.compile(r"^[A-Z0-9][A-Z0-9\-_/]{3,63}$")
 
 
 class GoogleSignInRequest(BaseModel):
-    idToken: str = Field(min_length=10)
+    idToken: str = Field(min_length=10, max_length=4096)
 
 
 class AdminLoginRequest(BaseModel):
@@ -35,6 +41,9 @@ class AdminLoginRequest(BaseModel):
 
 
 class ChangePasswordRequest(BaseModel):
+    # NEW: the current password is now required, so a stolen/left-open session token alone
+    # can no longer take over an admin account. The frontend must send this field.
+    currentPassword: str = Field(min_length=1, max_length=200)
     newPassword: str = Field(min_length=10, max_length=200)
 
 
@@ -46,6 +55,42 @@ class OnboardingRequest(BaseModel):
     dateOfBirth: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
     termsAccepted: bool
     termsVersion: str = Field(default=CURRENT_TERMS_VERSION, max_length=32)
+
+    @field_validator("collegeEmail")
+    @classmethod
+    def _check_college_email(cls, v: str) -> str:
+        email = clean_text(v, max_length=255).lower()
+        if not _EMAIL_RE.match(email):
+            raise ValueError("Invalid college email.")
+        allowed = get_settings().allowed_email_domain.strip().lower()
+        domain = email.rsplit("@", 1)[1]
+        if allowed and domain != allowed and not domain.endswith("." + allowed):
+            raise ValueError(f"College email must be an @{allowed} address.")
+        return email
+
+    @field_validator("registrationNumber")
+    @classmethod
+    def _check_registration_number(cls, v: str) -> str:
+        reg_no = clean_text(v, max_length=64).upper()
+        if not _REG_NO_RE.match(reg_no):
+            raise ValueError("Invalid registration number format.")
+        return reg_no
+
+    @field_validator("officialName", "displayName")
+    @classmethod
+    def _check_names(cls, v: str) -> str:
+        name = clean_name(v, max_length=160)
+        if len(name) < 2:
+            raise ValueError("must be at least 2 characters")
+        return name
+
+    @field_validator("termsVersion")
+    @classmethod
+    def _check_terms_version(cls, v: str) -> str:
+        # The server decides which terms are current; clients cannot record an arbitrary version.
+        if v.strip() != CURRENT_TERMS_VERSION:
+            raise ValueError(f"Please accept the current Terms & Conditions ({CURRENT_TERMS_VERSION}).")
+        return CURRENT_TERMS_VERSION
 
 
 def _serialize_self_user(user: User) -> dict:
@@ -80,6 +125,15 @@ def _calculate_age(dob: date, today: date) -> int:
     return today.year - dob.year - ((today.month, today.day) < (dob.month, dob.day))
 
 
+def _safe_display_name(raw: str | None, fallback: str) -> str:
+    """Google profile names are attacker-controlled text: clean them, or fall back."""
+    try:
+        name = clean_name(raw or "", max_length=120)
+    except ValueError:
+        return fallback
+    return name if len(name) >= 2 else fallback
+
+
 @router.get("/policies")
 def get_policies():
     return {
@@ -102,8 +156,13 @@ def get_policies():
 def google_sign_in(body: GoogleSignInRequest, db: Session = Depends(get_db)):
     try:
         identity = verify_google_id_token(body.idToken)
-    except RuntimeError as exc:
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc))
+    except RuntimeError:
+        # Configuration problems (missing client id etc.) must not be echoed to clients.
+        logger.exception("Google sign-in is misconfigured")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Sign-in is temporarily unavailable.",
+        )
     except PermissionError as exc:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc))
     except Exception:
@@ -112,21 +171,30 @@ def google_sign_in(body: GoogleSignInRequest, db: Session = Depends(get_db)):
             detail="Google token verification failed.",
         )
 
-    user = (
-        db.query(User)
-        .filter(or_(User.googleId == identity.google_id, User.email == identity.email))
-        .first()
-    )
+    email = identity.email.strip().lower()
+
+    # 1) The Google account id (sub) is the stable identity: match on it first.
+    user = db.query(User).filter(User.googleId == identity.google_id).first()
+    if user is None:
+        # 2) Fall back to email only for a pre-provisioned account that has NO Google id yet.
+        #    If the email belongs to an account linked to a DIFFERENT Google id (for example a
+        #    re-issued university address), refuse rather than hand over the old account.
+        user = db.query(User).filter(func.lower(User.email) == email).first()
+        if user is not None and user.googleId and user.googleId != identity.google_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="This email is already linked to a different Google account.",
+            )
 
     if user is None:
-        handle_base = re.sub(r"[^a-z0-9.]", "", identity.email.split("@")[0], flags=re.I) or "student"
+        handle_base = re.sub(r"[^a-z0-9.]", "", email.split("@")[0], flags=re.I) or "student"
         handle = f"@{handle_base}"
         if db.query(User).filter(User.handle == handle).first():
             handle = f"@{handle_base}.{secrets.token_hex(2)}"
         user = User(
-            email=identity.email,
+            email=email,
             googleId=identity.google_id,
-            displayName=identity.name,
+            displayName=_safe_display_name(identity.name, handle_base[:120] or "Student"),
             handle=handle,
             role=UserRole.STUDENT,
             onboardingCompleted=False,
@@ -171,11 +239,10 @@ def complete_onboarding(
             detail="You must accept the DLink Terms & Conditions and Community Guidelines.",
         )
 
-    college_email = body.collegeEmail.strip().lower()
-    if not _EMAIL_RE.match(college_email):
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid college email.")
+    # collegeEmail / registrationNumber were validated and normalised by the request model.
+    college_email = body.collegeEmail
+    reg_no = body.registrationNumber
 
-    reg_no = body.registrationNumber.strip().upper()
     dup_reg = (
         db.query(User)
         .filter(func.upper(User.registrationNumber) == reg_no, User.id != user.id)
@@ -215,10 +282,10 @@ def complete_onboarding(
 
     user.collegeEmail = college_email
     user.registrationNumber = reg_no
-    user.officialName = body.officialName.strip()
-    user.displayName = body.displayName.strip()
+    user.officialName = body.officialName
+    user.displayName = body.displayName
     user.dateOfBirth = body.dateOfBirth
-    user.termsAcceptedVersion = body.termsVersion.strip() or CURRENT_TERMS_VERSION
+    user.termsAcceptedVersion = CURRENT_TERMS_VERSION
     user.termsAcceptedAt = datetime.now(timezone.utc)
     user.onboardingCompleted = True
     db.commit()
@@ -229,17 +296,13 @@ def complete_onboarding(
 
 @router.post("/admin/login", dependencies=[Depends(auth_rate_limiter)])
 def admin_login(body: AdminLoginRequest, db: Session = Depends(get_db)):
-    user = (
-        db.query(User)
-        .filter(User.registrationNumber == body.registrationNumber.strip())
-        .first()
-    )
-    if (
-        user is None
-        or not user.passwordHash
-        or user.role == UserRole.STUDENT
-        or not verify_password(body.password, user.passwordHash)
-    ):
+    reg_no = body.registrationNumber.strip().upper()
+    user = db.query(User).filter(func.upper(User.registrationNumber) == reg_no).first()
+
+    # Always run a bcrypt comparison (against a dummy hash when there is no such user) so an
+    # unknown registration number takes as long as a wrong password.
+    password_ok = verify_password(body.password, user.passwordHash if user is not None else None)
+    if user is None or user.role == UserRole.STUDENT or not password_ok:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid registration number or password.",
@@ -256,7 +319,7 @@ def admin_login(body: AdminLoginRequest, db: Session = Depends(get_db)):
     }
 
 
-@router.post("/admin/change-password")
+@router.post("/admin/change-password", dependencies=[Depends(auth_rate_limiter)])
 def change_admin_password(
     body: ChangePasswordRequest,
     auth: AuthPayload = Depends(get_current_user),
@@ -266,7 +329,31 @@ def change_admin_password(
     if user is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found.")
 
-    user.passwordHash = hash_password(body.newPassword)
+    # Students sign in with Google only; this endpoint must not let them create a password.
+    if user.role == UserRole.STUDENT or not user.passwordHash:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Password sign-in is not enabled for this account.",
+        )
+
+    if not verify_password(body.currentPassword, user.passwordHash):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Current password is incorrect.",
+        )
+    if body.currentPassword == body.newPassword:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="New password must be different from the current password.",
+        )
+
+    try:
+        user.passwordHash = hash_password(body.newPassword)
+    except ValueError as exc:
+        # hash_password enforces the password policy (min length, bcrypt's 72-byte limit).
+        # Its messages are written for end users, so return them as a 400 instead of a 500.
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+
     user.mustChangePassword = False
     db.commit()
     return {"ok": True}

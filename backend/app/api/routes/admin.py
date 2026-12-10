@@ -1,7 +1,7 @@
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import or_
 from sqlalchemy.orm import Session, selectinload
 
@@ -22,21 +22,28 @@ from app.models import (
 )
 from app.security.jwt import AuthPayload
 from app.security.rbac import require_roles
+from app.security.sanitize import clean_name, clean_text
 
+# Role tiers, lowest to highest privilege. Every endpoint below states its tier explicitly.
+STAFF_ROLES = (
+    UserRole.COMMUNITY_MODERATOR,
+    UserRole.MODERATOR,
+    UserRole.ADMIN,
+    UserRole.SUPER_ADMIN,
+)
+MOD_ROLES = (UserRole.MODERATOR, UserRole.ADMIN, UserRole.SUPER_ADMIN)
+ADMIN_ROLES = (UserRole.ADMIN, UserRole.SUPER_ADMIN)
+SUPER_ROLES = (UserRole.SUPER_ADMIN,)
+
+# Router-level gate: nothing under /api/admin is reachable without a staff role.
+# Endpoints then narrow it further (dependencies are ANDed, never ORed).
 router = APIRouter(
     prefix="/api/admin",
     tags=["Admin & Moderation"],
-    dependencies=[
-        Depends(
-            require_roles(
-                UserRole.COMMUNITY_MODERATOR,
-                UserRole.MODERATOR,
-                UserRole.ADMIN,
-                UserRole.SUPER_ADMIN,
-            )
-        )
-    ],
+    dependencies=[Depends(require_roles(*STAFF_ROLES))],
 )
+
+MAX_KEYWORDS_PER_IMPORT = 6500
 
 
 class RoleChangeRequest(BaseModel):
@@ -60,21 +67,68 @@ class AddKeywordRequest(BaseModel):
     category: str = Field(default="other", max_length=50)
     severity: KeywordSeverity = KeywordSeverity.MEDIUM
 
+    @field_validator("word")
+    @classmethod
+    def _clean_word(cls, v: str) -> str:
+        cleaned = clean_text(v, max_length=200).lower()
+        if not cleaned:
+            raise ValueError("must not be empty")
+        return cleaned
+
+    @field_validator("category")
+    @classmethod
+    def _clean_category(cls, v: str) -> str:
+        return clean_name(v, max_length=50)
+
 
 class UpdateKeywordRequest(BaseModel):
     isEnabled: bool | None = None
     category: str | None = Field(default=None, max_length=50)
     severity: KeywordSeverity | None = None
 
+    @field_validator("category")
+    @classmethod
+    def _clean_category(cls, v: str | None) -> str | None:
+        return None if v is None else clean_name(v, max_length=50)
+
 
 class BulkKeywordsRequest(BaseModel):
-    words: list[str]
-    category: str = "other"
+    words: list[str] = Field(min_length=1, max_length=MAX_KEYWORDS_PER_IMPORT)
+    category: str = Field(default="other", max_length=50)
     severity: KeywordSeverity = KeywordSeverity.MEDIUM
+
+    @field_validator("words")
+    @classmethod
+    def _clean_words(cls, v: list[str]) -> list[str]:
+        cleaned: list[str] = []
+        for raw in v:
+            if len(raw) > 200:
+                raise ValueError("each keyword must be at most 200 characters")
+            word = clean_text(raw, max_length=200).lower()
+            if word:
+                cleaned.append(word)
+        return list(dict.fromkeys(cleaned))
+
+    @field_validator("category")
+    @classmethod
+    def _clean_category(cls, v: str) -> str:
+        return clean_name(v, max_length=50)
 
 
 class ResolveAppealRequest(BaseModel):
     status: Literal["Approved", "Rejected"]
+
+
+def _escape_like(term: str) -> str:
+    """Escape LIKE wildcards so a search for '%' or '_' is literal."""
+    return term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _visible_author_id(auth: AuthPayload, is_anonymous: bool, author_id: str | None) -> str | None:
+    """Only admins may see who is behind an anonymous item; lower staff tiers may not."""
+    if is_anonymous and auth.role not in ADMIN_ROLES:
+        return None
+    return author_id
 
 
 @router.get("/overview")
@@ -92,19 +146,19 @@ def admin_overview(db: Session = Depends(get_db)):
 
 @router.get(
     "/students",
-    dependencies=[Depends(require_roles(UserRole.ADMIN, UserRole.SUPER_ADMIN))],
+    dependencies=[Depends(require_roles(*ADMIN_ROLES))],
 )
-def list_students(q: str = "", db: Session = Depends(get_db)):
+def list_students(q: str = Query(default="", max_length=100), db: Session = Depends(get_db)):
     query = db.query(User)
     term = q.strip()
     if term:
-        like = f"%{term}%"
+        like = f"%{_escape_like(term)}%"
         query = query.filter(
             or_(
-                User.displayName.ilike(like),
-                User.email.ilike(like),
-                User.collegeEmail.ilike(like),
-                User.registrationNumber.ilike(like),
+                User.displayName.ilike(like, escape="\\"),
+                User.email.ilike(like, escape="\\"),
+                User.collegeEmail.ilike(like, escape="\\"),
+                User.registrationNumber.ilike(like, escape="\\"),
             )
         )
     rows = query.order_by(User.createdAt.desc()).limit(50).all()
@@ -129,27 +183,36 @@ def list_students(q: str = "", db: Session = Depends(get_db)):
     }
 
 
-@router.patch(
-    "/students/{student_id}/role",
-    dependencies=[Depends(require_roles(UserRole.SUPER_ADMIN))],
-)
+@router.patch("/students/{student_id}/role")
 def change_student_role(
     student_id: str,
     body: RoleChangeRequest,
-    auth: AuthPayload = Depends(require_roles(UserRole.SUPER_ADMIN)),
+    auth: AuthPayload = Depends(require_roles(*SUPER_ROLES)),
     db: Session = Depends(get_db),
 ):
+    if student_id == auth.user_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="You cannot change your own role.",
+        )
+
     user = db.query(User).filter(User.id == student_id).first()
     if user is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Student not found.")
+    if user.role == UserRole.SUPER_ADMIN:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="A super admin's role cannot be changed here.",
+        )
 
+    old_role = user.role.value
     user.role = UserRole(body.role)
     db.add(
         AuditLog(
             adminId=auth.user_id,
             action="ROLE_UPDATED",
             targetId=user.id,
-            details=f"Updated {user.displayName} role to {body.role}",
+            details=f"Changed {user.displayName} role from {old_role} to {body.role}",
         )
     )
     db.commit()
@@ -164,19 +227,31 @@ def change_student_role(
     }
 
 
-@router.patch(
-    "/students/{student_id}/suspend",
-    dependencies=[Depends(require_roles(UserRole.ADMIN, UserRole.SUPER_ADMIN))],
-)
+@router.patch("/students/{student_id}/suspend")
 def suspend_student(
     student_id: str,
     body: SuspendRequest,
-    auth: AuthPayload = Depends(require_roles(UserRole.ADMIN, UserRole.SUPER_ADMIN)),
+    auth: AuthPayload = Depends(require_roles(*ADMIN_ROLES)),
     db: Session = Depends(get_db),
 ):
+    if student_id == auth.user_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="You cannot suspend or restore your own account.",
+        )
+
     user = db.query(User).filter(User.id == student_id).first()
     if user is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Student not found.")
+
+    # Privilege hierarchy: nobody suspends a super admin; only a super admin touches an admin.
+    if user.role == UserRole.SUPER_ADMIN or (
+        user.role == UserRole.ADMIN and auth.role != UserRole.SUPER_ADMIN
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You do not have permission to change this account's suspension.",
+        )
 
     user.isSuspended = body.suspend
     db.add(
@@ -214,14 +289,7 @@ def list_reports(db: Session = Depends(get_db)):
 def update_report_status(
     report_id: str,
     body: UpdateReportRequest,
-    auth: AuthPayload = Depends(
-        require_roles(
-            UserRole.COMMUNITY_MODERATOR,
-            UserRole.MODERATOR,
-            UserRole.ADMIN,
-            UserRole.SUPER_ADMIN,
-        )
-    ),
+    auth: AuthPayload = Depends(require_roles(*STAFF_ROLES)),
     db: Session = Depends(get_db),
 ):
     report = db.query(Report).filter(Report.id == report_id).first()
@@ -229,14 +297,13 @@ def update_report_status(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Report not found.")
 
     report.status = ReportStatus(body.status)
-    if report.targetType == "Post":
+    # Only an explicit RESOLVED removes content. Previously REVIEWED/DISMISSED forced the post
+    # back to PUBLISHED, which could resurrect posts removed by moderators or deleted by authors.
+    # Use PATCH /moderation/posts/{id} to deliberately re-publish a post.
+    if body.status == "RESOLVED" and report.targetType == "Post":
         target_post = db.query(Post).filter(Post.id == report.targetId).first()
         if target_post:
-            target_post.moderationStatus = (
-                ModerationStatus.REMOVED
-                if body.status == "RESOLVED"
-                else ModerationStatus.PUBLISHED
-            )
+            target_post.moderationStatus = ModerationStatus.REMOVED
 
     db.add(
         AuditLog(
@@ -251,23 +318,29 @@ def update_report_status(
 
 
 @router.get("/moderation/queue")
-def get_moderation_queue(db: Session = Depends(get_db)):
+def get_moderation_queue(
+    auth: AuthPayload = Depends(require_roles(*STAFF_ROLES)),
+    db: Session = Depends(get_db),
+):
     posts = (
         db.query(Post)
         .filter(Post.moderationStatus == ModerationStatus.PENDING_REVIEW)
         .order_by(Post.createdAt.desc())
+        .limit(100)
         .all()
     )
     comments = (
         db.query(Comment)
         .filter(Comment.moderationStatus == ModerationStatus.PENDING_REVIEW)
         .order_by(Comment.createdAt.desc())
+        .limit(100)
         .all()
     )
     messages = (
         db.query(CommunityMessage)
         .filter(CommunityMessage.moderationStatus == ModerationStatus.PENDING_REVIEW)
         .order_by(CommunityMessage.createdAt.desc())
+        .limit(100)
         .all()
     )
 
@@ -278,7 +351,7 @@ def get_moderation_queue(db: Session = Depends(get_db)):
                 "title": p.title,
                 "content": p.content,
                 "isAnonymous": p.isAnonymous,
-                "authorId": p.authorId,
+                "authorId": _visible_author_id(auth, p.isAnonymous, p.authorId),
                 "moderationEvidence": p.moderationEvidence,
                 "createdAt": p.createdAt.isoformat(),
             }
@@ -291,7 +364,7 @@ def get_moderation_queue(db: Session = Depends(get_db)):
                 "parentId": c.parentId,
                 "content": c.content,
                 "isAnonymous": c.isAnonymous,
-                "authorId": c.authorId,
+                "authorId": _visible_author_id(auth, c.isAnonymous, c.authorId),
                 "moderationEvidence": c.moderationEvidence,
                 "createdAt": c.createdAt.isoformat(),
             }
@@ -303,7 +376,7 @@ def get_moderation_queue(db: Session = Depends(get_db)):
                 "communityId": m.communityId,
                 "text": m.text,
                 "isAnonymous": m.isAnonymous,
-                "authorId": m.authorId,
+                "authorId": _visible_author_id(auth, m.isAnonymous, m.authorId),
                 "moderationEvidence": m.moderationEvidence,
                 "createdAt": m.createdAt.isoformat(),
             }
@@ -316,14 +389,7 @@ def get_moderation_queue(db: Session = Depends(get_db)):
 def moderate_post(
     post_id: str,
     body: ModeratePostRequest,
-    auth: AuthPayload = Depends(
-        require_roles(
-            UserRole.COMMUNITY_MODERATOR,
-            UserRole.MODERATOR,
-            UserRole.ADMIN,
-            UserRole.SUPER_ADMIN,
-        )
-    ),
+    auth: AuthPayload = Depends(require_roles(*STAFF_ROLES)),
     db: Session = Depends(get_db),
 ):
     post = db.query(Post).filter(Post.id == post_id).first()
@@ -345,7 +411,12 @@ def moderate_post(
 
 @router.get("/dictionary")
 def list_dictionary(db: Session = Depends(get_db)):
-    rows = db.query(ModerationKeyword).order_by(ModerationKeyword.addedAt.desc()).limit(6500).all()
+    rows = (
+        db.query(ModerationKeyword)
+        .order_by(ModerationKeyword.addedAt.desc())
+        .limit(MAX_KEYWORDS_PER_IMPORT)
+        .all()
+    )
     return {
         "keywords": [
             {
@@ -361,21 +432,13 @@ def list_dictionary(db: Session = Depends(get_db)):
     }
 
 
-@router.post(
-    "/dictionary",
-    status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(require_roles(UserRole.MODERATOR, UserRole.ADMIN, UserRole.SUPER_ADMIN))],
-)
+@router.post("/dictionary", status_code=status.HTTP_201_CREATED)
 def add_keyword(
     body: AddKeywordRequest,
-    auth: AuthPayload = Depends(
-        require_roles(UserRole.MODERATOR, UserRole.ADMIN, UserRole.SUPER_ADMIN)
-    ),
+    auth: AuthPayload = Depends(require_roles(*MOD_ROLES)),
     db: Session = Depends(get_db),
 ):
-    word = body.word.strip().lower()
-    if not word:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Keyword word is required.")
+    word = body.word  # already cleaned and lower-cased by the request model
 
     kw = db.query(ModerationKeyword).filter(ModerationKeyword.word == word).first()
     if kw:
@@ -405,28 +468,37 @@ def add_keyword(
     return {"keyword": {"id": kw.id, "word": kw.word, "severity": kw.severity.value}}
 
 
-@router.patch(
-    "/dictionary/{keyword_id}",
-    dependencies=[Depends(require_roles(UserRole.MODERATOR, UserRole.ADMIN, UserRole.SUPER_ADMIN))],
-)
-def update_keyword(keyword_id: str, body: UpdateKeywordRequest, db: Session = Depends(get_db)):
+@router.patch("/dictionary/{keyword_id}")
+def update_keyword(
+    keyword_id: str,
+    body: UpdateKeywordRequest,
+    auth: AuthPayload = Depends(require_roles(*MOD_ROLES)),
+    db: Session = Depends(get_db),
+):
     kw = db.query(ModerationKeyword).filter(ModerationKeyword.id == keyword_id).first()
     if kw is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Keyword not found.")
-    for k, v in body.model_dump(exclude_none=True).items():
+
+    changes = body.model_dump(exclude_none=True)
+    for k, v in changes.items():
         setattr(kw, k, v)
+    db.add(
+        AuditLog(
+            adminId=auth.user_id,
+            action="KEYWORD_UPDATED",
+            targetId=kw.id,
+            details=f'Updated keyword "{kw.word}": {", ".join(sorted(changes)) or "no changes"}',
+        )
+    )
     db.commit()
     db.refresh(kw)
     return {"keyword": {"id": kw.id, "word": kw.word, "isEnabled": kw.isEnabled}}
 
 
-@router.delete(
-    "/dictionary/{keyword_id}",
-    dependencies=[Depends(require_roles(UserRole.ADMIN, UserRole.SUPER_ADMIN))],
-)
+@router.delete("/dictionary/{keyword_id}")
 def delete_keyword(
     keyword_id: str,
-    auth: AuthPayload = Depends(require_roles(UserRole.ADMIN, UserRole.SUPER_ADMIN)),
+    auth: AuthPayload = Depends(require_roles(*ADMIN_ROLES)),
     db: Session = Depends(get_db),
 ):
     kw = db.query(ModerationKeyword).filter(ModerationKeyword.id == keyword_id).first()
@@ -448,12 +520,10 @@ def delete_keyword(
 @router.post("/dictionary/bulk", status_code=status.HTTP_201_CREATED)
 def bulk_import_keywords(
     body: BulkKeywordsRequest,
-    auth: AuthPayload = Depends(
-        require_roles(UserRole.MODERATOR, UserRole.ADMIN, UserRole.SUPER_ADMIN)
-    ),
+    auth: AuthPayload = Depends(require_roles(*MOD_ROLES)),
     db: Session = Depends(get_db),
 ):
-    clean = list(dict.fromkeys(w.strip().lower() for w in body.words if w.strip()))[:6500]
+    clean = body.words  # already cleaned, lower-cased, de-duplicated and capped by the model
     existing = {
         r[0]
         for r in db.query(ModerationKeyword.word)
@@ -485,13 +555,14 @@ def bulk_import_keywords(
 
 @router.get(
     "/appeals",
-    dependencies=[Depends(require_roles(UserRole.ADMIN, UserRole.SUPER_ADMIN))],
+    dependencies=[Depends(require_roles(*ADMIN_ROLES))],
 )
 def list_appeals(db: Session = Depends(get_db)):
     rows = (
         db.query(Appeal)
         .options(selectinload(Appeal.user))
         .order_by(Appeal.createdAt.desc())
+        .limit(200)
         .all()
     )
     return {
@@ -513,12 +584,19 @@ def list_appeals(db: Session = Depends(get_db)):
 def resolve_appeal(
     appeal_id: str,
     body: ResolveAppealRequest,
-    auth: AuthPayload = Depends(require_roles(UserRole.ADMIN, UserRole.SUPER_ADMIN)),
+    auth: AuthPayload = Depends(require_roles(*ADMIN_ROLES)),
     db: Session = Depends(get_db),
 ):
     appeal = db.query(Appeal).filter(Appeal.id == appeal_id).first()
     if appeal is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Appeal not found.")
+    # An appeal is decided once. Re-resolving an old "Approved" appeal must not silently
+    # un-suspend a user who was suspended again afterwards.
+    if appeal.status != "Pending":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This appeal has already been resolved.",
+        )
 
     appeal.status = body.status
     if body.status == "Approved":
@@ -540,7 +618,7 @@ def resolve_appeal(
 
 @router.get(
     "/audit-logs",
-    dependencies=[Depends(require_roles(UserRole.ADMIN, UserRole.SUPER_ADMIN))],
+    dependencies=[Depends(require_roles(*ADMIN_ROLES))],
 )
 def list_audit_logs(db: Session = Depends(get_db)):
     rows = (
