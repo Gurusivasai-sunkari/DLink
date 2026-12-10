@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import {
   CURRENT_USER,
   INITIAL_AUDIT_LOGS as DEMO_AUDIT_LOGS,
@@ -63,20 +63,44 @@ import { AppLayout } from './layouts/AppLayout';
 import { CreatePostModal } from './components/CreatePostModal';
 import { ReportModal } from './components/ReportModal';
 import { ToastBanner, type ToastMessage } from './components/Toast';
-import { HomePage } from './pages/HomePage';
-import { LandingPage } from './pages/LandingPage';
-import { CommunitiesPage } from './pages/CommunitiesPage';
-import { StudyHubPage } from './features/study-hub/StudyHubPage';
-import { FunZonePage } from './features/fun-zone/FunZonePage';
-import { OnboardingPage } from './pages/OnboardingPage';
-import { ProfilePage } from './pages/ProfilePage';
-import { SearchPage } from './pages/SearchPage';
-import { NotificationsPage } from './pages/NotificationsPage';
-import { SavedPage } from './pages/SavedPage';
-import { SettingsPage } from './pages/SettingsPage';
-import { AdminPage } from './pages/AdminPage';
-import { AdminLoginPage } from './pages/AdminLoginPage';
-import { AccessDeniedPage } from './pages/AccessDeniedPage';
+import { type FeedFilter } from './pages/HomePage';
+
+const HomePage = lazy(() => import('./pages/HomePage').then((m) => ({ default: m.HomePage })));
+const LandingPage = lazy(() => import('./pages/LandingPage').then((m) => ({ default: m.LandingPage })));
+const CommunitiesPage = lazy(() =>
+  import('./pages/CommunitiesPage').then((m) => ({ default: m.CommunitiesPage }))
+);
+const StudyHubPage = lazy(() =>
+  import('./features/study-hub/StudyHubPage').then((m) => ({ default: m.StudyHubPage }))
+);
+const FunZonePage = lazy(() =>
+  import('./features/fun-zone/FunZonePage').then((m) => ({ default: m.FunZonePage }))
+);
+const OnboardingPage = lazy(() =>
+  import('./pages/OnboardingPage').then((m) => ({ default: m.OnboardingPage }))
+);
+const ProfilePage = lazy(() =>
+  import('./pages/ProfilePage').then((m) => ({ default: m.ProfilePage }))
+);
+const SearchPage = lazy(() => import('./pages/SearchPage').then((m) => ({ default: m.SearchPage })));
+const NotificationsPage = lazy(() =>
+  import('./pages/NotificationsPage').then((m) => ({ default: m.NotificationsPage }))
+);
+const SavedPage = lazy(() => import('./pages/SavedPage').then((m) => ({ default: m.SavedPage })));
+const SettingsPage = lazy(() =>
+  import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage }))
+);
+const AdminPage = lazy(() => import('./pages/AdminPage').then((m) => ({ default: m.AdminPage })));
+const AdminLoginPage = lazy(() =>
+  import('./pages/AdminLoginPage').then((m) => ({ default: m.AdminLoginPage }))
+);
+const AccessDeniedPage = lazy(() =>
+  import('./pages/AccessDeniedPage').then((m) => ({ default: m.AccessDeniedPage }))
+);
+
+const PageFallback = () => (
+  <div className="p-6 text-center text-xs text-[#77766F]">Loading view...</div>
+);
 
 const GUEST_USER: UserProfile = {
   id: 'guest',
@@ -260,6 +284,7 @@ export function App() {
   const [backendLoading, setBackendLoading] = useState(false);
   const [backendError, setBackendError] = useState<string | null>(null);
   const [postsPage, setPostsPage] = useState(1);
+  const [feedFilter, setFeedFilter] = useState<FeedFilter>('for_you');
   const [hasMorePosts, setHasMorePosts] = useState(false);
   const [loadingMorePosts, setLoadingMorePosts] = useState(false);
 
@@ -454,7 +479,7 @@ export function App() {
     const nextPage = postsPage + 1;
     setLoadingMorePosts(true);
     try {
-      const res = await apiClient.listPosts({ page: nextPage, limit: 20 });
+      const res = await apiClient.listPosts({ page: nextPage, limit: 20, filter: feedFilter });
       const mapped = res.posts.map((p) => mapBackendPost(p, user.id));
       setPosts((prev) => {
         const existing = new Set(prev.map((p) => p.id));
@@ -468,7 +493,23 @@ export function App() {
     } finally {
       setLoadingMorePosts(false);
     }
-  }, [hasMorePosts, loadingMorePosts, postsPage, user.id]);
+  }, [feedFilter, hasMorePosts, loadingMorePosts, postsPage, user.id]);
+
+  const handleFeedFilterChange = useCallback(
+    async (nextFilter: FeedFilter) => {
+      setFeedFilter(nextFilter);
+      if (!hasBackendAuth()) return;
+      try {
+        const res = await apiClient.listPosts({ page: 1, limit: 20, filter: nextFilter });
+        setPosts(res.posts.map((p) => mapBackendPost(p, user.id)));
+        setPostsPage(1);
+        setHasMorePosts(res.posts.length === 20);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Failed to refresh feed', 'warning');
+      }
+    },
+    [user.id]
+  );
 
   useEffect(() => {
     const token = authStorage.getToken();
@@ -595,20 +636,11 @@ export function App() {
 
   // Post interactions
   const handleToggleLike = (postId: string) => {
-    setPosts((prev) =>
-      prev.map((p) =>
-        p.id === postId
-          ? {
-              ...p,
-              likedByMe: !p.likedByMe,
-              likes: p.likedByMe ? Math.max(0, p.likes - 1) : p.likes + 1,
-            }
-          : p
-      )
-    );
+    handleReactPost(postId, 'like');
   };
 
   const handleReactPost = (postId: string, reaction: ReactionType) => {
+    const prevPosts = posts;
     setPosts((prev) =>
       prev.map((p) => {
         if (p.id !== postId) return p;
@@ -642,6 +674,7 @@ export function App() {
     );
     if (hasBackendAuth()) {
       apiClient.reactPost(postId, reaction).catch((err) => {
+        setPosts(prevPosts);
         showToast(err instanceof Error ? err.message : 'Reaction failed', 'warning');
       });
     }
@@ -786,8 +819,10 @@ export function App() {
     const modCheck = checkContentModeration(content, enabledKeywordWords);
     const status: ModerationStatus = modCheck.flagged ? 'pending_review' : 'published';
 
+    const prevPosts = posts;
+    const tempId = `c-${Date.now()}`;
     const newComment: PostComment = {
-      id: `c-${Date.now()}`,
+      id: tempId,
       isAnonymous,
       realAuthorId: user.id,
       ...(isAnonymous
@@ -821,6 +856,26 @@ export function App() {
       apiClient
         .addComment(postId, { content, isAnonymous })
         .then((res) => {
+          setPosts((prev) =>
+            prev.map((p) =>
+              p.id === postId
+                ? {
+                    ...p,
+                    comments: p.comments.map((c) =>
+                      c.id === tempId
+                        ? {
+                            ...c,
+                            id: res.comment.id,
+                            moderationStatus: (res.heldForReview
+                              ? 'pending_review'
+                              : 'published') as ModerationStatus,
+                          }
+                        : c
+                    ),
+                  }
+                : p
+            )
+          );
           showToast(
             res.heldForReview
               ? 'Comment held for moderation review.'
@@ -830,7 +885,10 @@ export function App() {
             res.heldForReview ? 'warning' : 'success'
           );
         })
-        .catch((err) => showToast(err instanceof Error ? err.message : 'Comment failed', 'warning'));
+        .catch((err) => {
+          setPosts(prevPosts);
+          showToast(err instanceof Error ? err.message : 'Comment failed', 'warning');
+        });
       return;
     }
     showToast(
@@ -857,8 +915,10 @@ export function App() {
     const modCheck = checkContentModeration(content, enabledKeywordWords);
     const status: ModerationStatus = modCheck.flagged ? 'pending_review' : 'published';
 
+    const prevPosts = posts;
+    const tempReplyId = `r-${Date.now()}`;
     const newReply: PostComment = {
-      id: `r-${Date.now()}`,
+      id: tempReplyId,
       isAnonymous,
       realAuthorId: user.id,
       ...(isAnonymous
@@ -900,12 +960,42 @@ export function App() {
       apiClient
         .addComment(postId, { content, isAnonymous, parentId: parentCommentId })
         .then((res) => {
+          setPosts((prev) =>
+            prev.map((p) =>
+              p.id === postId
+                ? {
+                    ...p,
+                    comments: p.comments.map((c) =>
+                      c.id === parentCommentId
+                        ? {
+                            ...c,
+                            replies: c.replies.map((r) =>
+                              r.id === tempReplyId
+                                ? {
+                                    ...r,
+                                    id: res.comment.id,
+                                    moderationStatus: (res.heldForReview
+                                      ? 'pending_review'
+                                      : 'published') as ModerationStatus,
+                                  }
+                                : r
+                            ),
+                          }
+                        : c
+                    ),
+                  }
+                : p
+            )
+          );
           showToast(
             res.heldForReview ? 'Reply held for moderation review.' : 'Reply posted',
             res.heldForReview ? 'warning' : 'success'
           );
         })
-        .catch((err) => showToast(err instanceof Error ? err.message : 'Reply failed', 'warning'));
+        .catch((err) => {
+          setPosts(prevPosts);
+          showToast(err instanceof Error ? err.message : 'Reply failed', 'warning');
+        });
       return;
     }
     showToast(
@@ -1078,6 +1168,9 @@ export function App() {
   };
 
   const handleToggleJoinCommunity = (communityId: string) => {
+    const prevCommunities = communities;
+    const targetComm = communities.find((c) => c.id === communityId);
+    const wasJoined = Boolean(targetComm?.isJoined);
     setCommunities((prev) =>
       prev.map((c) => {
         if (c.id !== communityId) return c;
@@ -1112,7 +1205,15 @@ export function App() {
               .catch(() => {});
           }
         })
-        .catch((err) => showToast(err instanceof Error ? err.message : 'Failed to update membership', 'warning'));
+        .catch((err) => {
+          setCommunities(prevCommunities);
+          if (wasJoined) {
+            realtimeClient.joinCommunity(communityId);
+          } else {
+            realtimeClient.leaveCommunity(communityId);
+          }
+          showToast(err instanceof Error ? err.message : 'Failed to update membership', 'warning');
+        });
     }
   };
 
@@ -1200,6 +1301,7 @@ export function App() {
   };
 
   const handleReactCommunityMessage = (messageId: string, emoji: string) => {
+    const prevMessages = communityMessages;
     const target = communityMessages.find((m) => m.id === messageId);
     setCommunityMessages((prev) =>
       prev.map((m) =>
@@ -1209,7 +1311,10 @@ export function App() {
       )
     );
     if (hasBackendAuth() && target) {
-      apiClient.reactCommunityMessage(target.communityId, messageId, emoji).catch(() => {});
+      apiClient.reactCommunityMessage(target.communityId, messageId, emoji).catch((err) => {
+        setCommunityMessages(prevMessages);
+        showToast(err instanceof Error ? err.message : 'Message reaction failed', 'warning');
+      });
     }
   };
 
@@ -1246,13 +1351,26 @@ export function App() {
   };
 
   const handleAdminModeratePost = (postId: string, status: ModerationStatus) => {
+    const prevPosts = posts;
     setPosts((prev) =>
       prev.map((p) => (p.id === postId ? { ...p, moderationStatus: status } : p))
     );
     if (hasBackendAuth()) {
-      apiClient.moderatePost(postId, status).catch((err) => {
-        showToast(err instanceof Error ? err.message : 'Moderation failed', 'warning');
-      });
+      apiClient
+        .moderatePost(postId, status)
+        .then(() => {
+          appendAuditLog(
+            status === 'published' ? 'POST_APPROVED' : 'POST_REMOVED',
+            postId,
+            `Set post moderationStatus=${status}`
+          );
+          showToast(`Post marked as ${status}`, 'info');
+        })
+        .catch((err) => {
+          setPosts(prevPosts);
+          showToast(err instanceof Error ? err.message : 'Moderation failed', 'warning');
+        });
+      return;
     }
     appendAuditLog(
       status === 'published' ? 'POST_APPROVED' : 'POST_REMOVED',
@@ -1300,7 +1418,7 @@ export function App() {
   // Dedicated full-screen /admin/login route
   if (activeSection === 'admin-login') {
     return (
-      <>
+      <Suspense fallback={<PageFallback />}>
         <AdminLoginPage
           key={loginFormKey}
           onLogin={async (regNo, password) => {
@@ -1355,7 +1473,7 @@ export function App() {
           }}
         />
         <ToastBanner toast={toast} onDismiss={() => setToast(null)} />
-      </>
+      </Suspense>
     );
   }
 
@@ -1430,7 +1548,7 @@ export function App() {
 
   if (!hasBackendAuth() && !demoActive) {
     return (
-      <>
+      <Suspense fallback={<PageFallback />}>
         <LandingPage
           onGoogleSignIn={handleGoogleSignIn}
           onAdminLoginNavigate={() => navigate('admin-login')}
@@ -1455,13 +1573,13 @@ export function App() {
           }}
         />
         <ToastBanner toast={toast} onDismiss={() => setToast(null)} />
-      </>
+      </Suspense>
     );
   }
 
   if (hasBackendAuth() && user.role === 'student' && !user.onboardingCompleted) {
     return (
-      <>
+      <Suspense fallback={<PageFallback />}>
         <OnboardingPage
           user={user}
           onCompleted={(updated) => {
@@ -1477,7 +1595,7 @@ export function App() {
           }}
         />
         <ToastBanner toast={toast} onDismiss={() => setToast(null)} />
-      </>
+      </Suspense>
     );
   }
 
@@ -1527,6 +1645,7 @@ export function App() {
           Backend sync notice: {backendError}
         </div>
       )}
+      <Suspense fallback={<PageFallback />}>
       {activeSection === 'home' && (
         <HomePage
           user={user}
@@ -1537,6 +1656,7 @@ export function App() {
           hasMore={hasMorePosts}
           isLoadingMore={loadingMorePosts}
           onLoadMore={loadMorePosts}
+          onFilterChange={handleFeedFilterChange}
           onOpenComposer={openComposer}
           onAdminModeratePost={handleAdminModeratePost}
           onToggleLike={handleToggleLike}
@@ -1725,9 +1845,7 @@ export function App() {
               );
             }}
             onUpvoteAnswer={(doubtId, answerId) => {
-              if (hasBackendAuth()) {
-                apiClient.upvoteDoubtAnswer(doubtId, answerId).catch(() => {});
-              }
+              const prevDoubts = doubts;
               setDoubts((prev) =>
                 prev.map((d) =>
                   d.id === doubtId
@@ -1746,11 +1864,15 @@ export function App() {
                     : d
                 )
               );
+              if (hasBackendAuth()) {
+                apiClient.upvoteDoubtAnswer(doubtId, answerId).catch((err) => {
+                  setDoubts(prevDoubts);
+                  showToast(err instanceof Error ? err.message : 'Failed to upvote answer', 'warning');
+                });
+              }
             }}
           onMarkUsefulAnswer={(doubtId, answerId) => {
-            if (hasBackendAuth()) {
-              apiClient.acceptDoubtAnswer(doubtId, answerId).catch(() => {});
-            }
+            const prevDoubts = doubts;
             setDoubts((prev) =>
               prev.map((d) =>
                 d.id === doubtId
@@ -1765,6 +1887,21 @@ export function App() {
                   : d
               )
             );
+            if (hasBackendAuth()) {
+              apiClient
+                .acceptDoubtAnswer(doubtId, answerId)
+                .then(() => {
+                  showToast('Marked as useful answer!');
+                })
+                .catch((err) => {
+                  setDoubts(prevDoubts);
+                  showToast(
+                    err instanceof Error ? err.message : 'Failed to mark answer as useful',
+                    'warning'
+                  );
+                });
+              return;
+            }
             showToast('Marked as useful answer!');
           }}
           onToggleDoubtSolved={(doubtId) => {
@@ -1935,6 +2072,7 @@ export function App() {
           onClearViewingStudent={() => setViewingStudent(null)}
           posts={visiblePosts}
           onUpdateProfile={(next) => {
+            const prevUser = user;
             setUser(next);
             if (hasBackendAuth()) {
               apiClient
@@ -1949,7 +2087,12 @@ export function App() {
                   defaultAnonymous: next.defaultAnonymous,
                   discoverable: next.discoverable,
                 })
-                .catch((err) => showToast(err instanceof Error ? err.message : 'Profile save failed', 'warning'));
+                .then(() => showToast('Profile updated'))
+                .catch((err) => {
+                  setUser(prevUser);
+                  showToast(err instanceof Error ? err.message : 'Profile save failed', 'warning');
+                });
+              return;
             }
             showToast('Profile updated');
           }}
@@ -2049,6 +2192,26 @@ export function App() {
             setBlockedAuthors((prev) => prev.filter((b) => b.id !== authorId));
             showToast('Account unblocked', 'info');
           }}
+          onSubmitAppeal={async (reason) => {
+            if (hasBackendAuth()) {
+              const res = await apiClient.submitAppeal(reason);
+              setAppeals((prev) => [mapBackendAppeal(res.appeal), ...prev]);
+              showToast('Appeal submitted to Campus Moderation', 'info');
+              return;
+            }
+            setAppeals((prev) => [
+              {
+                id: `app-${Date.now()}`,
+                userId: user.id,
+                userName: user.displayName,
+                reason,
+                createdAt: 'Just now',
+                status: 'Pending',
+              },
+              ...prev,
+            ]);
+            showToast('Appeal submitted (demo mode)', 'info');
+          }}
           onResetDemo={handleResetDemo}
           isDemoMode={demoActive && !hasBackendAuth()}
         />
@@ -2071,27 +2234,37 @@ export function App() {
             auditLogs={auditLogs}
             appeals={appeals}
             onUpdateReportStatus={(id, status) => {
+              const prevReports = reports;
+              const prevPosts = posts;
               const targetReport = reports.find((r) => r.id === id);
-              if (hasBackendAuth()) {
-                const apiStatus = status.toUpperCase() as 'REVIEWED' | 'RESOLVED' | 'DISMISSED';
-                apiClient.updateReportStatus(id, apiStatus).catch((err) => {
-                  showToast(err instanceof Error ? err.message : 'Report update failed', 'warning');
-                });
-              }
               setReports((prev) =>
                 prev.map((r) => (r.id === id ? { ...r, status } : r))
               );
-              if (targetReport?.targetType === 'Post') {
+              if (status === 'Resolved' && targetReport?.targetType === 'Post') {
                 setPosts((prev) =>
                   prev.map((p) =>
-                    p.id === targetReport.targetId
-                      ? {
-                          ...p,
-                          moderationStatus: status === 'Resolved' ? 'removed' : 'published',
-                        }
-                      : p
+                    p.id === targetReport.targetId ? { ...p, moderationStatus: 'removed' } : p
                   )
                 );
+              }
+              if (hasBackendAuth()) {
+                const apiStatus = status.toUpperCase() as 'REVIEWED' | 'RESOLVED' | 'DISMISSED';
+                apiClient
+                  .updateReportStatus(id, apiStatus)
+                  .then(() => {
+                    appendAuditLog(
+                      status === 'Resolved' ? 'REPORT_RESOLVED' : 'REPORT_DISMISSED',
+                      targetReport?.targetId || id,
+                      `Report ${id} marked as ${status}`
+                    );
+                    showToast(`Report marked as ${status}`, 'info');
+                  })
+                  .catch((err) => {
+                    setReports(prevReports);
+                    setPosts(prevPosts);
+                    showToast(err instanceof Error ? err.message : 'Report update failed', 'warning');
+                  });
+                return;
               }
               appendAuditLog(
                 status === 'Resolved' ? 'REPORT_RESOLVED' : 'REPORT_DISMISSED',
@@ -2135,19 +2308,34 @@ export function App() {
               showToast(`Added "${normalized}" to dictionary`);
             }}
             onToggleKeyword={(id) => {
+              const prevKeywords = keywords;
               const target = keywords.find((k) => k.id === id);
-              if (hasBackendAuth() && target) {
-                apiClient.toggleKeyword(id, !target.isEnabled).catch(() => {});
-              }
               setKeywords((prev) =>
                 prev.map((k) => (k.id === id ? { ...k, isEnabled: !k.isEnabled } : k))
               );
+              if (hasBackendAuth() && target) {
+                apiClient.toggleKeyword(id, !target.isEnabled).catch((err) => {
+                  setKeywords(prevKeywords);
+                  showToast(err instanceof Error ? err.message : 'Keyword toggle failed', 'warning');
+                });
+              }
             }}
             onRemoveKeyword={(id) => {
-              if (hasBackendAuth()) {
-                apiClient.deleteKeyword(id).catch(() => {});
-              }
+              const prevKeywords = keywords;
               setKeywords((prev) => prev.filter((k) => k.id !== id));
+              if (hasBackendAuth()) {
+                apiClient
+                  .deleteKeyword(id)
+                  .then(() => {
+                    appendAuditLog('KEYWORD_REMOVED', id, 'Removed dictionary entry');
+                    showToast('Keyword removed', 'info');
+                  })
+                  .catch((err) => {
+                    setKeywords(prevKeywords);
+                    showToast(err instanceof Error ? err.message : 'Remove keyword failed', 'warning');
+                  });
+                return;
+              }
               appendAuditLog('KEYWORD_REMOVED', id, 'Removed dictionary entry');
               showToast('Keyword removed', 'info');
             }}
@@ -2276,6 +2464,28 @@ export function App() {
                 moderationStatus: 'published',
                 reportedBy: [],
               };
+              if (hasBackendAuth()) {
+                apiClient
+                  .createPost({
+                    category: 'campus_voice',
+                    isAnonymous: false,
+                    title,
+                    content,
+                    tags: ['Official', 'SRMAP'],
+                  })
+                  .then((res) => {
+                    setPosts((prev) => [{ ...ann, id: res.post.id }, ...prev]);
+                    appendAuditLog('ANNOUNCEMENT_BROADCAST', res.post.id, `Broadcasted "${title}"`);
+                    showToast('Official campus announcement broadcasted!');
+                  })
+                  .catch((err) =>
+                    showToast(
+                      err instanceof Error ? err.message : 'Failed to broadcast announcement',
+                      'warning'
+                    )
+                  );
+                return;
+              }
               setPosts((prev) => [ann, ...prev]);
               appendAuditLog('ANNOUNCEMENT_BROADCAST', ann.id, `Broadcasted "${title}"`);
               showToast('Announcement broadcasted!');
@@ -2285,6 +2495,7 @@ export function App() {
             }}
           />
         )}
+      </Suspense>
 
       <CreatePostModal
         open={createOpen}

@@ -44,6 +44,9 @@ class Settings(BaseSettings):
     s3_public_url: str = ""
     media_max_daily_uploads: int = 50
     media_max_user_bytes: int = 262_144_000
+    image_processing_concurrency: int = 1
+    image_processing_max_queue: int = 2
+    image_processing_acquire_timeout_seconds: float = 5.0
 
     # Future Video Streaming (disabled in V1)
     video_stream_provider: str = "none"

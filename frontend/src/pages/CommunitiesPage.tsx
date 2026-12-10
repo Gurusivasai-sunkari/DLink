@@ -147,6 +147,7 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
   );
   const [attachedFile, setAttachedFile] = useState('');
   const [attachedImage, setAttachedImage] = useState('');
+  const [chatUploadError, setChatUploadError] = useState<string | null>(null);
   const [openMenuMsgId, setOpenMenuMsgId] = useState<string | null>(null);
 
   const isStaff = isAdminRole(user.role);
@@ -222,12 +223,17 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
       const file = e.target.files?.[0];
       e.target.value = '';
       if (!file) return;
+      setChatUploadError(null);
       if (isBackendConfigured() && authStorage.getToken()) {
         try {
           const res = await apiClient.uploadFileDirectToR2(file, 'chat_attachment');
           setAttachedImage(res.media.variants?.feedUrl || res.media.publicUrl || '');
-        } catch {
-          // Upload failure leaves attachedImage unchanged
+        } catch (err) {
+          setChatUploadError(
+            err instanceof Error
+              ? err.message
+              : 'Image upload failed. Please wait a moment and try again.'
+          );
         }
         return;
       }
@@ -618,10 +624,24 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
               )}
             </div>
 
-            <form
-              onSubmit={handleSendChat}
-              className="border-t border-[#E7E3DC] bg-white p-3.5 space-y-2.5"
-            >
+            {!activeCommunity.isJoined ? (
+              <div className="border-t border-[#E7E3DC] bg-[#F5F2EC] p-4 flex flex-col sm:flex-row items-center justify-between gap-3">
+                <p className="text-xs text-[#55544E]">
+                  Join <strong>{activeCommunity.name}</strong> to participate in group chat.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => onToggleJoinCommunity(activeCommunity.id)}
+                  className="shrink-0 rounded-xl bg-[#526457] px-4 py-2 text-xs font-semibold text-white hover:bg-[#435348]"
+                >
+                  Join Community
+                </button>
+              </div>
+            ) : (
+              <form
+                onSubmit={handleSendChat}
+                className="border-t border-[#E7E3DC] bg-white p-3.5 space-y-2.5"
+              >
               {replyTarget && (
                 <div className="flex items-center justify-between gap-2 rounded-xl border border-blue-200 bg-[#EDF1EE] px-3 py-1.5 text-[11px] text-[#526457]">
                   <span className="truncate">
@@ -634,6 +654,12 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
                   >
                     Cancel
                   </button>
+                </div>
+              )}
+
+              {chatUploadError && (
+                <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-[11px] text-rose-700">
+                  {chatUploadError}
                 </div>
               )}
 
@@ -721,6 +747,7 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
                 </button>
               </div>
             </form>
+            )}
           </div>
         )}
 

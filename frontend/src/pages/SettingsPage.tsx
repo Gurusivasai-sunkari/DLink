@@ -1,5 +1,6 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
+  AlertTriangle,
   RotateCcw,
   ShieldCheck,
   Sliders,
@@ -26,6 +27,7 @@ interface SettingsPageProps {
   blockedAuthors: PublicAuthor[];
   onUpdateProfile: (next: UserProfile) => void;
   onUnblockAuthor: (authorId: string) => void;
+  onSubmitAppeal?: (reason: string) => Promise<void>;
   onResetDemo: () => void;
   isDemoMode?: boolean;
 }
@@ -35,9 +37,36 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   blockedAuthors,
   onUpdateProfile,
   onUnblockAuthor,
+  onSubmitAppeal,
   onResetDemo,
   isDemoMode = false,
 }) => {
+  const [appealReason, setAppealReason] = useState('');
+  const [appealSubmitting, setAppealSubmitting] = useState(false);
+  const [appealError, setAppealError] = useState<string | null>(null);
+  const [appealSuccess, setAppealSuccess] = useState(false);
+
+  const handleAppealSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = appealReason.trim();
+    if (trimmed.length < 10) {
+      setAppealError('Please provide at least 10 characters explaining your appeal.');
+      return;
+    }
+    if (!onSubmitAppeal) return;
+    setAppealError(null);
+    setAppealSuccess(false);
+    setAppealSubmitting(true);
+    try {
+      await onSubmitAppeal(trimmed);
+      setAppealReason('');
+      setAppealSuccess(true);
+    } catch (err) {
+      setAppealError(err instanceof Error ? err.message : 'Unable to submit appeal.');
+    } finally {
+      setAppealSubmitting(false);
+    }
+  };
   const toggleInterest = (interest: string) => {
     const exists = user.interests.includes(interest);
     onUpdateProfile({
@@ -179,6 +208,52 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           </div>
         )}
       </section>
+
+      {/* Moderation Appeals */}
+      {onSubmitAppeal && (
+        <section className="rounded-2xl border border-[#E7E3DC] bg-white p-5 space-y-3">
+          <h2 className="font-display text-base font-bold text-[#20211F] flex items-center gap-2">
+            <AlertTriangle className="h-4 w-4 text-amber-600" />
+            Moderation Appeals
+          </h2>
+          <p className="text-xs text-[#77766F]">
+            If your account was suspended or content was flagged by mistake, submit an appeal for Campus Moderation review.
+          </p>
+          <form onSubmit={handleAppealSubmit} className="space-y-2.5">
+            <textarea
+              rows={3}
+              value={appealReason}
+              onChange={(e) => {
+                setAppealReason(e.target.value);
+                if (appealError) setAppealError(null);
+                if (appealSuccess) setAppealSuccess(false);
+              }}
+              placeholder="Explain why this moderation action should be reviewed (min 10 characters)..."
+              className="w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] p-3 text-xs text-[#20211F] focus:border-[#526457] focus:bg-white focus:outline-none resize-none"
+              minLength={10}
+              maxLength={1000}
+              required
+            />
+            {appealError && (
+              <p className="text-xs text-rose-600">{appealError}</p>
+            )}
+            {appealSuccess && (
+              <p className="text-xs text-emerald-700">
+                Appeal submitted to Campus Moderation.
+              </p>
+            )}
+            <div className="flex justify-end">
+              <button
+                type="submit"
+                disabled={appealSubmitting || appealReason.trim().length < 10}
+                className="rounded-xl bg-[#526457] px-4 py-2 text-xs font-semibold text-white hover:bg-[#435348] disabled:opacity-40 transition"
+              >
+                {appealSubmitting ? 'Submitting...' : 'Submit Appeal'}
+              </button>
+            </div>
+          </form>
+        </section>
+      )}
 
       {/* Community Guidelines & Demo Reset */}
       <section className="rounded-2xl border border-[#E7E3DC] bg-white p-5 space-y-3">

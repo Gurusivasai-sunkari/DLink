@@ -143,7 +143,16 @@ export default function MagneticButton({
     <motion.a
       ref={ref}
       href={link || undefined}
+      role={link ? undefined : "button"}
+      tabIndex={link ? undefined : 0}
+      aria-label={label}
       onClick={onClick}
+      onKeyDown={(e) => {
+        if (!link && (e.key === "Enter" || e.key === " ")) {
+          e.preventDefault();
+          onClick?.();
+        }
+      }}
       target={link && newTab ? "_blank" : undefined}
       rel={link && newTab ? "noopener noreferrer" : undefined}
       style={{

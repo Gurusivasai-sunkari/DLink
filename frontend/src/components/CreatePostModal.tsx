@@ -65,6 +65,8 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
   onPublish,
 }) => {
   const [category, setCategory] = useState<PostCategory>(initialCategory);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [uploadingImages, setUploadingImages] = useState(false);
   const [isAnonymous, setIsAnonymous] = useState<boolean>(
     initialAnonymous ?? (initialCategory === 'confession' || user.defaultAnonymous)
   );
@@ -112,17 +114,28 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files ?? []).slice(0, 4 - imageUrls.length);
     e.target.value = '';
+    setUploadError(null);
     if (isBackendConfigured() && authStorage.getToken()) {
-      for (const file of files) {
-        try {
-          const res = await apiClient.uploadFileDirectToR2(file, 'post_image');
-          const url = res.media.variants?.feedUrl || res.media.publicUrl;
-          if (url) {
-            setImageUrls((prev) => [...prev, url].slice(0, 4));
+      setUploadingImages(true);
+      try {
+        for (const file of files) {
+          try {
+            const res = await apiClient.uploadFileDirectToR2(file, 'post_image');
+            const url = res.media.variants?.feedUrl || res.media.publicUrl;
+            if (url) {
+              setImageUrls((prev) => [...prev, url].slice(0, 4));
+            }
+          } catch (err) {
+            setUploadError(
+              err instanceof Error
+                ? err.message
+                : 'Image upload failed. Please wait a moment and try again.'
+            );
+            break;
           }
-        } catch {
-          // Upload failure leaves imageUrls unchanged rather than silently storing Base64
         }
+      } finally {
+        setUploadingImages(false);
       }
       return;
     }
@@ -398,6 +411,18 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
                     </button>
                   ))}
                 </div>
+
+                {uploadingImages && (
+                  <p className="text-[11px] font-medium text-[#526457]">
+                    Uploading and optimizing image...
+                  </p>
+                )}
+
+                {uploadError && (
+                  <p className="rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] text-rose-700">
+                    {uploadError}
+                  </p>
+                )}
 
                 {imageUrls.length > 0 && (
                   <div className="grid grid-cols-4 gap-2 pt-1">

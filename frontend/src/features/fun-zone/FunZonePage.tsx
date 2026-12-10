@@ -509,8 +509,8 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
 
         {battles.map((b) => {
           const total = b.left.votes + b.right.votes;
-          const leftPct = Math.round((b.left.votes / total) * 100);
-          const rightPct = 100 - leftPct;
+          const leftPct = total > 0 ? Math.round((b.left.votes / total) * 100) : 50;
+          const rightPct = total > 0 ? 100 - leftPct : 50;
           return (
             <div
               key={b.id}
@@ -565,7 +565,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
             Guess Campus Spot
           </h2>
           <span className="text-[11px] font-semibold text-emerald-700 bg-emerald-50 px-2.5 py-0.5 rounded-full">
-            Daily Clue
+            Local Daily Puzzle
           </span>
         </div>
         <div className="overflow-hidden rounded-xl border border-[#E7E3DC] relative">

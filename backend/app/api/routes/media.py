@@ -2,8 +2,8 @@ import logging
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 
+import anyio
 from fastapi import APIRouter, Depends, HTTPException, status
-from PIL import Image
 from pydantic import BaseModel, Field
 from sqlalchemy import func
 from sqlalchemy.orm import Session
@@ -21,14 +21,10 @@ from app.middleware.rate_limit import SlidingWindowRateLimiter, upload_rate_limi
 from app.models import AuditLog, MediaAsset, MediaStatus, UserRole
 from app.security.jwt import AuthPayload
 from app.security.rbac import get_current_user, require_roles
+from app.services.image_concurrency import image_processing_gate
 from app.services.image_processor import process_image_variants
 
 logger = logging.getLogger("dlink.media")
-
-# Decompression-bomb guard. Pillow warns above this many pixels and raises
-# DecompressionBombError above twice this value, so ~80 MP is the hard ceiling.
-# (The default is ~179 MP, enough to exhaust memory with a tiny file.)
-Image.MAX_IMAGE_PIXELS = 40_000_000
 
 router = APIRouter(prefix="/api/media", tags=["Media"])
 
@@ -170,7 +166,7 @@ def request_presigned_upload(
 
 
 @router.post("/{media_id}/complete", dependencies=[Depends(complete_rate_limiter)])
-def complete_media_upload(
+async def complete_media_upload(
     media_id: str,
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -231,24 +227,31 @@ def complete_media_upload(
 
     variants_json = None
     if asset.mimeType.startswith("image/"):
-        try:
-            raw_bytes = storage.download_bytes(asset.objectKey, max_bytes)
-            variants = process_image_variants(raw_bytes, asset.objectKey)
-            variants_json = {
-                "thumbnailUrl": variants.thumbnail_url,
-                "feedUrl": variants.feed_url,
-                "width": variants.width,
-                "height": variants.height,
-            }
-        except Exception:
-            # Never echo library/exception text to the client (paths, library versions, etc.).
-            logger.exception("Image processing failed for %s", asset.objectKey)
-            _reject_upload(
-                db,
-                storage,
-                asset,
-                "Image could not be processed. It may be corrupted or too large.",
-            )
+        async with image_processing_gate.acquire():
+            try:
+                def _process_sync():
+                    raw_bytes = storage.download_bytes(asset.objectKey, max_bytes)
+                    try:
+                        return process_image_variants(raw_bytes, asset.objectKey)
+                    finally:
+                        del raw_bytes
+
+                variants = await anyio.to_thread.run_sync(_process_sync)
+                variants_json = {
+                    "thumbnailUrl": variants.thumbnail_url,
+                    "feedUrl": variants.feed_url,
+                    "width": variants.width,
+                    "height": variants.height,
+                }
+            except Exception:
+                # Never echo library/exception text to the client (paths, library versions, etc.).
+                logger.exception("Image processing failed for %s", asset.objectKey)
+                _reject_upload(
+                    db,
+                    storage,
+                    asset,
+                    "Image could not be processed. It may be corrupted or too large.",
+                )
 
     public_url = storage.generate_access_url(asset.objectKey, 3600)
     asset.status = MediaStatus.VERIFIED

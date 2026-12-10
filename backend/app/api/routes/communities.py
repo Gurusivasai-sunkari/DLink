@@ -158,12 +158,34 @@ def toggle_join_community(
     return {"joined": True}
 
 
+def _require_community_access(db: Session, community_id: str, auth: AuthPayload) -> Community:
+    comm = db.query(Community).filter(Community.id == community_id).first()
+    if comm is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Community not found.")
+    if auth.role not in {UserRole.ADMIN, UserRole.SUPER_ADMIN, UserRole.MODERATOR}:
+        membership = (
+            db.query(CommunityMember)
+            .filter(
+                CommunityMember.communityId == community_id,
+                CommunityMember.userId == auth.user_id,
+            )
+            .first()
+        )
+        if membership is None:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Join this community first.",
+            )
+    return comm
+
+
 @router.get("/{community_id}/messages")
 def list_community_messages(
     community_id: str,
-    _auth: AuthPayload = Depends(get_current_user),
+    auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    _require_community_access(db, community_id, auth)
     msgs = (
         db.query(CommunityMessage)
         .filter(
@@ -221,6 +243,8 @@ async def send_community_message(
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    _require_community_access(db, community_id, auth)
+
     decision = moderation_pipeline.evaluate(db, body.text, "community_message")
     msg = CommunityMessage(
         communityId=community_id,
@@ -263,9 +287,10 @@ def react_community_message(
     community_id: str,
     message_id: str,
     body: ReactMessageRequest,
-    _auth: AuthPayload = Depends(get_current_user),
+    auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    _require_community_access(db, community_id, auth)
     msg = (
         db.query(CommunityMessage)
         .filter(
@@ -303,6 +328,22 @@ def delete_community_message(
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    if auth.role == UserRole.COMMUNITY_MODERATOR:
+        mod_membership = (
+            db.query(CommunityMember)
+            .filter(
+                CommunityMember.communityId == community_id,
+                CommunityMember.userId == auth.user_id,
+                CommunityMember.isModerator.is_(True),
+            )
+            .first()
+        )
+        if mod_membership is None:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Community moderator privileges are restricted to assigned communities.",
+            )
+
     msg = (
         db.query(CommunityMessage)
         .filter(

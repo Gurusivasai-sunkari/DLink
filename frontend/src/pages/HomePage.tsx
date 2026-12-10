@@ -12,7 +12,7 @@ import { isAdminRole } from '../features/auth/roleAccess';
 import { PostCard } from '../components/PostCard';
 import { cn } from '../utils/cn';
 
-type FeedFilter = 'for_you' | 'latest' | 'trending' | 'popular' | 'opinions';
+export type FeedFilter = 'for_you' | 'latest' | 'trending' | 'popular' | 'opinions';
 
 const FEED_FILTERS: { id: FeedFilter; label: string }[] = [
   { id: 'for_you', label: 'For You' },
@@ -31,6 +31,7 @@ interface HomePageProps {
   hasMore?: boolean;
   isLoadingMore?: boolean;
   onLoadMore?: () => void;
+  onFilterChange?: (filter: FeedFilter) => void;
   onOpenComposer: (opts?: {
     category?: PostCategory;
     anonymous?: boolean;
@@ -67,6 +68,7 @@ export const HomePage: React.FC<HomePageProps> = ({
   hasMore = false,
   isLoadingMore = false,
   onLoadMore,
+  onFilterChange,
   onOpenComposer,
   onAdminModeratePost,
   onToggleLike,
@@ -200,7 +202,10 @@ export const HomePage: React.FC<HomePageProps> = ({
           <button
             key={tab.id}
             type="button"
-            onClick={() => setFeedFilter(tab.id)}
+            onClick={() => {
+              setFeedFilter(tab.id);
+              onFilterChange?.(tab.id);
+            }}
             className={cn(
               'shrink-0 rounded-full border px-3.5 py-1.5 text-xs font-semibold transition active:scale-95',
               feedFilter === tab.id
