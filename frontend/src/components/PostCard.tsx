@@ -68,6 +68,32 @@ const REACTION_OPTIONS: {
   { type: 'support', emoji: '🤝', label: 'Support' },
 ];
 
+// Optional comma-separated hostnames, e.g. "media.example.com". Public, not a secret.
+const MEDIA_HOSTS: string[] = (import.meta.env.VITE_MEDIA_HOSTS || '')
+  .split(',')
+  .map((h: string) => h.trim().toLowerCase())
+  .filter(Boolean);
+
+function safeImageUrl(value: unknown, allowLocalPreview: boolean): string | null {
+  if (typeof value !== 'string' || !value.trim()) return null;
+  try {
+    const url = new URL(value.trim(), window.location.origin);
+    if (url.protocol === 'blob:') return url.href;
+    if (url.protocol === 'data:') {
+      return allowLocalPreview && /^data:image\/(png|jpe?g|gif|webp);/i.test(url.href)
+        ? url.href
+        : null;
+    }
+    if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
+    if (url.origin === window.location.origin) return url.href;
+    if (url.protocol !== 'https:') return null;
+    if (MEDIA_HOSTS.length > 0 && !MEDIA_HOSTS.includes(url.hostname)) return null;
+    return url.href;
+  } catch {
+    return null;
+  }
+}
+
 interface PostCardProps {
   post: CommunityPost;
   currentUserId?: string;
@@ -140,12 +166,15 @@ export const PostCard: React.FC<PostCardProps> = ({
     post.isOwnPost || (currentUserId && post.realAuthorId === currentUserId)
   );
 
-  const images =
+  const rawImages =
     post.imageUrls && post.imageUrls.length > 0
       ? post.imageUrls
       : post.imageUrl
         ? [post.imageUrl]
         : [];
+  const images = rawImages
+    .map((url) => safeImageUrl(url, previewMode))
+    .filter((url): url is string => url !== null);
 
   const totalPollVotes = post.poll
     ? post.poll.options.reduce((sum, o) => sum + o.votes, 0)
@@ -373,6 +402,7 @@ export const PostCard: React.FC<PostCardProps> = ({
                 alt={post.title || 'Campus post attachment'}
                 className="max-h-80 w-full object-cover"
                 loading="lazy"
+                referrerPolicy="no-referrer"
               />
             </div>
           )}
@@ -396,6 +426,7 @@ export const PostCard: React.FC<PostCardProps> = ({
                     alt={`${post.title || 'Attachment'} ${idx + 1}`}
                     className="h-44 w-full object-cover"
                     loading="lazy"
+                    referrerPolicy="no-referrer"
                   />
                 </div>
               ))}

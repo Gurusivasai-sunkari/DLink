@@ -1,3 +1,4 @@
+import jwt
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
@@ -9,6 +10,14 @@ from app.security.jwt import AuthPayload, decode_auth_token
 bearer_scheme = HTTPBearer(auto_error=False)
 
 
+def _unauthorized(detail: str) -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail=detail,
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+
+
 def _decode_and_load_user(
     request: Request,
     creds: HTTPAuthorizationCredentials | None,
@@ -18,24 +27,16 @@ def _decode_and_load_user(
     allow_unboarded: bool,
 ) -> AuthPayload:
     if creds is None or not creds.credentials:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Authentication required",
-        )
+        raise _unauthorized("Authentication required")
     try:
         token_payload = decode_auth_token(creds.credentials)
-    except Exception:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or expired session token",
-        )
+    except jwt.PyJWTError:
+        raise _unauthorized("Invalid or expired session token")
 
     user = db.query(User).filter(User.id == token_payload.user_id).first()
     if user is None:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="User account not found",
-        )
+        # Same message as a bad token so deleted accounts can't be probed.
+        raise _unauthorized("Invalid or expired session token")
     if user.isSuspended and not allow_suspended:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -47,6 +48,7 @@ def _decode_and_load_user(
             detail="Student onboarding must be completed before accessing DLink.",
         )
 
+    # Role comes from the database, never from the token.
     live_payload = AuthPayload(user_id=user.id, role=user.role)
     request.state.auth = live_payload
     return live_payload
@@ -83,6 +85,9 @@ def get_current_user_allow_suspended(
 
 
 def require_roles(*allowed_roles: UserRole):
+    if not allowed_roles:
+        raise ValueError("require_roles() needs at least one role.")
+
     def _checker(auth: AuthPayload = Depends(get_current_user)) -> AuthPayload:
         if auth.role not in allowed_roles:
             raise HTTPException(

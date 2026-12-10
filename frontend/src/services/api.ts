@@ -17,6 +17,21 @@ import type {
   UserRole,
 } from '../types';
 
+const LOCAL_HOSTS = ['localhost', '127.0.0.1'];
+
+/** HTTPS only, except for local development hosts. */
+function isSecureUrl(value: string): boolean {
+  try {
+    const url = new URL(value, window.location.origin);
+    return (
+      url.protocol === 'https:' ||
+      (url.protocol === 'http:' && LOCAL_HOSTS.includes(url.hostname))
+    );
+  } catch {
+    return false;
+  }
+}
+
 const API_BASE = (import.meta.env.VITE_API_URL || '').replace(/\/+$/, '');
 
 export function isBackendConfigured(): boolean {
@@ -27,9 +42,35 @@ export function getApiBaseUrl(): string {
   return API_BASE;
 }
 
+export class ApiError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+  }
+}
+
+let unauthorizedHandler: (() => void) | null = null;
+
+/** Register the app's logout routine. It runs when the server rejects the session token. */
+export function setUnauthorizedHandler(handler: (() => void) | null): void {
+  unauthorizedHandler = handler;
+}
+
+// A 401 from these means bad credentials, not necessarily an expired session.
+const NO_AUTO_LOGOUT = [
+  '/api/auth/google',
+  '/api/auth/admin/login',
+  '/api/auth/admin/change-password',
+];
+
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (!API_BASE) {
     throw new Error('Backend API URL is not configured (set VITE_API_URL).');
+  }
+  if (!isSecureUrl(API_BASE)) {
+    throw new Error('VITE_API_URL must use HTTPS.');
   }
   const token = authStorage.getToken();
   const res = await fetch(`${API_BASE}${path}`, {
@@ -42,7 +83,24 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(data.error || data.detail || `Request failed (${res.status})`);
+    // Ignore stale requests that were sent with an older token.
+    if (
+      res.status === 401 &&
+      token &&
+      token === authStorage.getToken() &&
+      !NO_AUTO_LOGOUT.includes(path)
+    ) {
+      unauthorizedHandler?.();
+    }
+    // FastAPI validation errors return `detail` as an array.
+    const detail = Array.isArray(data.detail)
+      ? data.detail.map((d: { msg?: string }) => d.msg).filter(Boolean).join(', ')
+      : data.detail;
+    const message = data.error || detail;
+    throw new ApiError(
+      typeof message === 'string' && message ? message : `Request failed (${res.status})`,
+      res.status
+    );
   }
   return data as T;
 }
@@ -90,11 +148,19 @@ export const apiClient = {
       body: JSON.stringify({ registrationNumber, password }),
     });
   },
-  changeAdminPassword(newPassword: string) {
-    return request<{ ok: boolean }>('/api/auth/admin/change-password', {
-      method: 'POST',
-      body: JSON.stringify({ newPassword }),
-    });
+  async changeAdminPassword(payload: { currentPassword: string; newPassword: string }) {
+    try {
+      return await request<{ ok: boolean }>('/api/auth/admin/change-password', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+    } catch (err) {
+      // Wrong password or dead session? getMe() logs out only if the session is dead.
+      if (err instanceof ApiError && err.status === 401) {
+        await apiClient.getMe().catch(() => {});
+      }
+      throw err;
+    }
   },
   getMe() {
     return request<{ user: UserProfile }>('/api/auth/me');
@@ -111,7 +177,7 @@ export const apiClient = {
     return request<{ notifications: AppNotification[] }>('/api/users/notifications');
   },
   markNotificationRead(notificationId: string) {
-    return request<{ ok: boolean }>(`/api/users/notifications/${notificationId}/read`, {
+    return request<{ ok: boolean }>(`/api/users/notifications/${encodeURIComponent(notificationId)}/read`, {
       method: 'PATCH',
     });
   },
@@ -153,46 +219,46 @@ export const apiClient = {
   },
   editPost(postId: string, payload: { title?: string; content: string }) {
     return request<{ post: { id: string; moderationStatus: string }; heldForReview: boolean }>(
-      `/api/posts/${postId}`,
+      `/api/posts/${encodeURIComponent(postId)}`,
       { method: 'PATCH', body: JSON.stringify(payload) }
     );
   },
   deletePost(postId: string) {
-    return request<{ ok: boolean }>(`/api/posts/${postId}`, { method: 'DELETE' });
+    return request<{ ok: boolean }>(`/api/posts/${encodeURIComponent(postId)}`, { method: 'DELETE' });
   },
   listMyBookmarks() {
     return request<{ bookmarks: any[] }>('/api/posts/bookmarks/me');
   },
   toggleBookmark(postId: string) {
-    return request<{ bookmarked: boolean }>(`/api/posts/${postId}/bookmark`, { method: 'POST' });
+    return request<{ bookmarked: boolean }>(`/api/posts/${encodeURIComponent(postId)}/bookmark`, { method: 'POST' });
   },
   addComment(postId: string, payload: { content: string; isAnonymous: boolean; parentId?: string }) {
-    return request<{ comment: any; heldForReview: boolean }>(`/api/posts/${postId}/comments`, {
+    return request<{ comment: any; heldForReview: boolean }>(`/api/posts/${encodeURIComponent(postId)}/comments`, {
       method: 'POST',
       body: JSON.stringify(payload),
     });
   },
   reactPost(postId: string, type: ReactionType) {
-    return request<{ ok: boolean; activeType: string | null }>(`/api/posts/${postId}/react`, {
+    return request<{ ok: boolean; activeType: string | null }>(`/api/posts/${encodeURIComponent(postId)}/react`, {
       method: 'POST',
       body: JSON.stringify({ type }),
     });
   },
   reportPost(postId: string, reason: string) {
-    return request<{ report: ModerationReport }>(`/api/posts/${postId}/report`, {
+    return request<{ report: ModerationReport }>(`/api/posts/${encodeURIComponent(postId)}/report`, {
       method: 'POST',
       body: JSON.stringify({ reason }),
     });
   },
   votePoll(postId: string, optionId: string) {
-    return request<{ poll: any }>(`/api/posts/${postId}/poll/vote`, {
+    return request<{ poll: any }>(`/api/posts/${encodeURIComponent(postId)}/poll/vote`, {
       method: 'POST',
       body: JSON.stringify({ optionId }),
     });
   },
   toggleCommentLike(postId: string, commentId: string) {
     return request<{ liked: boolean; likes: number }>(
-      `/api/posts/${postId}/comments/${commentId}/like`,
+      `/api/posts/${encodeURIComponent(postId)}/comments/${encodeURIComponent(commentId)}/like`,
       { method: 'POST' }
     );
   },
@@ -216,28 +282,28 @@ export const apiClient = {
     });
   },
   toggleJoinCommunity(communityId: string) {
-    return request<{ joined: boolean }>(`/api/communities/${communityId}/join`, { method: 'POST' });
+    return request<{ joined: boolean }>(`/api/communities/${encodeURIComponent(communityId)}/join`, { method: 'POST' });
   },
   listCommunityMessages(communityId: string) {
-    return request<{ messages: CommunityMessage[] }>(`/api/communities/${communityId}/messages`);
+    return request<{ messages: CommunityMessage[] }>(`/api/communities/${encodeURIComponent(communityId)}/messages`);
   },
   sendCommunityMessage(
     communityId: string,
     payload: { text: string; isAnonymous: boolean; imageUrl?: string; fileName?: string; replyToId?: string }
   ) {
-    return request<{ id: string; heldForReview: boolean }>(`/api/communities/${communityId}/messages`, {
+    return request<{ id: string; heldForReview: boolean }>(`/api/communities/${encodeURIComponent(communityId)}/messages`, {
       method: 'POST',
       body: JSON.stringify(payload),
     });
   },
   reactCommunityMessage(communityId: string, messageId: string, emoji: string) {
     return request<{ reactions: Record<string, number> }>(
-      `/api/communities/${communityId}/messages/${messageId}/react`,
+      `/api/communities/${encodeURIComponent(communityId)}/messages/${encodeURIComponent(messageId)}/react`,
       { method: 'POST', body: JSON.stringify({ emoji }) }
     );
   },
   deleteCommunityMessage(communityId: string, messageId: string) {
-    return request<{ ok: boolean }>(`/api/communities/${communityId}/messages/${messageId}`, {
+    return request<{ ok: boolean }>(`/api/communities/${encodeURIComponent(communityId)}/messages/${encodeURIComponent(messageId)}`, {
       method: 'DELETE',
     });
   },
@@ -261,23 +327,23 @@ export const apiClient = {
     });
   },
   addDoubtAnswer(doubtId: string, payload: { content: string; isAnonymous: boolean }) {
-    return request<{ answer: any }>(`/api/study/doubts/${doubtId}/answers`, {
+    return request<{ answer: any }>(`/api/study/doubts/${encodeURIComponent(doubtId)}/answers`, {
       method: 'POST',
       body: JSON.stringify(payload),
     });
   },
   upvoteDoubtAnswer(doubtId: string, answerId: string) {
-    return request<{ upvotes: number }>(`/api/study/doubts/${doubtId}/answers/${answerId}/upvote`, {
+    return request<{ upvotes: number }>(`/api/study/doubts/${encodeURIComponent(doubtId)}/answers/${encodeURIComponent(answerId)}/upvote`, {
       method: 'POST',
     });
   },
   acceptDoubtAnswer(doubtId: string, answerId: string) {
-    return request<{ ok: boolean }>(`/api/study/doubts/${doubtId}/answers/${answerId}/accept`, {
+    return request<{ ok: boolean }>(`/api/study/doubts/${encodeURIComponent(doubtId)}/answers/${encodeURIComponent(answerId)}/accept`, {
       method: 'POST',
     });
   },
   toggleDoubtSolved(doubtId: string) {
-    return request<{ id: string; solved: boolean }>(`/api/study/doubts/${doubtId}/solved`, {
+    return request<{ id: string; solved: boolean }>(`/api/study/doubts/${encodeURIComponent(doubtId)}/solved`, {
       method: 'PATCH',
     });
   },
@@ -300,10 +366,10 @@ export const apiClient = {
     });
   },
   downloadNote(noteId: string) {
-    return request<{ downloads: number }>(`/api/study/notes/${noteId}/download`, { method: 'POST' });
+    return request<{ downloads: number }>(`/api/study/notes/${encodeURIComponent(noteId)}/download`, { method: 'POST' });
   },
   reportNote(noteId: string, reason: string) {
-    return request<{ report: ModerationReport }>(`/api/study/notes/${noteId}/report`, {
+    return request<{ report: ModerationReport }>(`/api/study/notes/${encodeURIComponent(noteId)}/report`, {
       method: 'POST',
       body: JSON.stringify({ reason }),
     });
@@ -340,7 +406,7 @@ export const apiClient = {
   },
   reactMeme(memeId: string, type: 'laugh' | 'fire' | 'skull') {
     return request<{ reactions: { laugh: number; fire: number; skull: number }; myReaction: string }>(
-      `/api/fun-zone/memes/${memeId}/react`,
+      `/api/fun-zone/memes/${encodeURIComponent(memeId)}/react`,
       { method: 'POST', body: JSON.stringify({ type }) }
     );
   },
@@ -348,7 +414,7 @@ export const apiClient = {
     return request<{ battles: any[] }>('/api/fun-zone/battles');
   },
   voteBattle(battleId: string, side: 'left' | 'right') {
-    return request<{ battle: any }>(`/api/fun-zone/battles/${battleId}/vote`, {
+    return request<{ battle: any }>(`/api/fun-zone/battles/${encodeURIComponent(battleId)}/vote`, {
       method: 'POST',
       body: JSON.stringify({ side }),
     });
@@ -369,7 +435,7 @@ export const apiClient = {
     });
   },
   toggleCreativeLike(entryId: string) {
-    return request<{ liked: boolean; likes: number }>(`/api/fun-zone/creative/${entryId}/like`, {
+    return request<{ liked: boolean; likes: number }>(`/api/fun-zone/creative/${encodeURIComponent(entryId)}/like`, {
       method: 'POST',
     });
   },
@@ -392,13 +458,13 @@ export const apiClient = {
     });
   },
   deleteEvent(eventId: string) {
-    return request<{ ok: boolean }>(`/api/events/${eventId}`, { method: 'DELETE' });
+    return request<{ ok: boolean }>(`/api/events/${encodeURIComponent(eventId)}`, { method: 'DELETE' });
   },
   toggleEventInterest(eventId: string) {
-    return request<{ interested: boolean }>(`/api/events/${eventId}/interest`, { method: 'POST' });
+    return request<{ interested: boolean }>(`/api/events/${encodeURIComponent(eventId)}/interest`, { method: 'POST' });
   },
   toggleEventReminder(eventId: string) {
-    return request<{ reminderSet: boolean }>(`/api/events/${eventId}/reminder`, { method: 'POST' });
+    return request<{ reminderSet: boolean }>(`/api/events/${encodeURIComponent(eventId)}/reminder`, { method: 'POST' });
   },
 
   // Admin & Moderation
@@ -416,14 +482,14 @@ export const apiClient = {
     return request<{ students: UserProfile[] }>(`/api/admin/students${qs}`);
   },
   changeStudentRole(studentId: string, role: UserRole) {
-    return request<{ user: UserProfile }>(`/api/admin/students/${studentId}/role`, {
+    return request<{ user: UserProfile }>(`/api/admin/students/${encodeURIComponent(studentId)}/role`, {
       method: 'PATCH',
       body: JSON.stringify({ role: role.toUpperCase() }),
     });
   },
   toggleSuspendStudent(studentId: string, suspend: boolean) {
     return request<{ user: { id: string; isSuspended: boolean } }>(
-      `/api/admin/students/${studentId}/suspend`,
+      `/api/admin/students/${encodeURIComponent(studentId)}/suspend`,
       { method: 'PATCH', body: JSON.stringify({ suspend }) }
     );
   },
@@ -431,7 +497,7 @@ export const apiClient = {
     return request<{ reports: ModerationReport[] }>('/api/admin/reports');
   },
   updateReportStatus(reportId: string, status: 'REVIEWED' | 'RESOLVED' | 'DISMISSED') {
-    return request<{ report: ModerationReport }>(`/api/admin/reports/${reportId}`, {
+    return request<{ report: ModerationReport }>(`/api/admin/reports/${encodeURIComponent(reportId)}`, {
       method: 'PATCH',
       body: JSON.stringify({ status }),
     });
@@ -443,7 +509,7 @@ export const apiClient = {
   },
   moderatePost(postId: string, status: ModerationStatus) {
     return request<{ post: { id: string; moderationStatus: string } }>(
-      `/api/admin/moderation/posts/${postId}`,
+      `/api/admin/moderation/posts/${encodeURIComponent(postId)}`,
       { method: 'PATCH', body: JSON.stringify({ status: status.toUpperCase() }) }
     );
   },
@@ -457,13 +523,13 @@ export const apiClient = {
     });
   },
   toggleKeyword(keywordId: string, isEnabled: boolean) {
-    return request<{ keyword: ModerationKeyword }>(`/api/admin/dictionary/${keywordId}`, {
+    return request<{ keyword: ModerationKeyword }>(`/api/admin/dictionary/${encodeURIComponent(keywordId)}`, {
       method: 'PATCH',
       body: JSON.stringify({ isEnabled }),
     });
   },
   deleteKeyword(keywordId: string) {
-    return request<{ ok: boolean }>(`/api/admin/dictionary/${keywordId}`, { method: 'DELETE' });
+    return request<{ ok: boolean }>(`/api/admin/dictionary/${encodeURIComponent(keywordId)}`, { method: 'DELETE' });
   },
   bulkImportKeywords(words: string[], category = 'other', severity: 'LOW' | 'MEDIUM' | 'HIGH' = 'MEDIUM') {
     return request<{ added: number }>('/api/admin/dictionary/bulk', {
@@ -475,7 +541,7 @@ export const apiClient = {
     return request<{ appeals: UserAppeal[] }>('/api/admin/appeals');
   },
   resolveAppeal(appealId: string, status: 'Approved' | 'Rejected') {
-    return request<{ appeal: UserAppeal }>(`/api/admin/appeals/${appealId}`, {
+    return request<{ appeal: UserAppeal }>(`/api/admin/appeals/${encodeURIComponent(appealId)}`, {
       method: 'PATCH',
       body: JSON.stringify({ status }),
     });
@@ -509,8 +575,12 @@ export const apiClient = {
       sizeBytes: file.size,
       purpose,
     });
+    if (!isSecureUrl(presigned.uploadUrl)) {
+      throw new Error('Refusing to upload to an insecure URL.');
+    }
     const putRes = await fetch(presigned.uploadUrl, {
       method: 'PUT',
+      credentials: 'omit',
       headers: presigned.requiredHeaders,
       body: file,
     });
@@ -518,11 +588,11 @@ export const apiClient = {
       throw new Error(`Direct upload failed (${putRes.status})`);
     }
     return request<{ media: { id: string; publicUrl: string; objectKey: string; variants?: any } }>(
-      `/api/media/${presigned.mediaId}/complete`,
+      `/api/media/${encodeURIComponent(presigned.mediaId)}/complete`,
       { method: 'POST' }
     );
   },
   deleteMedia(mediaId: string) {
-    return request<{ ok: boolean }>(`/api/media/${mediaId}`, { method: 'DELETE' });
+    return request<{ ok: boolean }>(`/api/media/${encodeURIComponent(mediaId)}`, { method: 'DELETE' });
   },
 };

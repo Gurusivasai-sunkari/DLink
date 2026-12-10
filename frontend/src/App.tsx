@@ -1,16 +1,16 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   CURRENT_USER,
-  INITIAL_AUDIT_LOGS,
-  INITIAL_COMMUNITIES,
-  INITIAL_COMMUNITY_MESSAGES,
-  INITIAL_DOUBTS,
-  INITIAL_MODERATION_KEYWORDS,
-  INITIAL_NOTES,
-  INITIAL_NOTIFICATIONS,
-  INITIAL_OPEN_MIC,
-  INITIAL_POSTS,
-  INITIAL_REPORTS,
+  INITIAL_AUDIT_LOGS as DEMO_AUDIT_LOGS,
+  INITIAL_COMMUNITIES as DEMO_COMMUNITIES,
+  INITIAL_COMMUNITY_MESSAGES as DEMO_COMMUNITY_MESSAGES,
+  INITIAL_DOUBTS as DEMO_DOUBTS,
+  INITIAL_MODERATION_KEYWORDS as DEMO_MODERATION_KEYWORDS,
+  INITIAL_NOTES as DEMO_NOTES,
+  INITIAL_NOTIFICATIONS as DEMO_NOTIFICATIONS,
+  INITIAL_OPEN_MIC as DEMO_OPEN_MIC,
+  INITIAL_POSTS as DEMO_POSTS,
+  INITIAL_REPORTS as DEMO_REPORTS,
   STUDENTS,
 } from './data/mockData';
 import type {
@@ -43,7 +43,7 @@ import {
   parseSectionFromLocation,
 } from './features/auth/roleAccess';
 import { checkContentModeration } from './utils/moderationEngine';
-import { apiClient, isBackendConfigured } from './services/api';
+import { apiClient, isBackendConfigured, setUnauthorizedHandler } from './services/api';
 import { realtimeClient } from './services/realtime';
 import {
   mapBackendAppeal,
@@ -77,6 +77,19 @@ import { AdminPage } from './pages/AdminPage';
 import { AdminLoginPage } from './pages/AdminLoginPage';
 import { AccessDeniedPage } from './pages/AccessDeniedPage';
 
+// Sample data exists only in development. Production starts empty.
+const demoOnly = <T,>(items: T[]): T[] => (import.meta.env.PROD ? [] : items);
+const INITIAL_AUDIT_LOGS = demoOnly(DEMO_AUDIT_LOGS);
+const INITIAL_COMMUNITIES = demoOnly(DEMO_COMMUNITIES);
+const INITIAL_COMMUNITY_MESSAGES = demoOnly(DEMO_COMMUNITY_MESSAGES);
+const INITIAL_DOUBTS = demoOnly(DEMO_DOUBTS);
+const INITIAL_MODERATION_KEYWORDS = demoOnly(DEMO_MODERATION_KEYWORDS);
+const INITIAL_NOTES = demoOnly(DEMO_NOTES);
+const INITIAL_NOTIFICATIONS = demoOnly(DEMO_NOTIFICATIONS);
+const INITIAL_OPEN_MIC = demoOnly(DEMO_OPEN_MIC);
+const INITIAL_POSTS = demoOnly(DEMO_POSTS);
+const INITIAL_REPORTS = demoOnly(DEMO_REPORTS);
+
 function normalizeUserProfile(
   raw: Partial<UserProfile> & { name?: string },
   role: UserRole
@@ -91,7 +104,7 @@ function normalizeUserProfile(
   };
 }
 
-const INITIAL_STUDENT_DIRECTORY: UserProfile[] = [
+const INITIAL_STUDENT_DIRECTORY: UserProfile[] = demoOnly<UserProfile>([
   CURRENT_USER,
   ...STUDENTS.map((s) => ({
     id: s.id,
@@ -113,7 +126,7 @@ const INITIAL_STUDENT_DIRECTORY: UserProfile[] = [
     discoverable: true,
     defaultAnonymous: false,
   })),
-];
+]);
 
 export function App() {
   const [sessionRole, setSessionRole] = useState<UserRole>(() =>
@@ -123,6 +136,20 @@ export function App() {
   const [storedUser, setStoredUser] = useLocalStorage<UserProfile>(
     'dlink_user',
     CURRENT_USER
+  );
+
+  // Read by navigate() so it sees a new role before React re-renders.
+  const roleRef = useRef<UserRole>(sessionRole);
+  const applyRole = (role: UserRole) => {
+    roleRef.current = role;
+    setSessionRole(role);
+  };
+  // Bumped on logout so late responses can't restore the old session's data.
+  const sessionEpoch = useRef(0);
+  const passwordChangePending = useRef(false);
+  const [loginFormKey, setLoginFormKey] = useState(0);
+  const [checkingSession, setCheckingSession] = useState(
+    () => isBackendConfigured() && Boolean(authStorage.getToken())
   );
 
   const authSession = mockAuthService.getSession(storedUser.id, sessionRole);
@@ -213,6 +240,7 @@ export function App() {
 
   const hydrateFromBackend = useCallback(async (activeRole: UserRole, currentUid?: string) => {
     if (!isBackendConfigured() || !authStorage.getToken()) return;
+    const epoch = sessionEpoch.current;
     setBackendLoading(true);
     setBackendError(null);
     try {
@@ -226,6 +254,7 @@ export function App() {
           apiClient.listCreativeEntries(),
         ]);
 
+      if (epoch !== sessionEpoch.current) return;
       if (postsRes.status === 'fulfilled') {
         setPosts(postsRes.value.posts.map((p) => mapBackendPost(p, currentUid)));
       }
@@ -237,6 +266,7 @@ export function App() {
         const msgResults = await Promise.allSettled(
           joined.slice(0, 8).map((c) => apiClient.listCommunityMessages(c.id))
         );
+        if (epoch !== sessionEpoch.current) return;
         const loadedMsgs: CommunityMessage[] = [];
         msgResults.forEach((r) => {
           if (r.status === 'fulfilled') {
@@ -269,6 +299,7 @@ export function App() {
             apiClient.listAppeals(),
             apiClient.listAuditLogs(),
           ]);
+        if (epoch !== sessionEpoch.current) return;
         if (studentsRes.status === 'fulfilled') {
           setStudentDirectory(studentsRes.value.students.map(mapBackendUser));
         }
@@ -292,37 +323,98 @@ export function App() {
     }
   }, []);
 
+  const connectRealtime = (token: string) => {
+    realtimeClient.connect(token, {
+      onMessage: (payload) => {
+        setCommunityMessages((prev) => {
+          if (prev.some((m) => m.id === payload.id)) return prev;
+          return [...prev, mapBackendMessage(payload)];
+        });
+      },
+      onError: (msg) => setBackendError(msg),
+    });
+  };
+
+  // The role comes only from a server response, never from browser storage.
+  const startSession = (token: string, profile: UserProfile) => {
+    applyRole(profile.role);
+    setStoredUser(profile);
+    connectRealtime(token);
+    hydrateFromBackend(profile.role, profile.id);
+  };
+
+  const endSession = () => {
+    sessionEpoch.current += 1;
+    passwordChangePending.current = false;
+    authStorage.clearSession();
+    realtimeClient.disconnect();
+    ['dlink_v1_qotd', 'dlink_v1_memes', 'dlink_v1_battles'].forEach((k) => {
+      try {
+        window.localStorage.removeItem(k);
+      } catch {
+        // ignore storage errors
+      }
+    });
+    applyRole('student');
+    setStoredUser(CURRENT_USER);
+    setPosts(INITIAL_POSTS);
+    setCommunities(INITIAL_COMMUNITIES);
+    setCommunityMessages(INITIAL_COMMUNITY_MESSAGES);
+    setKeywords(INITIAL_MODERATION_KEYWORDS);
+    setAuditLogs(INITIAL_AUDIT_LOGS);
+    setStudentDirectory(INITIAL_STUDENT_DIRECTORY);
+    setAppeals([]);
+    setDoubts(INITIAL_DOUBTS);
+    setNotes(INITIAL_NOTES);
+    setOpenMic(INITIAL_OPEN_MIC);
+    setNotifications(INITIAL_NOTIFICATIONS);
+    setReports(INITIAL_REPORTS);
+    setBlockedAuthors([]);
+    setRecentSearches([]);
+    setViewingStudent(null);
+    setReportTarget(null);
+    setCreateOpen(false);
+    setBackendError(null);
+    setBackendLoading(false);
+    setCheckingSession(false);
+    setLoginFormKey((k) => k + 1);
+  };
+
+  // Re-registered each render so the handler never holds stale state.
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      const wasStaff = isAdminRole(roleRef.current) || passwordChangePending.current;
+      endSession();
+      navigate(wasStaff ? 'admin-login' : 'home', undefined, true);
+      showToast('Your session expired. Please sign in again.', 'warning');
+    });
+    return () => setUnauthorizedHandler(null);
+  });
+
   useEffect(() => {
     const token = authStorage.getToken();
-    if (!isBackendConfigured() || !token) return;
+    if (!isBackendConfigured() || !token) {
+      // Wipe data cached by earlier sessions or demo builds.
+      if (import.meta.env.PROD) endSession();
+      return;
+    }
 
     let cancelled = false;
+    const epoch = sessionEpoch.current;
     apiClient
       .getMe()
       .then((res) => {
-        if (cancelled) return;
-        const mapped = mapBackendUser(res.user);
-        authStorage.setSession(token, mapped.role);
-        setSessionRole(mapped.role);
-        setStoredUser(mapped);
-
-        realtimeClient.connect(token, {
-          onMessage: (payload) => {
-            setCommunityMessages((prev) => {
-              if (prev.some((m) => m.id === payload.id)) return prev;
-              return [...prev, mapBackendMessage(payload)];
-            });
-          },
-          onError: (msg) => setBackendError(msg),
-        });
-
-        hydrateFromBackend(mapped.role, mapped.id);
+        if (cancelled || epoch !== sessionEpoch.current) return;
+        startSession(token, mapBackendUser(res.user));
+        const requested = parseSectionFromLocation();
+        setActiveSection(
+          canAccessSection(requested, roleRef.current) ? requested : 'access-denied'
+        );
+        setCheckingSession(false);
       })
       .catch(() => {
         if (cancelled) return;
-        authStorage.clearSession();
-        realtimeClient.disconnect();
-        setSessionRole('student');
+        endSession();
       });
 
     return () => {
@@ -341,7 +433,7 @@ export function App() {
 
   const navigate = useCallback(
     (section: NavSection, subTab?: string, replaceHistory = false) => {
-      const targetSection = canAccessSection(section, authSession.role)
+      const targetSection = canAccessSection(section, roleRef.current)
         ? section
         : 'access-denied';
 
@@ -364,7 +456,7 @@ export function App() {
       }
       window.scrollTo({ top: 0, behavior: 'smooth' });
     },
-    [authSession.role]
+    []
   );
 
   useEffect(() => {
@@ -1115,54 +1207,34 @@ export function App() {
 
   const handleResetDemo = () => {
     window.localStorage.clear();
-    authStorage.clearSession();
-    setSessionRole('student');
-    setStoredUser(CURRENT_USER);
-    setPosts(INITIAL_POSTS);
-    setCommunities(INITIAL_COMMUNITIES);
-    setCommunityMessages(INITIAL_COMMUNITY_MESSAGES);
-    setKeywords(INITIAL_MODERATION_KEYWORDS);
-    setAuditLogs(INITIAL_AUDIT_LOGS);
-    setStudentDirectory(INITIAL_STUDENT_DIRECTORY);
-    setAppeals([]);
-    setDoubts(INITIAL_DOUBTS);
-    setNotes(INITIAL_NOTES);
-    setOpenMic(INITIAL_OPEN_MIC);
-    setNotifications(INITIAL_NOTIFICATIONS);
-    setReports(INITIAL_REPORTS);
-    setBlockedAuthors([]);
-    showToast('Demo data reset to SRM AP defaults!');
+    endSession();
+    showToast(
+      import.meta.env.PROD ? 'Local data cleared. Signed out.' : 'Demo data reset to SRM AP defaults!'
+    );
   };
+
+  if (checkingSession) {
+    return <p className="p-6 text-center text-sm text-slate-600">Checking your session...</p>;
+  }
 
   // Dedicated full-screen /admin/login route
   if (activeSection === 'admin-login') {
     return (
       <>
         <AdminLoginPage
+          key={loginFormKey}
           onLogin={async (regNo, password) => {
             if (!isBackendConfigured()) {
-              return {
-                ok: false,
-                error:
-                  'Backend API is not configured (set VITE_API_URL in frontend/.env and start the backend server with SUPER_ADMIN_REG_NO & SUPER_ADMIN_INITIAL_PASSWORD).',
-              };
+              return { ok: false, error: 'Backend API is not configured (set VITE_API_URL).' };
             }
             try {
               const res = await apiClient.adminLogin(regNo, password);
-              authStorage.setSession(res.token, res.user.role);
-              const mappedUser = mapBackendUser(res.user);
-              setSessionRole(mappedUser.role);
-              setStoredUser(mappedUser);
-              realtimeClient.connect(res.token, {
-                onMessage: (payload) => {
-                  setCommunityMessages((prev) => {
-                    if (prev.some((m) => m.id === payload.id)) return prev;
-                    return [...prev, mapBackendMessage(payload)];
-                  });
-                },
-              });
-              hydrateFromBackend(mappedUser.role, mappedUser.id);
-              if (!res.mustChangePassword) {
+              authStorage.setSession(res.token);
+              if (res.mustChangePassword) {
+                // No role, data or realtime until the password is changed.
+                passwordChangePending.current = true;
+              } else {
+                startSession(res.token, mapBackendUser(res.user));
                 navigate('admin', undefined, true);
               }
               return { ok: true, mustChangePassword: res.mustChangePassword };
@@ -1173,20 +1245,34 @@ export function App() {
               };
             }
           }}
-          onChangeInitialPassword={async (newPassword) => {
+          onChangeInitialPassword={async ({ currentPassword, newPassword }) => {
             try {
-              await apiClient.changeAdminPassword(newPassword);
-              navigate('admin', undefined, true);
-              showToast('Super Admin password updated!');
-              return { ok: true };
+              await apiClient.changeAdminPassword({ currentPassword, newPassword });
             } catch (err) {
               return {
                 ok: false,
                 error: err instanceof Error ? err.message : 'Password update failed',
               };
             }
+            passwordChangePending.current = false;
+            try {
+              const token = authStorage.getToken();
+              if (!token) throw new Error('No session');
+              const me = await apiClient.getMe();
+              startSession(token, mapBackendUser(me.user));
+              navigate('admin', undefined, true);
+              showToast('Super Admin password updated!');
+            } catch {
+              // The backend may revoke the old token after a password change.
+              endSession();
+              showToast('Password updated. Sign in with your new password.');
+            }
+            return { ok: true };
           }}
-          onBackHome={() => navigate('home', undefined, true)}
+          onBackHome={() => {
+            if (passwordChangePending.current) endSession();
+            navigate('home', undefined, true);
+          }}
         />
         <ToastBanner toast={toast} onDismiss={() => setToast(null)} />
       </>
@@ -1204,25 +1290,17 @@ export function App() {
     }
     try {
       const res = await apiClient.googleSignIn(idToken);
-      authStorage.setSession(res.token, res.user.role);
+      authStorage.setSession(res.token);
       const mapped = mapBackendUser(res.user);
-      setSessionRole(mapped.role);
-      setStoredUser(mapped);
-      realtimeClient.connect(res.token, {
-        onMessage: (payload) => {
-          setCommunityMessages((prev) => {
-            if (prev.some((m) => m.id === payload.id)) return prev;
-            return [...prev, mapBackendMessage(payload)];
-          });
-        },
-        onError: (msg) => setBackendError(msg),
-      });
-      hydrateFromBackend(mapped.role, mapped.id);
+      startSession(res.token, mapped);
       showToast(`Signed in as ${mapped.displayName}`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Google Sign-In failed', 'warning');
     }
   };
+
+  // Production has no demo mode: signed-out visitors see no app pages.
+  const signInRequired = import.meta.env.PROD && !hasBackendAuth();
 
   if (hasBackendAuth() && user.role === 'student' && !user.onboardingCompleted) {
     return (
@@ -1236,9 +1314,7 @@ export function App() {
             showToast('Welcome to DLink! Registration complete.');
           }}
           onSignOut={() => {
-            authStorage.clearSession();
-            realtimeClient.disconnect();
-            setSessionRole('student');
+            endSession();
             navigate('home', undefined, true);
           }}
         />
@@ -1257,24 +1333,12 @@ export function App() {
       isAuthenticated={hasBackendAuth()}
       onGoogleSignIn={handleGoogleSignIn}
       onSignOut={() => {
-        authStorage.clearSession();
-        realtimeClient.disconnect();
-        ['dlink_v1_qotd', 'dlink_v1_memes', 'dlink_v1_battles'].forEach((k) => {
-          try {
-            window.localStorage.removeItem(k);
-          } catch {
-            // ignore storage errors
-          }
-        });
-        setSessionRole('student');
-        setStoredUser(CURRENT_USER);
-        setPosts(INITIAL_POSTS);
-        setOpenMic(INITIAL_OPEN_MIC);
+        endSession();
         navigate('home', undefined, true);
         showToast('Signed out', 'info');
       }}
     >
-      {!hasBackendAuth() && (
+      {!import.meta.env.PROD && !hasBackendAuth() && (
         <div className="mb-3 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
           Offline Demo Mode — sample data is stored locally in this browser. Sign in via your <span className="font-semibold">@srmapu.edu.in</span> Google account in the profile menu to persist to the backend.
         </div>
@@ -1289,746 +1353,754 @@ export function App() {
           Backend sync notice: {backendError}
         </div>
       )}
-      {activeSection === 'home' && (
-        <HomePage
-          user={user}
-          posts={visiblePosts}
-          onOpenComposer={openComposer}
-          onAdminModeratePost={handleAdminModeratePost}
-          onToggleLike={handleToggleLike}
-          onReactPost={handleReactPost}
-          onEditPost={handleEditPost}
-          onDeletePost={handleDeletePost}
-          onToggleBookmark={handleToggleBookmark}
-          onShare={handleSharePost}
-          onVotePoll={handleVotePoll}
-          onAddComment={handleAddComment}
-          onAddReply={handleAddReply}
-          onToggleCommentLike={handleToggleCommentLike}
-          onReportPost={setReportTarget}
-          onBlockAuthor={handleBlockAuthor}
-          onAuthorClick={(author) => {
-            setViewingStudent(author);
-            navigate('profile');
-          }}
-        />
-      )}
+      {signInRequired ? (
+        <p className="rounded-xl border border-slate-200 bg-slate-50 p-6 text-center text-sm text-slate-700">
+          Sign in with your @srmapu.edu.in Google account from the profile menu to use DLink.
+        </p>
+      ) : (
+        <>
+        {activeSection === 'home' && (
+          <HomePage
+            user={user}
+            posts={visiblePosts}
+            onOpenComposer={openComposer}
+            onAdminModeratePost={handleAdminModeratePost}
+            onToggleLike={handleToggleLike}
+            onReactPost={handleReactPost}
+            onEditPost={handleEditPost}
+            onDeletePost={handleDeletePost}
+            onToggleBookmark={handleToggleBookmark}
+            onShare={handleSharePost}
+            onVotePoll={handleVotePoll}
+            onAddComment={handleAddComment}
+            onAddReply={handleAddReply}
+            onToggleCommentLike={handleToggleCommentLike}
+            onReportPost={setReportTarget}
+            onBlockAuthor={handleBlockAuthor}
+            onAuthorClick={(author) => {
+              setViewingStudent(author);
+              navigate('profile');
+            }}
+          />
+        )}
 
-      {activeSection === 'communities' && (
-        <CommunitiesPage
-          user={user}
-          posts={visiblePosts}
-          communities={communities}
-          messages={communityMessages}
-          onToggleJoinCommunity={handleToggleJoinCommunity}
-          onCreateCommunity={(comm) => {
-            if (hasBackendAuth()) {
-              apiClient
-                .createCommunity({
-                  name: comm.name,
-                  description: comm.description,
-                  category: comm.category,
-                  rules: comm.rules,
-                })
-                .then((res) => {
-                  const mapped = mapBackendCommunity(res.community);
-                  setCommunities((prev) => [mapped, ...prev]);
-                  realtimeClient.joinCommunity(mapped.id);
-                  showToast(`Community "${mapped.name}" created!`);
-                })
-                .catch((err) => showToast(err instanceof Error ? err.message : 'Create community failed', 'warning'));
-              return;
-            }
-            setCommunities((prev) => [comm, ...prev]);
-            showToast(`Community "${comm.name}" created!`);
-          }}
-          onSendCommunityMessage={handleSendCommunityMessage}
-          onReactCommunityMessage={handleReactCommunityMessage}
-          onReportCommunityMessage={handleReportCommunityMessage}
-          onDeleteCommunityMessage={(msgId) => {
-            const target = communityMessages.find((m) => m.id === msgId);
-            setCommunityMessages((prev) =>
-              prev.map((m) => (m.id === msgId ? { ...m, moderationStatus: 'removed' } : m))
-            );
-            if (hasBackendAuth() && target) {
-              apiClient.deleteCommunityMessage(target.communityId, msgId).catch(() => {});
-            }
-            appendAuditLog('MESSAGE_REMOVED', msgId, 'Removed community chat message');
-            showToast('Message removed by moderator', 'warning');
-          }}
-          onAdminModeratePost={handleAdminModeratePost}
-          onOpenComposer={openComposer}
-          onToggleLike={handleToggleLike}
-          onReactPost={handleReactPost}
-          onEditPost={handleEditPost}
-          onDeletePost={handleDeletePost}
-          onToggleBookmark={handleToggleBookmark}
-          onShare={handleSharePost}
-          onVotePoll={handleVotePoll}
-          onAddComment={handleAddComment}
-          onAddReply={handleAddReply}
-          onToggleCommentLike={handleToggleCommentLike}
-          onReportPost={setReportTarget}
-          onBlockAuthor={handleBlockAuthor}
-          onAuthorClick={(author) => {
-            setViewingStudent(author);
-            navigate('profile');
-          }}
-        />
-      )}
+        {activeSection === 'communities' && (
+          <CommunitiesPage
+            user={user}
+            posts={visiblePosts}
+            communities={communities}
+            messages={communityMessages}
+            onToggleJoinCommunity={handleToggleJoinCommunity}
+            onCreateCommunity={(comm) => {
+              if (hasBackendAuth()) {
+                apiClient
+                  .createCommunity({
+                    name: comm.name,
+                    description: comm.description,
+                    category: comm.category,
+                    rules: comm.rules,
+                  })
+                  .then((res) => {
+                    const mapped = mapBackendCommunity(res.community);
+                    setCommunities((prev) => [mapped, ...prev]);
+                    realtimeClient.joinCommunity(mapped.id);
+                    showToast(`Community "${mapped.name}" created!`);
+                  })
+                  .catch((err) => showToast(err instanceof Error ? err.message : 'Create community failed', 'warning'));
+                return;
+              }
+              setCommunities((prev) => [comm, ...prev]);
+              showToast(`Community "${comm.name}" created!`);
+            }}
+            onSendCommunityMessage={handleSendCommunityMessage}
+            onReactCommunityMessage={handleReactCommunityMessage}
+            onReportCommunityMessage={handleReportCommunityMessage}
+            onDeleteCommunityMessage={(msgId) => {
+              const target = communityMessages.find((m) => m.id === msgId);
+              setCommunityMessages((prev) =>
+                prev.map((m) => (m.id === msgId ? { ...m, moderationStatus: 'removed' } : m))
+              );
+              if (hasBackendAuth() && target) {
+                apiClient.deleteCommunityMessage(target.communityId, msgId).catch(() => {});
+              }
+              appendAuditLog('MESSAGE_REMOVED', msgId, 'Removed community chat message');
+              showToast('Message removed by moderator', 'warning');
+            }}
+            onAdminModeratePost={handleAdminModeratePost}
+            onOpenComposer={openComposer}
+            onToggleLike={handleToggleLike}
+            onReactPost={handleReactPost}
+            onEditPost={handleEditPost}
+            onDeletePost={handleDeletePost}
+            onToggleBookmark={handleToggleBookmark}
+            onShare={handleSharePost}
+            onVotePoll={handleVotePoll}
+            onAddComment={handleAddComment}
+            onAddReply={handleAddReply}
+            onToggleCommentLike={handleToggleCommentLike}
+            onReportPost={setReportTarget}
+            onBlockAuthor={handleBlockAuthor}
+            onAuthorClick={(author) => {
+              setViewingStudent(author);
+              navigate('profile');
+            }}
+          />
+        )}
 
-      {activeSection === 'study-hub' && (
-        <StudyHubPage
-          user={user}
-          initialTab={subTabHint}
-          doubts={doubts}
-          notes={notes}
-          onAddDoubt={(d) => {
-            if (hasBackendAuth()) {
-              apiClient
-                .createDoubt({
-                  subject: d.subject,
-                  department: d.department,
-                  semester: d.semester,
-                  category: d.category,
-                  title: d.title,
-                  details: d.details,
-                  isAnonymous: d.isAnonymous,
-                })
-                .then((res) => {
-                  setDoubts((prev) => [mapBackendDoubt(res.doubt), ...prev]);
-                  showToast(d.isAnonymous ? 'Doubt posted anonymously!' : 'Doubt posted!');
-                })
-                .catch((err) => showToast(err instanceof Error ? err.message : 'Failed to post doubt', 'warning'));
-              return;
-            }
-            setDoubts((prev) => [d, ...prev]);
-            showToast(d.isAnonymous ? 'Doubt posted anonymously!' : 'Doubt posted!');
-          }}
-          onAddDoubtAnswer={(doubtId, content, isAnonymous) => {
-            if (hasBackendAuth()) {
-              apiClient
-                .addDoubtAnswer(doubtId, { content, isAnonymous })
-                .then((res) => {
-                  const a = res.answer;
-                  setDoubts((prev) =>
-                    prev.map((d) =>
-                      d.id === doubtId
-                        ? {
-                            ...d,
-                            answers: [
-                              ...d.answers,
-                              {
-                                id: a.id,
-                                isAnonymous,
-                                author: isAnonymous
-                                  ? undefined
-                                  : {
-                                      id: user.id,
-                                      name: user.displayName,
-                                      handle: user.handle,
-                                      avatarColor: user.avatarColor,
-                                      initials: user.initials,
-                                      department: user.department,
-                                      year: user.year,
-                                      verified: true,
-                                    },
-                                content: a.content,
-                                timestamp: 'Just now',
-                                upvotes: a.upvotes ?? 0,
-                              },
-                            ],
-                          }
-                        : d
-                    )
-                  );
-                })
-                .catch((err) => showToast(err instanceof Error ? err.message : 'Answer failed', 'warning'));
-              return;
-            }
-            setDoubts((prev) =>
-              prev.map((d) =>
-                d.id === doubtId
-                  ? {
-                      ...d,
-                      answers: [
-                        ...d.answers,
-                        {
-                          id: `da-${Date.now()}`,
-                          isAnonymous,
-                          ...(isAnonymous
-                            ? {}
-                            : {
-                                author: {
-                                  id: user.id,
-                                  name: user.displayName,
-                                  handle: user.handle,
-                                  avatarColor: user.avatarColor,
-                                  initials: user.initials,
-                                  department: user.department,
-                                  year: user.year,
-                                  verified: true,
-                                },
-                              }),
-                          content,
-                          timestamp: 'Just now',
-                          upvotes: 1,
-                        },
-                      ],
-                    }
-                  : d
-              )
-            );
-          }}
-          onUpvoteAnswer={(doubtId, answerId) => {
-            if (hasBackendAuth()) {
-              apiClient.upvoteDoubtAnswer(doubtId, answerId).catch(() => {});
-            }
-            setDoubts((prev) =>
-              prev.map((d) =>
-                d.id === doubtId
-                  ? {
-                      ...d,
-                      answers: d.answers.map((a) =>
-                        a.id === answerId
+        {activeSection === 'study-hub' && (
+          <StudyHubPage
+            user={user}
+            initialTab={subTabHint}
+            doubts={doubts}
+            notes={notes}
+            onAddDoubt={(d) => {
+              if (hasBackendAuth()) {
+                apiClient
+                  .createDoubt({
+                    subject: d.subject,
+                    department: d.department,
+                    semester: d.semester,
+                    category: d.category,
+                    title: d.title,
+                    details: d.details,
+                    isAnonymous: d.isAnonymous,
+                  })
+                  .then((res) => {
+                    setDoubts((prev) => [mapBackendDoubt(res.doubt), ...prev]);
+                    showToast(d.isAnonymous ? 'Doubt posted anonymously!' : 'Doubt posted!');
+                  })
+                  .catch((err) => showToast(err instanceof Error ? err.message : 'Failed to post doubt', 'warning'));
+                return;
+              }
+              setDoubts((prev) => [d, ...prev]);
+              showToast(d.isAnonymous ? 'Doubt posted anonymously!' : 'Doubt posted!');
+            }}
+            onAddDoubtAnswer={(doubtId, content, isAnonymous) => {
+              if (hasBackendAuth()) {
+                apiClient
+                  .addDoubtAnswer(doubtId, { content, isAnonymous })
+                  .then((res) => {
+                    const a = res.answer;
+                    setDoubts((prev) =>
+                      prev.map((d) =>
+                        d.id === doubtId
                           ? {
-                              ...a,
-                              upvotedByMe: !a.upvotedByMe,
-                              upvotes: a.upvotedByMe ? a.upvotes - 1 : a.upvotes + 1,
+                              ...d,
+                              answers: [
+                                ...d.answers,
+                                {
+                                  id: a.id,
+                                  isAnonymous,
+                                  author: isAnonymous
+                                    ? undefined
+                                    : {
+                                        id: user.id,
+                                        name: user.displayName,
+                                        handle: user.handle,
+                                        avatarColor: user.avatarColor,
+                                        initials: user.initials,
+                                        department: user.department,
+                                        year: user.year,
+                                        verified: true,
+                                      },
+                                  content: a.content,
+                                  timestamp: 'Just now',
+                                  upvotes: a.upvotes ?? 0,
+                                },
+                              ],
                             }
-                          : a
-                      ),
-                    }
-                  : d
-              )
-            );
-          }}
-          onMarkUsefulAnswer={(doubtId, answerId) => {
-            if (hasBackendAuth()) {
-              apiClient.acceptDoubtAnswer(doubtId, answerId).catch(() => {});
-            }
-            setDoubts((prev) =>
-              prev.map((d) =>
-                d.id === doubtId
-                  ? {
-                      ...d,
-                      solved: true,
-                      answers: d.answers.map((a) => ({
-                        ...a,
-                        isAccepted: a.id === answerId ? !a.isAccepted : a.isAccepted,
-                      })),
-                    }
-                  : d
-              )
-            );
-            showToast('Marked as useful answer!');
-          }}
-          onToggleDoubtSolved={(doubtId) => {
-            if (hasBackendAuth()) {
-              apiClient
-                .toggleDoubtSolved(doubtId)
-                .then((res) => {
-                  setDoubts((prev) =>
-                    prev.map((d) => (d.id === doubtId ? { ...d, solved: res.solved } : d))
-                  );
-                  showToast(res.solved ? 'Doubt marked as solved!' : 'Doubt reopened', 'info');
-                })
-                .catch((err) => showToast(err instanceof Error ? err.message : 'Failed to update doubt status', 'warning'));
-              return;
-            }
-            setDoubts((prev) =>
-              prev.map((d) => (d.id === doubtId ? { ...d, solved: !d.solved } : d))
-            );
-          }}
-          onToggleSaveNote={(noteId) => {
-            setNotes((prev) =>
-              prev.map((n) => (n.id === noteId ? { ...n, saved: !n.saved } : n))
-            );
-            showToast('Updated saved notes', 'info');
-          }}
-          onDownloadNote={handleDownloadNote}
-          onReportNote={(note) => {
-            if (hasBackendAuth()) {
-              apiClient
-                .reportNote(note.id, 'Reported Study Hub resource')
-                .then((res) => setReports((prev) => [mapBackendReport(res.report), ...prev]))
-                .catch(() => {});
-            } else {
-              setReports((prev) => [
-                {
-                  id: `rep-note-${Date.now()}`,
-                  targetType: 'Resource',
-                  targetId: note.id,
-                  targetSnippet: `${note.title} (${note.subject})`,
-                  reason: 'Reported Study Hub resource',
-                  reportedAt: 'Just now',
-                  status: 'Pending',
-                  isAnonymousTarget: false,
-                },
-                ...prev,
-              ]);
-            }
-            showToast('Resource reported to moderation queue', 'warning');
-          }}
-          onAddNote={(note) => {
-            if (hasBackendAuth()) {
-              apiClient
-                .createNote({
-                  title: note.title,
-                  subject: note.subject,
-                  department: note.department,
-                  semester: note.semester,
-                  description: note.description,
-                  fileType: note.fileType,
-                  fileUrl: note.fileUrl,
-                  previewText: note.previewText,
-                })
-                .then((res) => {
-                  setNotes((prev) => [mapBackendNote(res.note), ...prev]);
-                  showToast('Note uploaded to Study Hub!');
-                })
-                .catch((err) => showToast(err instanceof Error ? err.message : 'Note upload failed', 'warning'));
-              return;
-            }
-            setNotes((prev) => [note, ...prev]);
-            showToast('Note uploaded to Study Hub!');
-          }}
-        />
-      )}
-
-      {activeSection === 'fun-zone' && (
-        <FunZonePage
-          user={user}
-          openMic={openMic}
-          onAddOpenMic={(entry) => {
-            if (hasBackendAuth()) {
-              apiClient
-                .createCreativeEntry({
-                  kind: entry.kind,
-                  title: entry.title,
-                  content: entry.content,
-                  imageUrl: entry.imageUrl,
-                  isAnonymous: entry.isAnonymous,
-                })
-                .then((res) => {
-                  setOpenMic((prev) => [mapBackendOpenMic(res.entry), ...prev]);
-                  showToast(
-                    res.heldForReview
-                      ? 'Submission held for moderation review.'
-                      : 'Shared to Creative Corner!'
-                  );
-                })
-                .catch((err) => showToast(err instanceof Error ? err.message : 'Creative submit failed', 'warning'));
-              return;
-            }
-            setOpenMic((prev) => [entry, ...prev]);
-            showToast('Shared to Creative Corner (demo mode)!');
-          }}
-          onToggleOpenMicLike={(entryId) => {
-            const prevSnapshot = openMic;
-            setOpenMic((prev) =>
-              prev.map((e) =>
-                e.id === entryId
-                  ? {
-                      ...e,
-                      likedByMe: !e.likedByMe,
-                      likes: e.likedByMe ? Math.max(0, e.likes - 1) : e.likes + 1,
-                    }
-                  : e
-              )
-            );
-            if (hasBackendAuth()) {
-              apiClient
-                .toggleCreativeLike(entryId)
-                .then((res) => {
-                  setOpenMic((prev) =>
-                    prev.map((e) =>
-                      e.id === entryId ? { ...e, likedByMe: res.liked, likes: res.likes } : e
-                    )
-                  );
-                })
-                .catch((err) => {
-                  setOpenMic(prevSnapshot);
-                  showToast(err instanceof Error ? err.message : 'Like failed', 'warning');
-                });
-            }
-          }}
-          onNotify={(m) => showToast(m)}
-        />
-      )}
-
-      {activeSection === 'saved' && (
-        <SavedPage
-          user={user}
-          posts={visiblePosts}
-          notes={notes}
-          onToggleLike={handleToggleLike}
-          onToggleBookmark={handleToggleBookmark}
-          onShare={handleSharePost}
-          onVotePoll={handleVotePoll}
-          onAddComment={handleAddComment}
-          onAddReply={handleAddReply}
-          onToggleCommentLike={handleToggleCommentLike}
-          onReportPost={setReportTarget}
-          onAuthorClick={(author) => {
-            setViewingStudent(author);
-            navigate('profile');
-          }}
-          onToggleSaveNote={(noteId) =>
-            setNotes((prev) =>
-              prev.map((n) => (n.id === noteId ? { ...n, saved: !n.saved } : n))
-            )
-          }
-          onDownloadNote={handleDownloadNote}
-        />
-      )}
-
-      {activeSection === 'profile' && (
-        <ProfilePage
-          user={user}
-          viewingStudent={viewingStudent}
-          onClearViewingStudent={() => setViewingStudent(null)}
-          posts={visiblePosts}
-          onUpdateProfile={(next) => {
-            setUser(next);
-            if (hasBackendAuth()) {
-              apiClient
-                .updateProfile({
-                  displayName: next.displayName,
-                  department: next.department,
-                  semester: next.semester,
-                  year: next.year,
-                  bio: next.bio,
-                  interests: next.interests,
-                  skills: next.skills,
-                  defaultAnonymous: next.defaultAnonymous,
-                  discoverable: next.discoverable,
-                })
-                .catch((err) => showToast(err instanceof Error ? err.message : 'Profile save failed', 'warning'));
-            }
-            showToast('Profile updated');
-          }}
-          onToggleLike={handleToggleLike}
-          onToggleBookmark={handleToggleBookmark}
-          onShare={handleSharePost}
-          onVotePoll={handleVotePoll}
-          onAddComment={handleAddComment}
-          onAddReply={handleAddReply}
-          onToggleCommentLike={handleToggleCommentLike}
-          onReportPost={setReportTarget}
-        />
-      )}
-
-      {activeSection === 'notifications' && (
-        <NotificationsPage
-          notifications={notifications}
-          onMarkRead={(id) => {
-            if (hasBackendAuth()) {
-              apiClient.markNotificationRead(id).catch(() => {});
-            }
-            setNotifications((prev) =>
-              prev.map((n) => (n.id === id ? { ...n, read: true } : n))
-            );
-          }}
-          onMarkAllRead={() => {
-            if (hasBackendAuth()) {
-              apiClient.markAllNotificationsRead().catch(() => {});
-            }
-            setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
-            showToast('All notifications marked as read', 'info');
-          }}
-          onClearAll={() => {
-            setNotifications([]);
-            showToast('Notifications cleared', 'info');
-          }}
-          onNavigate={(sec) => navigate(sec)}
-        />
-      )}
-
-      {activeSection === 'search' && (
-        <SearchPage
-          query={searchQuery}
-          onQueryChange={setSearchQuery}
-          recentSearches={recentSearches}
-          onAddRecentSearch={(term) =>
-            setRecentSearches((prev) =>
-              [term, ...prev.filter((t) => t !== term)].slice(0, 6)
-            )
-          }
-          user={user}
-          posts={visiblePosts}
-          doubts={doubts}
-          studyGroups={[]}
-          teams={[]}
-          onNavigate={navigate}
-          onViewStudent={(student) => {
-            setViewingStudent(student);
-            navigate('profile');
-          }}
-        />
-      )}
-
-      {activeSection === 'settings' && (
-        <SettingsPage
-          user={user}
-          blockedAuthors={blockedAuthors}
-          onUpdateProfile={(next) => {
-            setUser(next);
-            if (hasBackendAuth()) {
-              apiClient
-                .updateProfile({
-                  displayName: next.displayName,
-                  department: next.department,
-                  semester: next.semester,
-                  year: next.year,
-                  bio: next.bio,
-                  interests: next.interests,
-                  skills: next.skills,
-                  defaultAnonymous: next.defaultAnonymous,
-                  discoverable: next.discoverable,
-                })
-                .catch(() => {});
-            }
-            showToast('Preferences saved');
-          }}
-          onUnblockAuthor={(authorId) => {
-            setBlockedAuthors((prev) => prev.filter((b) => b.id !== authorId));
-            showToast('Account unblocked', 'info');
-          }}
-          onResetDemo={handleResetDemo}
-        />
-      )}
-
-      {activeSection === 'access-denied' && (
-        <AccessDeniedPage
-          onRedirectHome={() => navigate('home', undefined, true)}
-        />
-      )}
-
-      {activeSection === 'admin' && isAdminRole(user.role) && (
-        <AdminPage
-          currentUser={user}
-          students={studentDirectory}
-          posts={posts}
-          reports={reports}
-          communities={communities}
-          keywords={keywords}
-          auditLogs={auditLogs}
-          appeals={appeals}
-          onUpdateReportStatus={(id, status) => {
-            const targetReport = reports.find((r) => r.id === id);
-            if (hasBackendAuth()) {
-              const apiStatus = status.toUpperCase() as 'REVIEWED' | 'RESOLVED' | 'DISMISSED';
-              apiClient.updateReportStatus(id, apiStatus).catch((err) => {
-                showToast(err instanceof Error ? err.message : 'Report update failed', 'warning');
-              });
-            }
-            setReports((prev) =>
-              prev.map((r) => (r.id === id ? { ...r, status } : r))
-            );
-            if (targetReport?.targetType === 'Post') {
-              setPosts((prev) =>
-                prev.map((p) =>
-                  p.id === targetReport.targetId
+                          : d
+                      )
+                    );
+                  })
+                  .catch((err) => showToast(err instanceof Error ? err.message : 'Answer failed', 'warning'));
+                return;
+              }
+              setDoubts((prev) =>
+                prev.map((d) =>
+                  d.id === doubtId
                     ? {
-                        ...p,
-                        moderationStatus: status === 'Resolved' ? 'removed' : 'published',
+                        ...d,
+                        answers: [
+                          ...d.answers,
+                          {
+                            id: `da-${Date.now()}`,
+                            isAnonymous,
+                            ...(isAnonymous
+                              ? {}
+                              : {
+                                  author: {
+                                    id: user.id,
+                                    name: user.displayName,
+                                    handle: user.handle,
+                                    avatarColor: user.avatarColor,
+                                    initials: user.initials,
+                                    department: user.department,
+                                    year: user.year,
+                                    verified: true,
+                                  },
+                                }),
+                            content,
+                            timestamp: 'Just now',
+                            upvotes: 1,
+                          },
+                        ],
                       }
-                    : p
+                    : d
                 )
               );
-            }
-            appendAuditLog(
-              status === 'Resolved' ? 'REPORT_RESOLVED' : 'REPORT_DISMISSED',
-              targetReport?.targetId || id,
-              `Report ${id} marked as ${status}`
-            );
-            showToast(`Report marked as ${status}`, 'info');
-          }}
-          onModeratePost={handleAdminModeratePost}
-          onAddKeyword={(word, severity, category) => {
-            const normalized = word.trim().toLowerCase();
-            if (!normalized || keywords.some((k) => k.word.toLowerCase() === normalized)) {
-              showToast('Keyword already exists', 'info');
-              return;
-            }
-            if (hasBackendAuth()) {
-              apiClient
-                .addKeyword({
-                  word: normalized,
-                  category,
-                  severity: severity.toUpperCase() as 'LOW' | 'MEDIUM' | 'HIGH',
-                })
-                .then((res) => {
-                  setKeywords((prev) => [mapBackendKeyword(res.keyword), ...prev]);
-                  appendAuditLog('KEYWORD_ADDED', res.keyword.id, `Added "${normalized}" (${severity})`);
-                  showToast(`Added "${normalized}" to dictionary`);
-                })
-                .catch((err) => showToast(err instanceof Error ? err.message : 'Add keyword failed', 'warning'));
-              return;
-            }
-            const entry: ModerationKeyword = {
-              id: `kw-${Date.now()}`,
-              word: normalized,
-              category,
-              severity,
-              isEnabled: true,
-              addedAt: 'Just now',
-            };
-            setKeywords((prev) => [entry, ...prev]);
-            appendAuditLog('KEYWORD_ADDED', entry.id, `Added "${normalized}" (${severity})`);
-            showToast(`Added "${normalized}" to dictionary`);
-          }}
-          onToggleKeyword={(id) => {
-            const target = keywords.find((k) => k.id === id);
-            if (hasBackendAuth() && target) {
-              apiClient.toggleKeyword(id, !target.isEnabled).catch(() => {});
-            }
-            setKeywords((prev) =>
-              prev.map((k) => (k.id === id ? { ...k, isEnabled: !k.isEnabled } : k))
-            );
-          }}
-          onRemoveKeyword={(id) => {
-            if (hasBackendAuth()) {
-              apiClient.deleteKeyword(id).catch(() => {});
-            }
-            setKeywords((prev) => prev.filter((k) => k.id !== id));
-            appendAuditLog('KEYWORD_REMOVED', id, 'Removed dictionary entry');
-            showToast('Keyword removed', 'info');
-          }}
-          onImportKeywordsCsv={(csvText) => {
-            const existingSet = new Set(keywords.map((k) => k.word.toLowerCase()));
-            const parsedWords = Array.from(
-              new Set(
-                csvText
-                  .split(/[\r\n,]+/)
-                  .map((w) => w.trim().toLowerCase())
-                  .filter((w) => w.length >= 2 && !existingSet.has(w))
+            }}
+            onUpvoteAnswer={(doubtId, answerId) => {
+              if (hasBackendAuth()) {
+                apiClient.upvoteDoubtAnswer(doubtId, answerId).catch(() => {});
+              }
+              setDoubts((prev) =>
+                prev.map((d) =>
+                  d.id === doubtId
+                    ? {
+                        ...d,
+                        answers: d.answers.map((a) =>
+                          a.id === answerId
+                            ? {
+                                ...a,
+                                upvotedByMe: !a.upvotedByMe,
+                                upvotes: a.upvotedByMe ? a.upvotes - 1 : a.upvotes + 1,
+                              }
+                            : a
+                        ),
+                      }
+                    : d
+                )
+              );
+            }}
+            onMarkUsefulAnswer={(doubtId, answerId) => {
+              if (hasBackendAuth()) {
+                apiClient.acceptDoubtAnswer(doubtId, answerId).catch(() => {});
+              }
+              setDoubts((prev) =>
+                prev.map((d) =>
+                  d.id === doubtId
+                    ? {
+                        ...d,
+                        solved: true,
+                        answers: d.answers.map((a) => ({
+                          ...a,
+                          isAccepted: a.id === answerId ? !a.isAccepted : a.isAccepted,
+                        })),
+                      }
+                    : d
+                )
+              );
+              showToast('Marked as useful answer!');
+            }}
+            onToggleDoubtSolved={(doubtId) => {
+              if (hasBackendAuth()) {
+                apiClient
+                  .toggleDoubtSolved(doubtId)
+                  .then((res) => {
+                    setDoubts((prev) =>
+                      prev.map((d) => (d.id === doubtId ? { ...d, solved: res.solved } : d))
+                    );
+                    showToast(res.solved ? 'Doubt marked as solved!' : 'Doubt reopened', 'info');
+                  })
+                  .catch((err) => showToast(err instanceof Error ? err.message : 'Failed to update doubt status', 'warning'));
+                return;
+              }
+              setDoubts((prev) =>
+                prev.map((d) => (d.id === doubtId ? { ...d, solved: !d.solved } : d))
+              );
+            }}
+            onToggleSaveNote={(noteId) => {
+              setNotes((prev) =>
+                prev.map((n) => (n.id === noteId ? { ...n, saved: !n.saved } : n))
+              );
+              showToast('Updated saved notes', 'info');
+            }}
+            onDownloadNote={handleDownloadNote}
+            onReportNote={(note) => {
+              if (hasBackendAuth()) {
+                apiClient
+                  .reportNote(note.id, 'Reported Study Hub resource')
+                  .then((res) => setReports((prev) => [mapBackendReport(res.report), ...prev]))
+                  .catch(() => {});
+              } else {
+                setReports((prev) => [
+                  {
+                    id: `rep-note-${Date.now()}`,
+                    targetType: 'Resource',
+                    targetId: note.id,
+                    targetSnippet: `${note.title} (${note.subject})`,
+                    reason: 'Reported Study Hub resource',
+                    reportedAt: 'Just now',
+                    status: 'Pending',
+                    isAnonymousTarget: false,
+                  },
+                  ...prev,
+                ]);
+              }
+              showToast('Resource reported to moderation queue', 'warning');
+            }}
+            onAddNote={(note) => {
+              if (hasBackendAuth()) {
+                apiClient
+                  .createNote({
+                    title: note.title,
+                    subject: note.subject,
+                    department: note.department,
+                    semester: note.semester,
+                    description: note.description,
+                    fileType: note.fileType,
+                    fileUrl: note.fileUrl,
+                    previewText: note.previewText,
+                  })
+                  .then((res) => {
+                    setNotes((prev) => [mapBackendNote(res.note), ...prev]);
+                    showToast('Note uploaded to Study Hub!');
+                  })
+                  .catch((err) => showToast(err instanceof Error ? err.message : 'Note upload failed', 'warning'));
+                return;
+              }
+              setNotes((prev) => [note, ...prev]);
+              showToast('Note uploaded to Study Hub!');
+            }}
+          />
+        )}
+
+        {activeSection === 'fun-zone' && (
+          <FunZonePage
+            user={user}
+            openMic={openMic}
+            onAddOpenMic={(entry) => {
+              if (hasBackendAuth()) {
+                apiClient
+                  .createCreativeEntry({
+                    kind: entry.kind,
+                    title: entry.title,
+                    content: entry.content,
+                    imageUrl: entry.imageUrl,
+                    isAnonymous: entry.isAnonymous,
+                  })
+                  .then((res) => {
+                    setOpenMic((prev) => [mapBackendOpenMic(res.entry), ...prev]);
+                    showToast(
+                      res.heldForReview
+                        ? 'Submission held for moderation review.'
+                        : 'Shared to Creative Corner!'
+                    );
+                  })
+                  .catch((err) => showToast(err instanceof Error ? err.message : 'Creative submit failed', 'warning'));
+                return;
+              }
+              setOpenMic((prev) => [entry, ...prev]);
+              showToast('Shared to Creative Corner (demo mode)!');
+            }}
+            onToggleOpenMicLike={(entryId) => {
+              const prevSnapshot = openMic;
+              setOpenMic((prev) =>
+                prev.map((e) =>
+                  e.id === entryId
+                    ? {
+                        ...e,
+                        likedByMe: !e.likedByMe,
+                        likes: e.likedByMe ? Math.max(0, e.likes - 1) : e.likes + 1,
+                      }
+                    : e
+                )
+              );
+              if (hasBackendAuth()) {
+                apiClient
+                  .toggleCreativeLike(entryId)
+                  .then((res) => {
+                    setOpenMic((prev) =>
+                      prev.map((e) =>
+                        e.id === entryId ? { ...e, likedByMe: res.liked, likes: res.likes } : e
+                      )
+                    );
+                  })
+                  .catch((err) => {
+                    setOpenMic(prevSnapshot);
+                    showToast(err instanceof Error ? err.message : 'Like failed', 'warning');
+                  });
+              }
+            }}
+            onNotify={(m) => showToast(m)}
+          />
+        )}
+
+        {activeSection === 'saved' && (
+          <SavedPage
+            user={user}
+            posts={visiblePosts}
+            notes={notes}
+            onToggleLike={handleToggleLike}
+            onToggleBookmark={handleToggleBookmark}
+            onShare={handleSharePost}
+            onVotePoll={handleVotePoll}
+            onAddComment={handleAddComment}
+            onAddReply={handleAddReply}
+            onToggleCommentLike={handleToggleCommentLike}
+            onReportPost={setReportTarget}
+            onAuthorClick={(author) => {
+              setViewingStudent(author);
+              navigate('profile');
+            }}
+            onToggleSaveNote={(noteId) =>
+              setNotes((prev) =>
+                prev.map((n) => (n.id === noteId ? { ...n, saved: !n.saved } : n))
               )
-            ).slice(0, 6000);
-
-            if (hasBackendAuth() && parsedWords.length > 0) {
-              apiClient
-                .bulkImportKeywords(parsedWords)
-                .then((res) => {
-                  apiClient.listDictionary().then((d) => setKeywords(d.keywords.map(mapBackendKeyword))).catch(() => {});
-                  showToast(`Imported ${res.added} keywords!`);
-                })
-                .catch((err) => showToast(err instanceof Error ? err.message : 'Bulk import failed', 'warning'));
-              return;
             }
+            onDownloadNote={handleDownloadNote}
+          />
+        )}
 
-            const newEntries: ModerationKeyword[] = parsedWords.map((w, i) => ({
-              id: `kw-csv-${Date.now()}-${i}`,
-              word: w,
-              category: 'other',
-              severity: 'medium',
-              isEnabled: true,
-              addedAt: 'CSV Import',
-            }));
+        {activeSection === 'profile' && (
+          <ProfilePage
+            user={user}
+            viewingStudent={viewingStudent}
+            onClearViewingStudent={() => setViewingStudent(null)}
+            posts={visiblePosts}
+            onUpdateProfile={(next) => {
+              setUser(next);
+              if (hasBackendAuth()) {
+                apiClient
+                  .updateProfile({
+                    displayName: next.displayName,
+                    department: next.department,
+                    semester: next.semester,
+                    year: next.year,
+                    bio: next.bio,
+                    interests: next.interests,
+                    skills: next.skills,
+                    defaultAnonymous: next.defaultAnonymous,
+                    discoverable: next.discoverable,
+                  })
+                  .catch((err) => showToast(err instanceof Error ? err.message : 'Profile save failed', 'warning'));
+              }
+              showToast('Profile updated');
+            }}
+            onToggleLike={handleToggleLike}
+            onToggleBookmark={handleToggleBookmark}
+            onShare={handleSharePost}
+            onVotePoll={handleVotePoll}
+            onAddComment={handleAddComment}
+            onAddReply={handleAddReply}
+            onToggleCommentLike={handleToggleCommentLike}
+            onReportPost={setReportTarget}
+          />
+        )}
 
-            setKeywords((prev) => [...newEntries, ...prev]);
-            appendAuditLog('DICTIONARY_CSV_IMPORT', 'dictionary', `Imported ${newEntries.length} keywords`);
-            showToast(`Imported ${newEntries.length} keywords!`);
-          }}
-          onChangeStudentRole={(studentId, nextRole) => {
-            if (hasBackendAuth()) {
-              apiClient
-                .changeStudentRole(studentId, nextRole)
-                .then(() => {
-                  setStudentDirectory((prev) =>
-                    prev.map((s) => (s.id === studentId ? { ...s, role: nextRole } : s))
-                  );
-                  showToast(`Role updated to ${nextRole}`);
-                })
-                .catch((err) => showToast(err instanceof Error ? err.message : 'Role update failed', 'warning'));
-              return;
-            }
-            setStudentDirectory((prev) =>
-              prev.map((s) => (s.id === studentId ? { ...s, role: nextRole } : s))
-            );
-            appendAuditLog('ROLE_UPDATED', studentId, `Changed role to ${nextRole}`);
-            showToast(`Role updated to ${nextRole}`);
-          }}
-          onToggleSuspendStudent={(studentId) => {
-            const target = studentDirectory.find((s) => s.id === studentId);
-            const nextSuspend = !(target?.isSuspended);
-            if (hasBackendAuth()) {
-              apiClient
-                .toggleSuspendStudent(studentId, nextSuspend)
-                .then(() => {
-                  setStudentDirectory((prev) =>
-                    prev.map((s) => (s.id === studentId ? { ...s, isSuspended: nextSuspend } : s))
-                  );
-                  showToast('Account suspension status updated', 'warning');
-                })
-                .catch((err) => showToast(err instanceof Error ? err.message : 'Suspend failed', 'warning'));
-              return;
-            }
-            setStudentDirectory((prev) =>
-              prev.map((s) =>
-                s.id === studentId ? { ...s, isSuspended: !s.isSuspended } : s
+        {activeSection === 'notifications' && (
+          <NotificationsPage
+            notifications={notifications}
+            onMarkRead={(id) => {
+              if (hasBackendAuth()) {
+                apiClient.markNotificationRead(id).catch(() => {});
+              }
+              setNotifications((prev) =>
+                prev.map((n) => (n.id === id ? { ...n, read: true } : n))
+              );
+            }}
+            onMarkAllRead={() => {
+              if (hasBackendAuth()) {
+                apiClient.markAllNotificationsRead().catch(() => {});
+              }
+              setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
+              showToast('All notifications marked as read', 'info');
+            }}
+            onClearAll={() => {
+              setNotifications([]);
+              showToast('Notifications cleared', 'info');
+            }}
+            onNavigate={(sec) => navigate(sec)}
+          />
+        )}
+
+        {activeSection === 'search' && (
+          <SearchPage
+            query={searchQuery}
+            onQueryChange={setSearchQuery}
+            recentSearches={recentSearches}
+            onAddRecentSearch={(term) =>
+              setRecentSearches((prev) =>
+                [term, ...prev.filter((t) => t !== term)].slice(0, 6)
               )
-            );
-            appendAuditLog('SUSPENSION_TOGGLED', studentId, 'Toggled student suspension');
-            showToast('Account suspension status updated', 'warning');
-          }}
-          onResolveAppeal={(appealId, status) => {
-            if (hasBackendAuth()) {
-              apiClient
-                .resolveAppeal(appealId, status)
-                .then(() => {
-                  setAppeals((prev) =>
-                    prev.map((a) => (a.id === appealId ? { ...a, status } : a))
-                  );
-                  showToast(`Appeal ${status.toLowerCase()}`, 'info');
-                })
-                .catch((err) => showToast(err instanceof Error ? err.message : 'Resolve appeal failed', 'warning'));
-              return;
             }
-            setAppeals((prev) =>
-              prev.map((a) => (a.id === appealId ? { ...a, status } : a))
-            );
-            appendAuditLog('APPEAL_RESOLVED', appealId, `Appeal marked ${status}`);
-            showToast(`Appeal ${status.toLowerCase()}`, 'info');
-          }}
-          onBroadcastAnnouncement={(title, content) => {
-            const ann: CommunityPost = {
-              id: `post-ann-${Date.now()}`,
-              category: 'campus_voice',
-              isAnonymous: false,
-              realAuthorId: user.id,
-              isAnnouncement: true,
-              author: {
-                id: 'admin-campus',
-                name: 'SRM AP Official',
-                handle: '@dlink.srmap',
-                avatarColor: 'bg-slate-900 text-white',
-                initials: 'DL',
-                department: 'Student Affairs',
-                year: 'Official',
-                verified: true,
-              },
-              title,
-              content,
-              tags: ['Official', 'SRMAP'],
-              timestamp: 'Just now',
-              createdAtMs: Date.now(),
-              likes: 1,
-              reactions: { like: 1 },
-              shares: 0,
-              comments: [],
-              moderationStatus: 'published',
-              reportedBy: [],
-            };
-            setPosts((prev) => [ann, ...prev]);
-            appendAuditLog('ANNOUNCEMENT_BROADCAST', ann.id, `Broadcasted "${title}"`);
-            showToast('Announcement broadcasted!');
-          }}
-          onExitAdminMode={() => {
-            navigate('home', undefined, true);
-          }}
-        />
+            user={user}
+            posts={visiblePosts}
+            doubts={doubts}
+            studyGroups={[]}
+            teams={[]}
+            onNavigate={navigate}
+            onViewStudent={(student) => {
+              setViewingStudent(student);
+              navigate('profile');
+            }}
+          />
+        )}
+
+        {activeSection === 'settings' && (
+          <SettingsPage
+            user={user}
+            blockedAuthors={blockedAuthors}
+            onUpdateProfile={(next) => {
+              setUser(next);
+              if (hasBackendAuth()) {
+                apiClient
+                  .updateProfile({
+                    displayName: next.displayName,
+                    department: next.department,
+                    semester: next.semester,
+                    year: next.year,
+                    bio: next.bio,
+                    interests: next.interests,
+                    skills: next.skills,
+                    defaultAnonymous: next.defaultAnonymous,
+                    discoverable: next.discoverable,
+                  })
+                  .catch(() => {});
+              }
+              showToast('Preferences saved');
+            }}
+            onUnblockAuthor={(authorId) => {
+              setBlockedAuthors((prev) => prev.filter((b) => b.id !== authorId));
+              showToast('Account unblocked', 'info');
+            }}
+            onResetDemo={handleResetDemo}
+          />
+        )}
+
+        {activeSection === 'access-denied' && (
+          <AccessDeniedPage
+            onRedirectHome={() => navigate('home', undefined, true)}
+          />
+        )}
+
+        {activeSection === 'admin' && isAdminRole(user.role) && (
+          <AdminPage
+            currentUser={user}
+            students={studentDirectory}
+            posts={posts}
+            reports={reports}
+            communities={communities}
+            keywords={keywords}
+            auditLogs={auditLogs}
+            appeals={appeals}
+            onUpdateReportStatus={(id, status) => {
+              const targetReport = reports.find((r) => r.id === id);
+              if (hasBackendAuth()) {
+                const apiStatus = status.toUpperCase() as 'REVIEWED' | 'RESOLVED' | 'DISMISSED';
+                apiClient.updateReportStatus(id, apiStatus).catch((err) => {
+                  showToast(err instanceof Error ? err.message : 'Report update failed', 'warning');
+                });
+              }
+              setReports((prev) =>
+                prev.map((r) => (r.id === id ? { ...r, status } : r))
+              );
+              if (targetReport?.targetType === 'Post') {
+                setPosts((prev) =>
+                  prev.map((p) =>
+                    p.id === targetReport.targetId
+                      ? {
+                          ...p,
+                          moderationStatus: status === 'Resolved' ? 'removed' : 'published',
+                        }
+                      : p
+                  )
+                );
+              }
+              appendAuditLog(
+                status === 'Resolved' ? 'REPORT_RESOLVED' : 'REPORT_DISMISSED',
+                targetReport?.targetId || id,
+                `Report ${id} marked as ${status}`
+              );
+              showToast(`Report marked as ${status}`, 'info');
+            }}
+            onModeratePost={handleAdminModeratePost}
+            onAddKeyword={(word, severity, category) => {
+              const normalized = word.trim().toLowerCase();
+              if (!normalized || keywords.some((k) => k.word.toLowerCase() === normalized)) {
+                showToast('Keyword already exists', 'info');
+                return;
+              }
+              if (hasBackendAuth()) {
+                apiClient
+                  .addKeyword({
+                    word: normalized,
+                    category,
+                    severity: severity.toUpperCase() as 'LOW' | 'MEDIUM' | 'HIGH',
+                  })
+                  .then((res) => {
+                    setKeywords((prev) => [mapBackendKeyword(res.keyword), ...prev]);
+                    appendAuditLog('KEYWORD_ADDED', res.keyword.id, `Added "${normalized}" (${severity})`);
+                    showToast(`Added "${normalized}" to dictionary`);
+                  })
+                  .catch((err) => showToast(err instanceof Error ? err.message : 'Add keyword failed', 'warning'));
+                return;
+              }
+              const entry: ModerationKeyword = {
+                id: `kw-${Date.now()}`,
+                word: normalized,
+                category,
+                severity,
+                isEnabled: true,
+                addedAt: 'Just now',
+              };
+              setKeywords((prev) => [entry, ...prev]);
+              appendAuditLog('KEYWORD_ADDED', entry.id, `Added "${normalized}" (${severity})`);
+              showToast(`Added "${normalized}" to dictionary`);
+            }}
+            onToggleKeyword={(id) => {
+              const target = keywords.find((k) => k.id === id);
+              if (hasBackendAuth() && target) {
+                apiClient.toggleKeyword(id, !target.isEnabled).catch(() => {});
+              }
+              setKeywords((prev) =>
+                prev.map((k) => (k.id === id ? { ...k, isEnabled: !k.isEnabled } : k))
+              );
+            }}
+            onRemoveKeyword={(id) => {
+              if (hasBackendAuth()) {
+                apiClient.deleteKeyword(id).catch(() => {});
+              }
+              setKeywords((prev) => prev.filter((k) => k.id !== id));
+              appendAuditLog('KEYWORD_REMOVED', id, 'Removed dictionary entry');
+              showToast('Keyword removed', 'info');
+            }}
+            onImportKeywordsCsv={(csvText) => {
+              const existingSet = new Set(keywords.map((k) => k.word.toLowerCase()));
+              const parsedWords = Array.from(
+                new Set(
+                  csvText
+                    .split(/[\r\n,]+/)
+                    .map((w) => w.trim().toLowerCase())
+                    .filter((w) => w.length >= 2 && !existingSet.has(w))
+                )
+              ).slice(0, 6000);
+
+              if (hasBackendAuth() && parsedWords.length > 0) {
+                apiClient
+                  .bulkImportKeywords(parsedWords)
+                  .then((res) => {
+                    apiClient.listDictionary().then((d) => setKeywords(d.keywords.map(mapBackendKeyword))).catch(() => {});
+                    showToast(`Imported ${res.added} keywords!`);
+                  })
+                  .catch((err) => showToast(err instanceof Error ? err.message : 'Bulk import failed', 'warning'));
+                return;
+              }
+
+              const newEntries: ModerationKeyword[] = parsedWords.map((w, i) => ({
+                id: `kw-csv-${Date.now()}-${i}`,
+                word: w,
+                category: 'other',
+                severity: 'medium',
+                isEnabled: true,
+                addedAt: 'CSV Import',
+              }));
+
+              setKeywords((prev) => [...newEntries, ...prev]);
+              appendAuditLog('DICTIONARY_CSV_IMPORT', 'dictionary', `Imported ${newEntries.length} keywords`);
+              showToast(`Imported ${newEntries.length} keywords!`);
+            }}
+            onChangeStudentRole={(studentId, nextRole) => {
+              if (hasBackendAuth()) {
+                apiClient
+                  .changeStudentRole(studentId, nextRole)
+                  .then(() => {
+                    setStudentDirectory((prev) =>
+                      prev.map((s) => (s.id === studentId ? { ...s, role: nextRole } : s))
+                    );
+                    showToast(`Role updated to ${nextRole}`);
+                  })
+                  .catch((err) => showToast(err instanceof Error ? err.message : 'Role update failed', 'warning'));
+                return;
+              }
+              setStudentDirectory((prev) =>
+                prev.map((s) => (s.id === studentId ? { ...s, role: nextRole } : s))
+              );
+              appendAuditLog('ROLE_UPDATED', studentId, `Changed role to ${nextRole}`);
+              showToast(`Role updated to ${nextRole}`);
+            }}
+            onToggleSuspendStudent={(studentId) => {
+              const target = studentDirectory.find((s) => s.id === studentId);
+              const nextSuspend = !(target?.isSuspended);
+              if (hasBackendAuth()) {
+                apiClient
+                  .toggleSuspendStudent(studentId, nextSuspend)
+                  .then(() => {
+                    setStudentDirectory((prev) =>
+                      prev.map((s) => (s.id === studentId ? { ...s, isSuspended: nextSuspend } : s))
+                    );
+                    showToast('Account suspension status updated', 'warning');
+                  })
+                  .catch((err) => showToast(err instanceof Error ? err.message : 'Suspend failed', 'warning'));
+                return;
+              }
+              setStudentDirectory((prev) =>
+                prev.map((s) =>
+                  s.id === studentId ? { ...s, isSuspended: !s.isSuspended } : s
+                )
+              );
+              appendAuditLog('SUSPENSION_TOGGLED', studentId, 'Toggled student suspension');
+              showToast('Account suspension status updated', 'warning');
+            }}
+            onResolveAppeal={(appealId, status) => {
+              if (hasBackendAuth()) {
+                apiClient
+                  .resolveAppeal(appealId, status)
+                  .then(() => {
+                    setAppeals((prev) =>
+                      prev.map((a) => (a.id === appealId ? { ...a, status } : a))
+                    );
+                    showToast(`Appeal ${status.toLowerCase()}`, 'info');
+                  })
+                  .catch((err) => showToast(err instanceof Error ? err.message : 'Resolve appeal failed', 'warning'));
+                return;
+              }
+              setAppeals((prev) =>
+                prev.map((a) => (a.id === appealId ? { ...a, status } : a))
+              );
+              appendAuditLog('APPEAL_RESOLVED', appealId, `Appeal marked ${status}`);
+              showToast(`Appeal ${status.toLowerCase()}`, 'info');
+            }}
+            onBroadcastAnnouncement={(title, content) => {
+              const ann: CommunityPost = {
+                id: `post-ann-${Date.now()}`,
+                category: 'campus_voice',
+                isAnonymous: false,
+                realAuthorId: user.id,
+                isAnnouncement: true,
+                author: {
+                  id: 'admin-campus',
+                  name: 'SRM AP Official',
+                  handle: '@dlink.srmap',
+                  avatarColor: 'bg-slate-900 text-white',
+                  initials: 'DL',
+                  department: 'Student Affairs',
+                  year: 'Official',
+                  verified: true,
+                },
+                title,
+                content,
+                tags: ['Official', 'SRMAP'],
+                timestamp: 'Just now',
+                createdAtMs: Date.now(),
+                likes: 1,
+                reactions: { like: 1 },
+                shares: 0,
+                comments: [],
+                moderationStatus: 'published',
+                reportedBy: [],
+              };
+              setPosts((prev) => [ann, ...prev]);
+              appendAuditLog('ANNOUNCEMENT_BROADCAST', ann.id, `Broadcasted "${title}"`);
+              showToast('Announcement broadcasted!');
+            }}
+            onExitAdminMode={() => {
+              navigate('home', undefined, true);
+            }}
+          />
+        )}
+        </>
       )}
 
       <CreatePostModal

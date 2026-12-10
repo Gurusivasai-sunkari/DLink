@@ -250,7 +250,7 @@ def test_admin_login_password_change_and_rbac(client: TestClient, db_session: Se
     ch_res = client.post(
         "/api/auth/admin/change-password",
         headers=super_headers,
-        json={"newPassword": "RotatedStrongPassword999!"},
+        json={"currentPassword": "InitialSuperPass123!", "newPassword": "RotatedStrongPassword999!"},
     )
     assert ch_res.status_code == 200
     assert ch_res.json()["ok"] is True
@@ -570,8 +570,8 @@ def test_media_upload_lifecycle_and_security(client: TestClient, db_session: Ses
     assert complete.json()["media"]["variants"]["width"] == 64
     assert complete.json()["media"]["variants"]["thumbnailUrl"].endswith("_thumb.webp")
 
-    # Unauthorized delete by student2 -> 403
-    assert client.delete(f"/api/media/{media_id}", headers=s2_headers).status_code == 403
+    # Unauthorized delete by student2 -> 404
+    assert client.delete(f"/api/media/{media_id}", headers=s2_headers).status_code == 404
 
     # Owner delete -> 200
     assert client.delete(f"/api/media/{media_id}", headers=s1_headers).status_code == 200

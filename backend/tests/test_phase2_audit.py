@@ -159,7 +159,7 @@ def test_post_edit_delete_pagination_and_filters(audit_db):
     # Edit own post vs unauthorized edit
     assert (
         client.patch(f"/api/posts/{created[0]}", headers=_headers(s2), json={"content": "Hack edit"}).status_code
-        == 403
+        == 404
     )
     edited = client.patch(f"/api/posts/{created[0]}", headers=_headers(s1), json={"content": "Updated body"})
     assert edited.status_code == 200
