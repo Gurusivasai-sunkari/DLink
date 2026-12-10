@@ -43,6 +43,7 @@ interface AppLayoutProps {
   unreadNotifications: number;
   savedCount: number;
   isAuthenticated?: boolean;
+  isDemoMode?: boolean;
   onGoogleSignIn?: (idToken: string) => Promise<void> | void;
   onSignOut?: () => void;
   children: React.ReactNode;
@@ -55,6 +56,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
   unreadNotifications,
   savedCount,
   isAuthenticated = false,
+  isDemoMode = false,
   onGoogleSignIn,
   onSignOut,
   children,
@@ -84,9 +86,9 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
   };
 
   return (
-    <div className="min-h-screen bg-[#F7F8FA] text-[#0F172A] flex flex-col">
-      {/* Sticky Glassmorphic Top Header */}
-      <header className="sticky top-0 z-30 border-b border-[#E5E9F0] bg-white/90 backdrop-blur-md">
+    <div className="min-h-screen bg-[#F5F2EC] text-[#20211F] flex flex-col">
+      {/* Sticky Top Header */}
+      <header className="sticky top-0 z-30 border-b border-[#E7E3DC] bg-[#F5F2EC]/90 backdrop-blur-md">
         <div className="mx-auto flex h-14 max-w-5xl items-center justify-between px-4">
           <button
             type="button"
@@ -105,8 +107,8 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
               className={cn(
                 'flex h-9 w-9 items-center justify-center rounded-xl transition',
                 activeSection === 'search'
-                  ? 'bg-[#EEF3FF] text-[#1B3B82]'
-                  : 'text-[#64748B] hover:bg-slate-100 hover:text-[#0F172A]'
+                  ? 'bg-[#EDF1EE] text-[#526457]'
+                  : 'text-[#77766F] hover:bg-white hover:text-[#20211F]'
               )}
               aria-label="Search"
               title="Search"
@@ -120,8 +122,8 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
               className={cn(
                 'relative flex h-9 w-9 items-center justify-center rounded-xl transition',
                 activeSection === 'notifications'
-                  ? 'bg-[#EEF3FF] text-[#1B3B82]'
-                  : 'text-[#64748B] hover:bg-slate-100 hover:text-[#0F172A]'
+                  ? 'bg-[#EDF1EE] text-[#526457]'
+                  : 'text-[#77766F] hover:bg-white hover:text-[#20211F]'
               )}
               aria-label="Notifications"
               title="Notifications"
@@ -129,7 +131,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
               <Bell className="h-[18px] w-[18px]" strokeWidth={2} />
               {unreadNotifications > 0 && (
                 <span
-                  className="absolute right-1.5 top-1.5 flex h-2 w-2 rounded-full bg-[#1B3B82] ring-2 ring-white"
+                  className="absolute right-1.5 top-1.5 flex h-2 w-2 rounded-full bg-[#A56F52] ring-2 ring-[#F5F2EC]"
                   aria-label={`${unreadNotifications} unread notifications`}
                 />
               )}
@@ -142,8 +144,8 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
                 className={cn(
                   'flex h-9 w-9 items-center justify-center rounded-xl transition',
                   activeSection === 'admin'
-                    ? 'bg-[#1B3B82] text-white shadow-xs'
-                    : 'bg-[#EEF3FF] text-[#1B3B82] hover:bg-blue-100'
+                    ? 'bg-[#20211F] text-white shadow-xs'
+                    : 'bg-[#EDF1EE] text-[#526457] hover:bg-[#DFE7E1]'
                 )}
                 aria-label="Admin Workspace"
                 title="Admin Workspace"
@@ -163,8 +165,8 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
                 className={cn(
                   'flex items-center gap-2 rounded-full border p-0.5 sm:pr-2.5 transition',
                   profileMenuOpen
-                    ? 'border-[#1B3B82] bg-[#EEF3FF]'
-                    : 'border-[#E5E9F0] bg-white hover:border-slate-300'
+                    ? 'border-[#526457] bg-[#EDF1EE]'
+                    : 'border-[#E7E3DC] bg-white hover:border-[#D4CFC5]'
                 )}
               >
                 <span
@@ -175,7 +177,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
                 >
                   {user.initials}
                 </span>
-                <span className="hidden sm:inline max-w-[110px] truncate text-xs font-semibold text-[#0F172A]">
+                <span className="hidden sm:inline max-w-[110px] truncate text-xs font-semibold text-[#20211F]">
                   {user.displayName.split(' ')[0]}
                 </span>
               </button>
@@ -183,17 +185,17 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
               {profileMenuOpen && (
                 <div
                   role="menu"
-                  className="absolute right-0 mt-2 w-60 rounded-2xl border border-[#E5E9F0] bg-white p-1.5 shadow-xl animate-fade-up z-40"
+                  className="absolute right-0 mt-2 w-60 rounded-2xl border border-[#E7E3DC] bg-white p-1.5 shadow-xl animate-fade-up z-40"
                 >
-                  <div className="border-b border-slate-100 px-3 py-2.5 mb-1">
-                    <p className="truncate text-xs font-bold text-[#0F172A]">
+                  <div className="border-b border-[#EFECE6] px-3 py-2.5 mb-1">
+                    <p className="truncate text-xs font-bold text-[#20211F]">
                       {user.displayName}
                     </p>
-                    <p className="truncate text-[11px] text-[#64748B]">
-                      {user.department} • {user.year}
+                    <p className="truncate text-[11px] text-[#77766F]">
+                      {[user.department, user.year].filter(Boolean).join(' • ') || 'DLink Member'}
                     </p>
                     {user.email && (
-                      <p className="truncate text-[10px] text-[#64748B] mt-0.5">
+                      <p className="truncate text-[10px] text-[#77766F] mt-0.5">
                         {user.email}
                       </p>
                     )}
@@ -203,9 +205,9 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
                     type="button"
                     role="menuitem"
                     onClick={() => handleNavClick('profile')}
-                    className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium text-[#0F172A] hover:bg-[#F7F8FA] transition"
+                    className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium text-[#20211F] hover:bg-[#F5F2EC] transition"
                   >
-                    <User className="h-3.5 w-3.5 text-[#64748B]" />
+                    <User className="h-3.5 w-3.5 text-[#77766F]" />
                     My Profile
                   </button>
 
@@ -213,14 +215,14 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
                     type="button"
                     role="menuitem"
                     onClick={() => handleNavClick('saved')}
-                    className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-xs font-medium text-[#0F172A] hover:bg-[#F7F8FA] transition"
+                    className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-xs font-medium text-[#20211F] hover:bg-[#F5F2EC] transition"
                   >
                     <span className="flex items-center gap-2.5">
-                      <Bookmark className="h-3.5 w-3.5 text-[#64748B]" />
+                      <Bookmark className="h-3.5 w-3.5 text-[#77766F]" />
                       Saved
                     </span>
                     {savedCount > 0 && (
-                      <span className="rounded-full bg-[#EEF3FF] px-2 py-0.5 text-[10px] font-semibold text-[#1B3B82]">
+                      <span className="rounded-full bg-[#EDF1EE] px-2 py-0.5 text-[10px] font-semibold text-[#526457]">
                         {savedCount}
                       </span>
                     )}
@@ -230,18 +232,18 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
                     type="button"
                     role="menuitem"
                     onClick={() => handleNavClick('settings')}
-                    className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium text-[#0F172A] hover:bg-[#F7F8FA] transition"
+                    className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium text-[#20211F] hover:bg-[#F5F2EC] transition"
                   >
-                    <Settings className="h-3.5 w-3.5 text-[#64748B]" />
+                    <Settings className="h-3.5 w-3.5 text-[#77766F]" />
                     Settings & Privacy
                   </button>
 
-                  <div className="my-1 border-t border-slate-100" />
+                  <div className="my-1 border-t border-[#EFECE6]" />
 
-                  {!isAuthenticated && onGoogleSignIn && (
+                  {!isAuthenticated && !isDemoMode && onGoogleSignIn && (
                     <div className="px-2 py-1">
-                      <p className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-[#64748B]">
-                        SRM AP Student Sign-In
+                      <p className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-[#77766F]">
+                        Student Sign-In (Google)
                       </p>
                       <GoogleSignInButton
                         onCredential={async (idToken) => {
@@ -263,7 +265,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
                       className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium text-rose-600 hover:bg-rose-50 transition"
                     >
                       <LogOut className="h-3.5 w-3.5" />
-                      Sign Out
+                      {isDemoMode ? 'Exit Preview' : 'Sign Out'}
                     </button>
                   )}
                 </div>
@@ -289,21 +291,21 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
                   className={cn(
                     'relative flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium transition',
                     active
-                      ? 'text-[#1B3B82] font-semibold'
-                      : 'text-[#475569] hover:bg-white hover:text-[#0F172A]'
+                      ? 'text-[#20211F] font-semibold'
+                      : 'text-[#55544E] hover:bg-white hover:text-[#20211F]'
                   )}
                 >
                   {active && (
                     <motion.span
                       layoutId="desktop-nav-active"
-                      className="absolute inset-0 rounded-xl bg-[#EEF3FF] border border-blue-200/60"
+                      className="absolute inset-0 rounded-xl bg-white border border-[#E7E3DC] shadow-xs"
                       transition={{ type: 'spring', stiffness: 380, damping: 30 }}
                     />
                   )}
                   <Icon
                     className={cn(
                       'relative z-10 h-[18px] w-[18px] shrink-0',
-                      active ? 'text-[#1B3B82]' : 'text-[#64748B]'
+                      active ? 'text-[#526457]' : 'text-[#77766F]'
                     )}
                     strokeWidth={active ? 2.2 : 1.9}
                   />
@@ -312,7 +314,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
               );
             })}
 
-            <div className="pt-4 mt-4 border-t border-[#E5E9F0] space-y-1">
+            <div className="pt-4 mt-4 border-t border-[#E7E3DC] space-y-1">
               {[
                 { id: 'saved' as NavSection, label: 'Saved', icon: Bookmark },
                 { id: 'profile' as NavSection, label: 'Profile', icon: User },
@@ -328,8 +330,8 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
                     className={cn(
                       'flex w-full items-center justify-between rounded-xl px-3.5 py-2 text-xs font-medium transition',
                       active
-                        ? 'bg-[#EEF3FF] text-[#1B3B82] font-semibold'
-                        : 'text-[#64748B] hover:bg-white hover:text-[#0F172A]'
+                        ? 'bg-white border border-[#E7E3DC] text-[#20211F] font-semibold shadow-xs'
+                        : 'text-[#77766F] hover:bg-white hover:text-[#20211F]'
                     )}
                   >
                     <span className="flex items-center gap-3">
@@ -337,7 +339,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
                       <span>{item.label}</span>
                     </span>
                     {item.id === 'saved' && savedCount > 0 && (
-                      <span className="rounded-full bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-[#475569]">
+                      <span className="rounded-full bg-[#EDE8DF] px-1.5 py-0.5 text-[10px] font-semibold text-[#55544E]">
                         {savedCount}
                       </span>
                     )}
@@ -357,7 +359,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
       {/* Mobile-First Fixed 4-Item Bottom Navigation */}
       <nav
         aria-label="Mobile Bottom Navigation"
-        className="fixed bottom-0 inset-x-0 z-30 border-t border-[#E5E9F0] bg-white/95 backdrop-blur-md lg:hidden"
+        className="fixed bottom-0 inset-x-0 z-30 border-t border-[#E7E3DC] bg-white/95 backdrop-blur-md lg:hidden"
       >
         <div className="mx-auto grid max-w-md grid-cols-4 h-16 px-1">
           {PRIMARY_NAV.map((item) => {
@@ -370,13 +372,13 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
                 onClick={() => handleNavClick(item.id)}
                 className={cn(
                   'relative flex flex-col items-center justify-center gap-1 rounded-xl text-[11px] font-medium transition active:scale-95',
-                  active ? 'text-[#1B3B82] font-semibold' : 'text-[#64748B]'
+                  active ? 'text-[#20211F] font-semibold' : 'text-[#77766F]'
                 )}
               >
                 {active && (
                   <motion.span
                     layoutId="mobile-nav-pill"
-                    className="absolute top-1 h-1 w-8 rounded-full bg-[#1B3B82]"
+                    className="absolute top-1 h-1 w-8 rounded-full bg-[#526457]"
                     transition={{ type: 'spring', stiffness: 420, damping: 32 }}
                   />
                 )}

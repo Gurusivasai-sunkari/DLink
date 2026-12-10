@@ -193,16 +193,16 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
   return (
     <div className="space-y-4">
       {/* Header + 2-Tab Switcher */}
-      <section className="rounded-2xl border border-[#E5E9F0] bg-white p-4 sm:p-5">
+      <section className="rounded-2xl border border-[#E7E3DC] bg-white p-4 sm:p-5">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-[#EEF3FF] px-2.5 py-0.5 text-[11px] font-semibold text-[#1B3B82]">
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-[#EDF1EE] px-2.5 py-0.5 text-[11px] font-semibold text-[#526457]">
               <GraduationCap className="h-3.5 w-3.5" /> SRM AP Academic Workspace
             </span>
-            <h1 className="mt-1.5 font-display text-lg sm:text-xl font-bold text-[#0F172A]">
+            <h1 className="mt-1.5 font-display text-lg sm:text-xl font-bold text-[#20211F]">
               Study Hub
             </h1>
-            <p className="text-xs text-[#64748B] mt-0.5">
+            <p className="text-xs text-[#77766F] mt-0.5">
               Ask course doubts (publicly or anonymously) and browse peer-shared notes.
             </p>
           </div>
@@ -210,21 +210,21 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
             <button
               type="button"
               onClick={() => setAskModalOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-full bg-[#1B3B82] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#152E66] transition"
+              className="inline-flex items-center gap-1.5 rounded-full bg-[#526457] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#435348] transition"
             >
               <HelpCircle className="h-3.5 w-3.5" /> Ask Doubt
             </button>
             <button
               type="button"
               onClick={() => setShareNoteOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-full border border-[#E5E9F0] bg-[#F7F8FA] px-3.5 py-2 text-xs font-semibold text-[#0F172A] hover:bg-slate-100 transition"
+              className="inline-flex items-center gap-1.5 rounded-full border border-[#E7E3DC] bg-[#F5F2EC] px-3.5 py-2 text-xs font-semibold text-[#20211F] hover:bg-slate-100 transition"
             >
               <Plus className="h-3.5 w-3.5" /> Upload Note
             </button>
           </div>
         </div>
 
-        <div className="mt-4 grid grid-cols-2 gap-1.5 rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] p-1">
+        <div className="mt-4 grid grid-cols-2 gap-1.5 rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] p-1">
           {[
             { id: 'doubts' as const, label: `Doubt Hub (${doubts.length})`, icon: HelpCircle },
             { id: 'notes' as const, label: `Notes Library (${notes.length})`, icon: FileText },
@@ -238,8 +238,8 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
                 className={cn(
                   'inline-flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-semibold transition',
                   activeTab === tab.id
-                    ? 'bg-white text-[#1B3B82] shadow-xs'
-                    : 'text-[#64748B] hover:text-[#0F172A]'
+                    ? 'bg-white text-[#526457] shadow-xs'
+                    : 'text-[#77766F] hover:text-[#20211F]'
                 )}
               >
                 <Icon className="h-3.5 w-3.5" />
@@ -258,7 +258,7 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
               value={doubtSubject}
               onChange={(e) => setDoubtSubject(e.target.value)}
               aria-label="Filter doubts by subject"
-              className="rounded-xl border border-[#E5E9F0] bg-white px-2.5 py-2 text-xs font-medium text-[#0F172A]"
+              className="rounded-xl border border-[#E7E3DC] bg-white px-2.5 py-2 text-xs font-medium text-[#20211F]"
             >
               {doubtSubjects.map((s) => (
                 <option key={s} value={s}>
@@ -270,7 +270,7 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
               value={doubtDept}
               onChange={(e) => setDoubtDept(e.target.value)}
               aria-label="Filter doubts by department"
-              className="rounded-xl border border-[#E5E9F0] bg-white px-2.5 py-2 text-xs font-medium text-[#0F172A]"
+              className="rounded-xl border border-[#E7E3DC] bg-white px-2.5 py-2 text-xs font-medium text-[#20211F]"
             >
               {DEPARTMENTS.map((d) => (
                 <option key={d} value={d}>
@@ -282,7 +282,7 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
               value={doubtSem}
               onChange={(e) => setDoubtSem(e.target.value)}
               aria-label="Filter doubts by semester"
-              className="rounded-xl border border-[#E5E9F0] bg-white px-2.5 py-2 text-xs font-medium text-[#0F172A]"
+              className="rounded-xl border border-[#E7E3DC] bg-white px-2.5 py-2 text-xs font-medium text-[#20211F]"
             >
               {SEMESTERS.map((s) => (
                 <option key={s} value={s}>
@@ -293,8 +293,8 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
           </div>
 
           {filteredDoubts.length === 0 ? (
-            <div className="rounded-2xl border border-[#E5E9F0] bg-white p-8 text-center">
-              <p className="text-sm font-semibold text-[#0F172A]">
+            <div className="rounded-2xl border border-[#E7E3DC] bg-white p-8 text-center">
+              <p className="text-sm font-semibold text-[#20211F]">
                 No doubts match these filters.
               </p>
               <button
@@ -304,7 +304,7 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
                   setDoubtSem('All');
                   setDoubtSubject('All');
                 }}
-                className="mt-2 text-xs font-semibold text-[#1B3B82] hover:underline"
+                className="mt-2 text-xs font-semibold text-[#526457] hover:underline"
               >
                 Reset filters
               </button>
@@ -315,7 +315,7 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
               return (
                 <article
                   key={doubt.id}
-                  className="rounded-2xl border border-[#E5E9F0] bg-white p-4 sm:p-5"
+                  className="rounded-2xl border border-[#E7E3DC] bg-white p-4 sm:p-5"
                 >
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <AuthorIdentity
@@ -325,7 +325,7 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
                       compact
                     />
                     <div className="flex items-center gap-1.5">
-                      <span className="rounded-full bg-[#F1F4F9] px-2.5 py-0.5 text-[10px] font-semibold text-[#475569]">
+                      <span className="rounded-full bg-[#EDE8DF] px-2.5 py-0.5 text-[10px] font-semibold text-[#55544E]">
                         {doubt.subject} • {doubt.department} • {doubt.semester}
                       </span>
                       <button
@@ -349,22 +349,22 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
                     onClick={() => setExpandedDoubtId(expanded ? null : doubt.id)}
                     className="mt-3 text-left w-full"
                   >
-                    <h2 className="font-display text-sm sm:text-base font-bold text-[#0F172A] hover:text-[#1B3B82] transition">
+                    <h2 className="font-display text-sm sm:text-base font-bold text-[#20211F] hover:text-[#526457] transition">
                       {doubt.title}
                     </h2>
-                    <p className="mt-1 text-xs sm:text-sm text-[#475569] leading-relaxed">
+                    <p className="mt-1 text-xs sm:text-sm text-[#55544E] leading-relaxed">
                       {doubt.details}
                     </p>
                   </button>
 
                   <div className="mt-3 flex items-center justify-between border-t border-slate-100 pt-2.5 text-xs">
-                    <span className="text-[#64748B] font-medium">
+                    <span className="text-[#77766F] font-medium">
                       {doubt.answers.length} {doubt.answers.length === 1 ? 'answer' : 'answers'}
                     </span>
                     <button
                       type="button"
                       onClick={() => setExpandedDoubtId(expanded ? null : doubt.id)}
-                      className="font-semibold text-[#1B3B82] hover:underline"
+                      className="font-semibold text-[#526457] hover:underline"
                     >
                       {expanded ? 'Hide Thread' : 'View / Answer'}
                     </button>
@@ -379,7 +379,7 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
                             'rounded-xl border p-3.5',
                             ans.isAccepted
                               ? 'border-emerald-200 bg-emerald-50/40'
-                              : 'border-[#E5E9F0] bg-[#F7F8FA]'
+                              : 'border-[#E7E3DC] bg-[#F5F2EC]'
                           )}
                         >
                           <div className="flex flex-wrap items-start justify-between gap-2">
@@ -397,7 +397,7 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
                                   'inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition',
                                   ans.isAccepted
                                     ? 'border-emerald-300 bg-emerald-100/70 text-emerald-800'
-                                    : 'border-[#E5E9F0] bg-white text-[#64748B] hover:text-emerald-700'
+                                    : 'border-[#E7E3DC] bg-white text-[#77766F] hover:text-emerald-700'
                                 )}
                               >
                                 <Award className="h-3 w-3" />
@@ -409,8 +409,8 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
                                 className={cn(
                                   'inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs font-semibold transition',
                                   ans.upvotedByMe
-                                    ? 'border-[#1B3B82] bg-[#EEF3FF] text-[#1B3B82]'
-                                    : 'border-[#E5E9F0] bg-white text-[#475569]'
+                                    ? 'border-[#526457] bg-[#EDF1EE] text-[#526457]'
+                                    : 'border-[#E7E3DC] bg-white text-[#55544E]'
                                 )}
                               >
                                 <ArrowBigUp className="h-4 w-4" />
@@ -445,11 +445,11 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
                               }))
                             }
                             placeholder="Write a helpful explanation..."
-                            className="flex-1 rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] px-3.5 py-2 text-xs focus:border-[#1B3B82] focus:bg-white focus:outline-none"
+                            className="flex-1 rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3.5 py-2 text-xs focus:border-[#526457] focus:bg-white focus:outline-none"
                           />
                           <button
                             type="submit"
-                            className="rounded-xl bg-[#1B3B82] px-4 py-2 text-xs font-semibold text-white hover:bg-[#152E66]"
+                            className="rounded-xl bg-[#526457] px-4 py-2 text-xs font-semibold text-white hover:bg-[#435348]"
                           >
                             Answer
                           </button>
@@ -472,15 +472,15 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
       {/* NOTES LIBRARY */}
       {activeTab === 'notes' && (
         <div className="space-y-3.5">
-          <div className="rounded-2xl border border-[#E5E9F0] bg-white p-3.5 space-y-2.5">
+          <div className="rounded-2xl border border-[#E7E3DC] bg-white p-3.5 space-y-2.5">
             <div className="relative">
-              <Search className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-[#64748B]" />
+              <Search className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-[#77766F]" />
               <input
                 type="search"
                 value={noteQuery}
                 onChange={(e) => setNoteQuery(e.target.value)}
                 placeholder="Search notes, cheat sheets, PYQs..."
-                className="w-full rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] py-2 pl-10 pr-3 text-xs focus:border-[#1B3B82] focus:bg-white focus:outline-none"
+                className="w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] py-2 pl-10 pr-3 text-xs focus:border-[#526457] focus:bg-white focus:outline-none"
               />
             </div>
             <div className="grid grid-cols-3 gap-2">
@@ -488,7 +488,7 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
                 value={noteSubject}
                 onChange={(e) => setNoteSubject(e.target.value)}
                 aria-label="Filter notes by subject"
-                className="rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] px-2.5 py-1.5 text-xs font-medium"
+                className="rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-2.5 py-1.5 text-xs font-medium"
               >
                 {noteSubjects.map((s) => (
                   <option key={s} value={s}>
@@ -500,7 +500,7 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
                 value={noteSem}
                 onChange={(e) => setNoteSem(e.target.value)}
                 aria-label="Filter notes by semester"
-                className="rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] px-2.5 py-1.5 text-xs font-medium"
+                className="rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-2.5 py-1.5 text-xs font-medium"
               >
                 {SEMESTERS.map((s) => (
                   <option key={s} value={s}>
@@ -512,7 +512,7 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
                 value={noteType}
                 onChange={(e) => setNoteType(e.target.value as 'All' | StudyNote['fileType'])}
                 aria-label="Filter notes by file type"
-                className="rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] px-2.5 py-1.5 text-xs font-medium"
+                className="rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-2.5 py-1.5 text-xs font-medium"
               >
                 {FILE_TYPES.map((ft) => (
                   <option key={ft} value={ft}>
@@ -524,8 +524,8 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
           </div>
 
           {filteredNotes.length === 0 ? (
-            <div className="rounded-2xl border border-[#E5E9F0] bg-white p-8 text-center">
-              <p className="text-sm font-semibold text-[#0F172A]">
+            <div className="rounded-2xl border border-[#E7E3DC] bg-white p-8 text-center">
+              <p className="text-sm font-semibold text-[#20211F]">
                 No study resources match your search.
               </p>
             </div>
@@ -534,24 +534,24 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
               {filteredNotes.map((note) => (
                 <div
                   key={note.id}
-                  className="rounded-2xl border border-[#E5E9F0] bg-white p-4 flex flex-col justify-between"
+                  className="rounded-2xl border border-[#E7E3DC] bg-white p-4 flex flex-col justify-between"
                 >
                   <div>
                     <div className="flex items-center justify-between gap-2">
-                      <span className="rounded-lg bg-[#EEF3FF] px-2 py-0.5 text-[10px] font-semibold text-[#1B3B82]">
+                      <span className="rounded-lg bg-[#EDF1EE] px-2 py-0.5 text-[10px] font-semibold text-[#526457]">
                         {note.subject} • {note.semester}
                       </span>
-                      <span className="font-mono text-[11px] text-[#64748B]">
+                      <span className="font-mono text-[11px] text-[#77766F]">
                         {note.fileType} • {note.pages}p
                       </span>
                     </div>
-                    <h3 className="mt-2 font-display text-sm font-bold text-[#0F172A]">
+                    <h3 className="mt-2 font-display text-sm font-bold text-[#20211F]">
                       {note.title}
                     </h3>
-                    <p className="mt-1 text-xs text-[#475569] leading-relaxed">
+                    <p className="mt-1 text-xs text-[#55544E] leading-relaxed">
                       {note.description}
                     </p>
-                    <p className="mt-2 text-[11px] text-[#64748B]">
+                    <p className="mt-2 text-[11px] text-[#77766F]">
                       By {note.authorName} • {note.downloads} downloads
                     </p>
                   </div>
@@ -560,7 +560,7 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
                     <button
                       type="button"
                       onClick={() => setPreviewNote(note)}
-                      className="inline-flex flex-1 items-center justify-center gap-1 rounded-xl border border-[#E5E9F0] py-1.5 text-xs font-semibold text-[#0F172A] hover:bg-slate-50"
+                      className="inline-flex flex-1 items-center justify-center gap-1 rounded-xl border border-[#E7E3DC] py-1.5 text-xs font-semibold text-[#20211F] hover:bg-slate-50"
                     >
                       <Eye className="h-3.5 w-3.5" /> Preview
                     </button>
@@ -570,8 +570,8 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
                       className={cn(
                         'rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition',
                         note.saved
-                          ? 'border-[#1B3B82] bg-[#EEF3FF] text-[#1B3B82]'
-                          : 'border-[#E5E9F0] text-[#475569]'
+                          ? 'border-[#526457] bg-[#EDF1EE] text-[#526457]'
+                          : 'border-[#E7E3DC] text-[#55544E]'
                       )}
                     >
                       {note.saved ? 'Saved' : 'Save'}
@@ -579,14 +579,14 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
                     <button
                       type="button"
                       onClick={() => onDownloadNote(note.id)}
-                      className="inline-flex items-center gap-1 rounded-xl bg-[#1B3B82] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#152E66]"
+                      className="inline-flex items-center gap-1 rounded-xl bg-[#526457] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#435348]"
                     >
                       <Download className="h-3.5 w-3.5" /> Get
                     </button>
                     <button
                       type="button"
                       onClick={() => onReportNote(note)}
-                      className="rounded-xl border border-[#E5E9F0] p-1.5 text-[#64748B] hover:text-rose-600 hover:bg-rose-50"
+                      className="rounded-xl border border-[#E7E3DC] p-1.5 text-[#77766F] hover:text-rose-600 hover:bg-rose-50"
                       title="Report resource"
                       aria-label="Report resource"
                     >
@@ -614,13 +614,13 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
               value={doubtSubjInput}
               onChange={(e) => setDoubtSubjInput(e.target.value)}
               placeholder="Subject (e.g. DBMS)"
-              className="rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] px-3 py-2 text-xs"
+              className="rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3 py-2 text-xs"
               required
             />
             <select
               value={doubtCatInput}
               onChange={(e) => setDoubtCatInput(e.target.value as StudyCategory)}
-              className="rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] px-3 py-2 text-xs"
+              className="rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3 py-2 text-xs"
             >
               {STUDY_CATEGORIES.map((c) => (
                 <option key={c} value={c}>
@@ -633,7 +633,7 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
             <select
               value={doubtDeptInput}
               onChange={(e) => setDoubtDeptInput(e.target.value)}
-              className="rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] px-3 py-2 text-xs"
+              className="rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3 py-2 text-xs"
             >
               {DEPARTMENTS.filter((d) => d !== 'All').map((d) => (
                 <option key={d} value={d}>
@@ -644,7 +644,7 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
             <select
               value={doubtSemInput}
               onChange={(e) => setDoubtSemInput(e.target.value)}
-              className="rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] px-3 py-2 text-xs"
+              className="rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3 py-2 text-xs"
             >
               {SEMESTERS.filter((s) => s !== 'All').map((s) => (
                 <option key={s} value={s}>
@@ -658,7 +658,7 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
             value={doubtTitle}
             onChange={(e) => setDoubtTitle(e.target.value)}
             placeholder="Summarize your question in one line..."
-            className="w-full rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] px-3.5 py-2 text-sm"
+            className="w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3.5 py-2 text-sm"
             required
           />
           <textarea
@@ -666,7 +666,7 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
             value={doubtDetails}
             onChange={(e) => setDoubtDetails(e.target.value)}
             placeholder="Add context, what you tried, or where you got stuck..."
-            className="w-full rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] px-3.5 py-2 text-xs resize-none"
+            className="w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3.5 py-2 text-xs resize-none"
             required
           />
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
@@ -677,7 +677,7 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
             />
             <button
               type="submit"
-              className="rounded-xl bg-[#1B3B82] px-4 py-2 text-xs font-semibold text-white hover:bg-[#152E66]"
+              className="rounded-xl bg-[#526457] px-4 py-2 text-xs font-semibold text-white hover:bg-[#435348]"
             >
               Post Doubt
             </button>
@@ -698,14 +698,14 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
       >
         {previewNote && (
           <div className="space-y-4">
-            <pre className="whitespace-pre-wrap rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] p-4 font-mono text-xs text-[#0F172A] leading-relaxed">
+            <pre className="whitespace-pre-wrap rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] p-4 font-mono text-xs text-[#20211F] leading-relaxed">
               {previewNote.previewText}
             </pre>
             <div className="flex justify-end gap-2">
               <button
                 type="button"
                 onClick={() => onToggleSaveNote(previewNote.id)}
-                className="rounded-xl border border-[#E5E9F0] px-4 py-2 text-xs font-semibold text-[#475569]"
+                className="rounded-xl border border-[#E7E3DC] px-4 py-2 text-xs font-semibold text-[#55544E]"
               >
                 {previewNote.saved ? 'Saved' : 'Save Note'}
               </button>
@@ -715,7 +715,7 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
                   onDownloadNote(previewNote.id);
                   setPreviewNote(null);
                 }}
-                className="rounded-xl bg-[#1B3B82] px-4 py-2 text-xs font-semibold text-white hover:bg-[#152E66]"
+                className="rounded-xl bg-[#526457] px-4 py-2 text-xs font-semibold text-white hover:bg-[#435348]"
               >
                 Download ({previewNote.fileType})
               </button>
@@ -737,7 +737,7 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
             value={noteTitle}
             onChange={(e) => setNoteTitle(e.target.value)}
             placeholder="Note title (e.g. OS Scheduling Summary)"
-            className="w-full rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] px-3.5 py-2 text-xs"
+            className="w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3.5 py-2 text-xs"
             required
           />
           <div className="grid grid-cols-3 gap-2">
@@ -746,13 +746,13 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
               value={noteSubjInput}
               onChange={(e) => setNoteSubjInput(e.target.value)}
               placeholder="Subject"
-              className="rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] px-3 py-2 text-xs"
+              className="rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3 py-2 text-xs"
               required
             />
             <select
               value={noteDeptInput}
               onChange={(e) => setNoteDeptInput(e.target.value)}
-              className="rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] px-2.5 py-2 text-xs"
+              className="rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-2.5 py-2 text-xs"
             >
               {DEPARTMENTS.filter((d) => d !== 'All').map((d) => (
                 <option key={d} value={d}>
@@ -763,7 +763,7 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
             <select
               value={noteSemInput}
               onChange={(e) => setNoteSemInput(e.target.value)}
-              className="rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] px-2.5 py-2 text-xs"
+              className="rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-2.5 py-2 text-xs"
             >
               {SEMESTERS.filter((s) => s !== 'All').map((s) => (
                 <option key={s} value={s}>
@@ -775,7 +775,7 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
           <select
             value={noteTypeInput}
             onChange={(e) => setNoteTypeInput(e.target.value as StudyNote['fileType'])}
-            className="w-full rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] px-3 py-2 text-xs"
+            className="w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3 py-2 text-xs"
           >
             <option value="PDF">PDF Document</option>
             <option value="Deck">Slide Deck</option>
@@ -786,20 +786,20 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
             value={noteDesc}
             onChange={(e) => setNoteDesc(e.target.value)}
             placeholder="What topics does this cover?"
-            className="w-full rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] px-3.5 py-2 text-xs resize-none"
+            className="w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3.5 py-2 text-xs resize-none"
             required
           />
           <div className="flex justify-end gap-2">
             <button
               type="button"
               onClick={() => setShareNoteOpen(false)}
-              className="rounded-xl border border-[#E5E9F0] px-4 py-2 text-xs font-semibold text-[#475569]"
+              className="rounded-xl border border-[#E7E3DC] px-4 py-2 text-xs font-semibold text-[#55544E]"
             >
               Cancel
             </button>
             <button
               type="submit"
-              className="rounded-xl bg-[#1B3B82] px-4 py-2 text-xs font-semibold text-white hover:bg-[#152E66]"
+              className="rounded-xl bg-[#526457] px-4 py-2 text-xs font-semibold text-white hover:bg-[#435348]"
             >
               Publish Note
             </button>

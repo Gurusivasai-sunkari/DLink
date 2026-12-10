@@ -21,7 +21,6 @@ export const GoogleSignInButton: React.FC<GoogleSignInButtonProps> = ({
       try {
         gsi.initialize({
           client_id: GOOGLE_CLIENT_ID,
-          hosted_domain: 'srmapu.edu.in',
           callback: (resp: { credential?: string }) => {
             if (resp?.credential) {
               onCredential(resp.credential);
@@ -66,8 +65,13 @@ export const GoogleSignInButton: React.FC<GoogleSignInButtonProps> = ({
 
   if (!GOOGLE_CLIENT_ID) {
     return (
-      <div className="rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 text-[11px] text-slate-600">
-        Google Sign-In (`@srmapu.edu.in`) requires <code className="font-mono">VITE_GOOGLE_CLIENT_ID</code>.
+      <div className="rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3.5 py-2.5 text-left">
+        <p className="text-xs font-semibold text-[#20211F]">
+          Google Sign-In is not configured yet
+        </p>
+        <p className="mt-0.5 text-[11px] leading-relaxed text-[#77766F]">
+          Set <code className="rounded bg-white px-1 py-0.5 font-mono text-[10px] text-[#20211F] border border-[#E7E3DC]">VITE_GOOGLE_CLIENT_ID</code> in <code className="font-mono text-[10px]">frontend/.env</code> to enable Google Identity Sign-In for any verified Google account.
+        </p>
       </div>
     );
   }

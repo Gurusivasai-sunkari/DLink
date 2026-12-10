@@ -63,8 +63,8 @@ export const ReportModal: React.FC<ReportModalProps> = ({
               className={cn(
                 'w-full rounded-xl border px-3.5 py-2.5 text-left text-xs font-medium transition',
                 selectedReason === reason
-                  ? 'border-indigo-500 bg-indigo-50 text-indigo-950'
-                  : 'border-[#E4E4EA] bg-white text-[#525260] hover:bg-slate-50'
+                  ? 'border-[#526457] bg-[#EDF1EE] text-[#20211F]'
+                  : 'border-[#E7E3DC] bg-white text-[#55544E] hover:bg-slate-50'
               )}
             >
               {reason}
@@ -77,14 +77,14 @@ export const ReportModal: React.FC<ReportModalProps> = ({
           value={notes}
           onChange={(e) => setNotes(e.target.value)}
           placeholder="Optional context for moderators..."
-          className="w-full rounded-xl border border-[#E4E4EA] bg-[#F9F9FB] px-3.5 py-2 text-xs focus:border-indigo-400 focus:bg-white focus:outline-none resize-none"
+          className="w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3.5 py-2 text-xs focus:border-[#526457] focus:bg-white focus:outline-none resize-none"
         />
 
         <div className="flex justify-end gap-2 pt-1">
           <button
             type="button"
             onClick={onClose}
-            className="rounded-xl border border-[#E4E4EA] px-4 py-2 text-xs font-semibold text-[#525260] hover:bg-slate-50"
+            className="rounded-xl border border-[#E7E3DC] px-4 py-2 text-xs font-semibold text-[#55544E] hover:bg-slate-50"
           >
             Cancel
           </button>

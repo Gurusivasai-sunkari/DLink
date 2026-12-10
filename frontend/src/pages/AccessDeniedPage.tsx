@@ -34,24 +34,24 @@ export const AccessDeniedPage: React.FC<AccessDeniedPageProps> = ({
           403 • Access Denied
         </span>
 
-        <h1 className="mt-3 font-display text-2xl font-bold text-[#17171B]">
+        <h1 className="mt-3 font-display text-2xl font-bold text-[#20211F]">
           Admin Console Restricted
         </h1>
 
-        <p className="mt-2 text-sm text-[#525260] leading-relaxed">
+        <p className="mt-2 text-sm text-[#55544E] leading-relaxed">
           You are signed in with a standard <strong>Student</strong> account. Moderation queues, platform reports, and administrative controls are strictly restricted to authorized campus administrators.
         </p>
 
-        <div className="mt-5 rounded-xl border border-[#EFEFF4] bg-[#F9F9FB] px-4 py-3 text-xs text-[#525260]">
+        <div className="mt-5 rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-4 py-3 text-xs text-[#55544E]">
           Redirecting you safely to the Home dashboard in{' '}
-          <span className="font-mono font-bold text-indigo-600">{secondsLeft}s</span>...
+          <span className="font-mono font-bold text-[#526457]">{secondsLeft}s</span>...
         </div>
 
         <div className="mt-6 flex justify-center">
           <button
             type="button"
             onClick={onRedirectHome}
-            className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-5 py-2.5 text-xs font-semibold text-white shadow-xs hover:bg-indigo-700 transition"
+            className="inline-flex items-center gap-2 rounded-xl bg-[#20211F] px-5 py-2.5 text-xs font-semibold text-white shadow-xs hover:bg-[#333532] transition"
           >
             <ArrowLeft className="h-4 w-4" />
             Return to Home Now

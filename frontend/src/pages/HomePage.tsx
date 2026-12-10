@@ -25,6 +25,9 @@ const FEED_FILTERS: { id: FeedFilter; label: string }[] = [
 interface HomePageProps {
   user: UserProfile;
   posts: CommunityPost[];
+  isLoading?: boolean;
+  loadError?: string | null;
+  onRetry?: () => void;
   onOpenComposer: (opts?: {
     category?: PostCategory;
     anonymous?: boolean;
@@ -55,6 +58,9 @@ interface HomePageProps {
 export const HomePage: React.FC<HomePageProps> = ({
   user,
   posts,
+  isLoading = false,
+  loadError = null,
+  onRetry,
   onOpenComposer,
   onAdminModeratePost,
   onToggleLike,
@@ -111,7 +117,7 @@ export const HomePage: React.FC<HomePageProps> = ({
   return (
     <div className="space-y-4">
       {/* Compact, High-Utility Composer Trigger */}
-      <section className="rounded-2xl border border-[#E5E9F0] bg-white p-3.5 sm:p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+      <section className="rounded-2xl border border-[#E7E3DC] bg-white p-3.5 sm:p-4 shadow-[0_1px_2px_rgba(32,33,31,0.03)]">
         <div className="flex items-center gap-3">
           <span
             className={cn(
@@ -125,24 +131,24 @@ export const HomePage: React.FC<HomePageProps> = ({
             type="button"
             onClick={() => onOpenComposer()}
             disabled={user.isSuspended}
-            className="flex-1 rounded-full border border-[#E5E9F0] bg-[#F7F8FA] px-4 py-2 text-left text-xs sm:text-sm text-[#64748B] hover:border-slate-300 hover:bg-white transition"
+            className="flex-1 rounded-full border border-[#E7E3DC] bg-[#F5F2EC] px-4 py-2 text-left text-xs sm:text-sm text-[#77766F] hover:border-[#D4CFC5] hover:bg-white transition cursor-pointer"
           >
             {user.isSuspended
               ? 'Account suspended from posting'
-              : `Share something with SRM AP, ${user.displayName.split(' ')[0]}...`}
+              : `Share something with campus, ${user.displayName.split(' ')[0]}...`}
           </button>
           <button
             type="button"
             onClick={() => onOpenComposer()}
             disabled={user.isSuspended}
-            className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#1B3B82] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#152E66] disabled:opacity-40 transition active:scale-95"
+            className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#20211F] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#333532] disabled:opacity-40 transition active:scale-95 cursor-pointer"
           >
             <Plus className="h-3.5 w-3.5" />
             <span className="hidden sm:inline">Post</span>
           </button>
         </div>
 
-        <div className="mt-2.5 flex items-center gap-1.5 overflow-x-auto no-scrollbar pt-2 border-t border-slate-100">
+        <div className="mt-2.5 flex items-center gap-1.5 overflow-x-auto no-scrollbar pt-2 border-t border-[#EFECE6]">
           {[
             {
               label: 'Photo',
@@ -172,9 +178,9 @@ export const HomePage: React.FC<HomePageProps> = ({
                 type="button"
                 disabled={user.isSuspended}
                 onClick={() => onOpenComposer(item.opts)}
-                className="inline-flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-medium text-[#475569] hover:bg-[#F1F4F9] hover:text-[#1B3B82] transition"
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-medium text-[#55544E] hover:bg-[#F5F2EC] hover:text-[#20211F] transition cursor-pointer"
               >
-                <Icon className="h-3.5 w-3.5 text-[#1B3B82]" />
+                <Icon className="h-3.5 w-3.5 text-[#526457]" />
                 {item.label}
               </button>
             );
@@ -192,8 +198,8 @@ export const HomePage: React.FC<HomePageProps> = ({
             className={cn(
               'shrink-0 rounded-full border px-3.5 py-1.5 text-xs font-semibold transition active:scale-95',
               feedFilter === tab.id
-                ? 'border-[#1B3B82] bg-[#1B3B82] text-white shadow-xs'
-                : 'border-[#E5E9F0] bg-white text-[#475569] hover:border-slate-300 hover:text-[#0F172A]'
+                ? 'border-[#20211F] bg-[#20211F] text-white shadow-xs'
+                : 'border-[#E7E3DC] bg-white text-[#55544E] hover:border-[#D4CFC5] hover:text-[#20211F]'
             )}
           >
             {tab.label}
@@ -203,14 +209,60 @@ export const HomePage: React.FC<HomePageProps> = ({
 
       {/* Campus Feed */}
       <div className="space-y-3.5">
-        {visiblePosts.length === 0 ? (
-          <div className="rounded-2xl border border-[#E5E9F0] bg-white p-8 text-center">
-            <p className="text-sm font-semibold text-[#0F172A]">
+        {loadError && visiblePosts.length === 0 ? (
+          <div className="rounded-2xl border border-[#E7E3DC] bg-white p-8 text-center">
+            <p className="text-sm font-semibold text-[#20211F]">
+              Could not load campus feed
+            </p>
+            <p className="mt-1 text-xs text-[#77766F]">{loadError}</p>
+            {onRetry && (
+              <button
+                type="button"
+                onClick={onRetry}
+                className="mt-4 inline-flex items-center gap-1.5 rounded-xl bg-[#20211F] px-4 py-2 text-xs font-semibold text-white transition hover:bg-[#333532]"
+              >
+                Retry
+              </button>
+            )}
+          </div>
+        ) : isLoading && visiblePosts.length === 0 ? (
+          <div className="space-y-3.5" aria-label="Loading campus feed">
+            {[1, 2].map((item) => (
+              <div
+                key={item}
+                className="animate-pulse rounded-2xl border border-[#E7E3DC] bg-white p-4"
+              >
+                <div className="flex items-center gap-3">
+                  <div className="h-9 w-9 rounded-full bg-[#EDE8DF]" />
+                  <div className="space-y-1.5">
+                    <div className="h-3 w-32 rounded bg-[#EDE8DF]" />
+                    <div className="h-2.5 w-20 rounded bg-[#F5F2EC]" />
+                  </div>
+                </div>
+                <div className="mt-4 space-y-2">
+                  <div className="h-3 w-3/4 rounded bg-[#EDE8DF]" />
+                  <div className="h-3 w-full rounded bg-[#F5F2EC]" />
+                  <div className="h-3 w-2/3 rounded bg-[#F5F2EC]" />
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : visiblePosts.length === 0 ? (
+          <div className="rounded-2xl border border-[#E7E3DC] bg-white p-8 text-center">
+            <p className="text-sm font-semibold text-[#20211F]">
               No posts in this feed view yet.
             </p>
-            <p className="mt-1 text-xs text-[#64748B]">
-              Be the first to start a conversation on SRM AP DLink.
+            <p className="mt-1 text-xs text-[#77766F]">
+              Be the first to start a conversation on DLink.
             </p>
+            <button
+              type="button"
+              onClick={() => onOpenComposer()}
+              className="mt-4 inline-flex items-center gap-1.5 rounded-xl bg-[#20211F] px-4 py-2 text-xs font-semibold text-white transition hover:bg-[#333532]"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Create Post
+            </button>
           </div>
         ) : (
           visiblePosts.map((post) => (

@@ -32,7 +32,7 @@ import { cn } from '../utils/cn';
 const CATEGORY_META: Record<PostCategory, { label: string; style: string }> = {
   campus_voice: {
     label: 'Campus Voice',
-    style: 'bg-[#EEF3FF] text-[#1B3B82] border-blue-200/80',
+    style: 'bg-[#EDF1EE] text-[#526457] border-blue-200/80',
   },
   opinion: {
     label: 'Opinion',
@@ -207,7 +207,7 @@ export const PostCard: React.FC<PostCardProps> = ({
     <article
       className={cn(
         'rounded-2xl border bg-white p-4 sm:p-5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] transition-all hover:border-slate-300/90',
-        post.isAnonymous ? 'border-[#E5E9F0]' : 'border-[#E5E9F0]'
+        post.isAnonymous ? 'border-[#E7E3DC]' : 'border-[#E7E3DC]'
       )}
     >
       {/* Header */}
@@ -220,7 +220,7 @@ export const PostCard: React.FC<PostCardProps> = ({
             onAuthorClick={post.isAnonymous ? undefined : onAuthorClick}
           />
           {post.communityName && (
-            <p className="mt-1.5 inline-flex items-center gap-1 rounded-md bg-[#F1F4F9] px-2 py-0.5 text-[10px] font-semibold text-[#475569]">
+            <p className="mt-1.5 inline-flex items-center gap-1 rounded-md bg-[#EDE8DF] px-2 py-0.5 text-[10px] font-semibold text-[#55544E]">
               in {post.communityName}
             </p>
           )}
@@ -246,14 +246,14 @@ export const PostCard: React.FC<PostCardProps> = ({
               <button
                 type="button"
                 onClick={() => setMenuOpen((v) => !v)}
-                className="rounded-lg p-1.5 text-[#64748B] hover:bg-slate-100 hover:text-[#0F172A] transition"
+                className="rounded-lg p-1.5 text-[#77766F] hover:bg-slate-100 hover:text-[#20211F] transition"
                 aria-label="More options"
               >
                 <MoreHorizontal className="h-4 w-4" />
               </button>
               {menuOpen && (
                 <div
-                  className="absolute right-0 mt-1.5 w-48 rounded-xl border border-[#E5E9F0] bg-white p-1.5 shadow-lg z-20 animate-fade-up"
+                  className="absolute right-0 mt-1.5 w-48 rounded-xl border border-[#E7E3DC] bg-white p-1.5 shadow-lg z-20 animate-fade-up"
                   onMouseLeave={() => setMenuOpen(false)}
                 >
                   {isOwnPost && onEditPost && (
@@ -265,9 +265,9 @@ export const PostCard: React.FC<PostCardProps> = ({
                         setEditContent(post.content);
                         setEditing(true);
                       }}
-                      className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium text-[#0F172A] hover:bg-slate-50 transition"
+                      className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium text-[#20211F] hover:bg-slate-50 transition"
                     >
-                      <Edit3 className="h-3.5 w-3.5 text-[#1B3B82]" />
+                      <Edit3 className="h-3.5 w-3.5 text-[#526457]" />
                       Edit post
                     </button>
                   )}
@@ -302,15 +302,15 @@ export const PostCard: React.FC<PostCardProps> = ({
                         setMenuOpen(false);
                         onBlockAuthor(post.author!);
                       }}
-                      className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium text-[#475569] hover:bg-slate-100 transition"
+                      className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium text-[#55544E] hover:bg-slate-100 transition"
                     >
                       <UserX className="h-3.5 w-3.5" />
                       Block {post.author.name.split(' ')[0]}
                     </button>
                   )}
                   {post.isAnonymous && (
-                    <div className="flex items-center gap-2 px-3 py-1.5 text-[11px] text-[#64748B]">
-                      <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-[#1B3B82]" />
+                    <div className="flex items-center gap-2 px-3 py-1.5 text-[11px] text-[#77766F]">
+                      <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-[#526457]" />
                       Protected anonymous post
                     </div>
                   )}
@@ -329,26 +329,26 @@ export const PostCard: React.FC<PostCardProps> = ({
             value={editTitle}
             onChange={(e) => setEditTitle(e.target.value)}
             placeholder="Headline (optional)"
-            className="w-full rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] px-3 py-2 text-xs font-semibold text-[#0F172A] focus:border-[#1B3B82] focus:bg-white focus:outline-none"
+            className="w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3 py-2 text-xs font-semibold text-[#20211F] focus:border-[#526457] focus:bg-white focus:outline-none"
           />
           <textarea
             rows={3}
             value={editContent}
             onChange={(e) => setEditContent(e.target.value)}
-            className="w-full rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] px-3 py-2 text-sm text-[#0F172A] focus:border-[#1B3B82] focus:bg-white focus:outline-none resize-none"
+            className="w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3 py-2 text-sm text-[#20211F] focus:border-[#526457] focus:bg-white focus:outline-none resize-none"
             required
           />
           <div className="flex justify-end gap-2">
             <button
               type="button"
               onClick={() => setEditing(false)}
-              className="rounded-xl border border-[#E5E9F0] px-3 py-1.5 text-xs font-semibold text-[#475569]"
+              className="rounded-xl border border-[#E7E3DC] px-3 py-1.5 text-xs font-semibold text-[#55544E]"
             >
               Cancel
             </button>
             <button
               type="submit"
-              className="inline-flex items-center gap-1 rounded-xl bg-[#1B3B82] px-3.5 py-1.5 text-xs font-semibold text-white"
+              className="inline-flex items-center gap-1 rounded-xl bg-[#526457] px-3.5 py-1.5 text-xs font-semibold text-white"
             >
               <Check className="h-3.5 w-3.5" /> Save
             </button>
@@ -357,7 +357,7 @@ export const PostCard: React.FC<PostCardProps> = ({
       ) : (
         <div className="mt-3 space-y-2.5">
           {post.title && (
-            <h3 className="font-display text-[15px] sm:text-base font-bold leading-snug text-[#0F172A]">
+            <h3 className="font-display text-[15px] sm:text-base font-bold leading-snug text-[#20211F]">
               {post.title}
             </h3>
           )}
@@ -367,7 +367,7 @@ export const PostCard: React.FC<PostCardProps> = ({
 
           {/* Single or Multiple Images */}
           {images.length === 1 && (
-            <div className="overflow-hidden rounded-xl border border-[#E5E9F0] bg-slate-100 mt-2">
+            <div className="overflow-hidden rounded-xl border border-[#E7E3DC] bg-slate-100 mt-2">
               <img
                 src={images[0]}
                 alt={post.title || 'Campus post attachment'}
@@ -387,7 +387,7 @@ export const PostCard: React.FC<PostCardProps> = ({
                 <div
                   key={idx}
                   className={cn(
-                    'overflow-hidden rounded-lg border border-[#E5E9F0] bg-slate-100',
+                    'overflow-hidden rounded-lg border border-[#E7E3DC] bg-slate-100',
                     images.length === 3 && idx === 0 && 'col-span-2'
                   )}
                 >
@@ -404,10 +404,10 @@ export const PostCard: React.FC<PostCardProps> = ({
 
           {/* Poll */}
           {post.poll && (
-            <div className="mt-3 rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] p-3.5">
+            <div className="mt-3 rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] p-3.5">
               <div className="flex items-center justify-between gap-2 mb-2.5">
-                <p className="text-xs font-semibold text-[#0F172A]">{post.poll.question}</p>
-                <span className="text-[11px] font-medium text-[#64748B] shrink-0">
+                <p className="text-xs font-semibold text-[#20211F]">{post.poll.question}</p>
+                <span className="text-[11px] font-medium text-[#77766F] shrink-0">
                   {totalPollVotes} votes • {post.poll.endsIn}
                 </span>
               </div>
@@ -427,15 +427,15 @@ export const PostCard: React.FC<PostCardProps> = ({
                       className={cn(
                         'relative w-full overflow-hidden rounded-xl border px-3 py-2 text-left text-xs transition',
                         isVoted
-                          ? 'border-[#1B3B82] bg-[#EEF3FF] font-semibold text-[#0F172A]'
-                          : 'border-[#E5E9F0] bg-white hover:border-[#1B3B82]/50 text-[#0F172A]'
+                          ? 'border-[#526457] bg-[#EDF1EE] font-semibold text-[#20211F]'
+                          : 'border-[#E7E3DC] bg-white hover:border-[#526457]/50 text-[#20211F]'
                       )}
                     >
                       {hasVotedAny && (
                         <span
                           className={cn(
                             'absolute inset-y-0 left-0 transition-all duration-300',
-                            isVoted ? 'bg-[#1B3B82]/15' : 'bg-slate-200/60'
+                            isVoted ? 'bg-[#526457]/15' : 'bg-slate-200/60'
                           )}
                           style={{ width: `${pct}%` }}
                         />
@@ -443,12 +443,12 @@ export const PostCard: React.FC<PostCardProps> = ({
                       <span className="relative flex items-center justify-between gap-2">
                         <span className="flex items-center gap-1.5">
                           {isVoted && (
-                            <CheckCircle2 className="h-3.5 w-3.5 text-[#1B3B82] shrink-0" />
+                            <CheckCircle2 className="h-3.5 w-3.5 text-[#526457] shrink-0" />
                           )}
                           {opt.text}
                         </span>
                         {hasVotedAny && (
-                          <span className="font-mono text-[11px] font-semibold text-[#475569]">
+                          <span className="font-mono text-[11px] font-semibold text-[#55544E]">
                             {pct}%
                           </span>
                         )}
@@ -466,7 +466,7 @@ export const PostCard: React.FC<PostCardProps> = ({
               {post.tags.map((tag) => (
                 <span
                   key={tag}
-                  className="rounded-md bg-[#F1F4F9] px-2 py-0.5 text-[11px] font-medium text-[#475569]"
+                  className="rounded-md bg-[#EDE8DF] px-2 py-0.5 text-[11px] font-medium text-[#55544E]"
                 >
                   #{tag.replace(/^#/, '')}
                 </span>
@@ -519,8 +519,8 @@ export const PostCard: React.FC<PostCardProps> = ({
                 className={cn(
                   'inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-medium transition active:scale-95',
                   post.myReaction || post.likedByMe
-                    ? 'bg-[#EEF3FF] text-[#1B3B82] font-semibold'
-                    : 'text-[#475569] hover:bg-[#F7F8FA] hover:text-[#0F172A]'
+                    ? 'bg-[#EDF1EE] text-[#526457] font-semibold'
+                    : 'text-[#55544E] hover:bg-[#F5F2EC] hover:text-[#20211F]'
                 )}
                 aria-label="React to post"
               >
@@ -534,7 +534,7 @@ export const PostCard: React.FC<PostCardProps> = ({
 
               {reactionTrayOpen && onReactPost && (
                 <div
-                  className="absolute bottom-full left-0 mb-1.5 flex items-center gap-1 rounded-full border border-[#E5E9F0] bg-white px-2 py-1.5 shadow-xl z-20 animate-fade-up"
+                  className="absolute bottom-full left-0 mb-1.5 flex items-center gap-1 rounded-full border border-[#E7E3DC] bg-white px-2 py-1.5 shadow-xl z-20 animate-fade-up"
                   onMouseLeave={() => setReactionTrayOpen(false)}
                 >
                   {REACTION_OPTIONS.map((r) => (
@@ -547,8 +547,8 @@ export const PostCard: React.FC<PostCardProps> = ({
                       }}
                       title={r.label}
                       className={cn(
-                        'flex h-8 w-8 items-center justify-center rounded-full text-base transition hover:scale-125 hover:bg-[#F1F4F9]',
-                        post.myReaction === r.type && 'bg-[#EEF3FF] ring-1 ring-[#1B3B82]'
+                        'flex h-8 w-8 items-center justify-center rounded-full text-base transition hover:scale-125 hover:bg-[#EDE8DF]',
+                        post.myReaction === r.type && 'bg-[#EDF1EE] ring-1 ring-[#526457]'
                       )}
                     >
                       {r.emoji}
@@ -564,8 +564,8 @@ export const PostCard: React.FC<PostCardProps> = ({
               className={cn(
                 'inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-medium transition active:scale-95',
                 showComments
-                  ? 'bg-[#EEF3FF] text-[#1B3B82]'
-                  : 'text-[#475569] hover:bg-[#F7F8FA] hover:text-[#0F172A]'
+                  ? 'bg-[#EDF1EE] text-[#526457]'
+                  : 'text-[#55544E] hover:bg-[#F5F2EC] hover:text-[#20211F]'
               )}
             >
               <MessageCircle className="h-4 w-4" />
@@ -575,7 +575,7 @@ export const PostCard: React.FC<PostCardProps> = ({
             <button
               type="button"
               onClick={() => onShare(post.id)}
-              className="inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-medium text-[#475569] hover:bg-[#F7F8FA] hover:text-[#0F172A] transition active:scale-95"
+              className="inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-medium text-[#55544E] hover:bg-[#F5F2EC] hover:text-[#20211F] transition active:scale-95"
               aria-label="Share post"
             >
               <Share2 className="h-4 w-4" />
@@ -589,15 +589,15 @@ export const PostCard: React.FC<PostCardProps> = ({
             className={cn(
               'inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-medium transition active:scale-95',
               post.bookmarked
-                ? 'bg-[#EEF3FF] text-[#1B3B82]'
-                : 'text-[#475569] hover:bg-[#F7F8FA] hover:text-[#0F172A]'
+                ? 'bg-[#EDF1EE] text-[#526457]'
+                : 'text-[#55544E] hover:bg-[#F5F2EC] hover:text-[#20211F]'
             )}
             aria-label="Save post"
           >
             <Bookmark
               className={cn(
                 'h-4 w-4',
-                post.bookmarked && 'fill-[#1B3B82] text-[#1B3B82]'
+                post.bookmarked && 'fill-[#526457] text-[#526457]'
               )}
             />
             <span className="hidden sm:inline">{post.bookmarked ? 'Saved' : 'Save'}</span>
@@ -619,12 +619,12 @@ export const PostCard: React.FC<PostCardProps> = ({
                     ? 'Write an anonymous comment...'
                     : 'Add to the campus conversation...'
                 }
-                className="flex-1 rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] px-3.5 py-2 text-xs text-[#0F172A] placeholder:text-[#64748B] focus:border-[#1B3B82] focus:bg-white focus:outline-none"
+                className="flex-1 rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3.5 py-2 text-xs text-[#20211F] placeholder:text-[#77766F] focus:border-[#526457] focus:bg-white focus:outline-none"
               />
               <button
                 type="submit"
                 disabled={!commentText.trim()}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-[#1B3B82] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#152E66] disabled:opacity-40 transition"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[#526457] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#435348] disabled:opacity-40 transition"
               >
                 <Send className="h-3.5 w-3.5" />
                 Reply
@@ -638,7 +638,7 @@ export const PostCard: React.FC<PostCardProps> = ({
           </form>
 
           {visibleComments.length === 0 ? (
-            <p className="text-center text-xs text-[#64748B] py-2">
+            <p className="text-center text-xs text-[#77766F] py-2">
               No comments yet. Start the discussion!
             </p>
           ) : (
@@ -657,7 +657,7 @@ export const PostCard: React.FC<PostCardProps> = ({
                 return (
                   <div
                     key={comment.id}
-                    className="rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] p-3"
+                    className="rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] p-3"
                   >
                     <AuthorIdentity
                       isAnonymous={comment.isAnonymous}
@@ -669,7 +669,7 @@ export const PostCard: React.FC<PostCardProps> = ({
                     <p className="mt-2 text-xs leading-relaxed text-[#1E293B]">
                       {comment.content}
                     </p>
-                    <div className="mt-2 flex items-center gap-3 text-[11px] font-medium text-[#64748B]">
+                    <div className="mt-2 flex items-center gap-3 text-[11px] font-medium text-[#77766F]">
                       <button
                         type="button"
                         onClick={() => onToggleCommentLike(post.id, comment.id)}
@@ -694,7 +694,7 @@ export const PostCard: React.FC<PostCardProps> = ({
                             replyToAuthor: commentAuthorLabel,
                           })
                         }
-                        className="inline-flex items-center gap-1 hover:text-[#1B3B82] transition"
+                        className="inline-flex items-center gap-1 hover:text-[#526457] transition"
                       >
                         <CornerDownRight className="h-3 w-3" />
                         Reply
@@ -702,11 +702,11 @@ export const PostCard: React.FC<PostCardProps> = ({
                     </div>
 
                     {visibleReplies.length > 0 && (
-                      <div className="mt-2.5 space-y-2 border-l-2 border-[#1B3B82]/25 pl-3">
+                      <div className="mt-2.5 space-y-2 border-l-2 border-[#526457]/25 pl-3">
                         {visibleReplies.map((rep) => (
                           <div
                             key={rep.id}
-                            className="rounded-xl bg-white p-2.5 border border-[#E5E9F0]"
+                            className="rounded-xl bg-white p-2.5 border border-[#E7E3DC]"
                           >
                             <AuthorIdentity
                               isAnonymous={rep.isAnonymous}
@@ -717,7 +717,7 @@ export const PostCard: React.FC<PostCardProps> = ({
                             />
                             <p className="mt-1.5 text-xs text-[#1E293B]">
                               {rep.replyToAuthor && (
-                                <span className="font-semibold text-[#1B3B82] mr-1">
+                                <span className="font-semibold text-[#526457] mr-1">
                                   @{rep.replyToAuthor}
                                 </span>
                               )}
@@ -731,7 +731,7 @@ export const PostCard: React.FC<PostCardProps> = ({
                     {replyTarget?.parentCommentId === comment.id && (
                       <form
                         onSubmit={handleReplySubmit}
-                        className="mt-2.5 space-y-2 border-t border-[#E5E9F0] pt-2.5"
+                        className="mt-2.5 space-y-2 border-t border-[#E7E3DC] pt-2.5"
                       >
                         <div className="flex gap-2">
                           <input
@@ -739,12 +739,12 @@ export const PostCard: React.FC<PostCardProps> = ({
                             value={replyText}
                             onChange={(e) => setReplyText(e.target.value)}
                             placeholder={`Reply to ${replyTarget.replyToAuthor}...`}
-                            className="flex-1 rounded-lg border border-[#E5E9F0] bg-white px-3 py-1.5 text-xs focus:border-[#1B3B82] focus:outline-none"
+                            className="flex-1 rounded-lg border border-[#E7E3DC] bg-white px-3 py-1.5 text-xs focus:border-[#526457] focus:outline-none"
                           />
                           <button
                             type="submit"
                             disabled={!replyText.trim()}
-                            className="rounded-lg bg-[#1B3B82] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#152E66] disabled:opacity-40"
+                            className="rounded-lg bg-[#526457] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#435348] disabled:opacity-40"
                           >
                             Send
                           </button>

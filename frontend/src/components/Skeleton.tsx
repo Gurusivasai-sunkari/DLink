@@ -6,7 +6,7 @@ export const SkeletonLine: React.FC<{ className?: string }> = ({ className }) =>
 );
 
 export const PostSkeleton: React.FC = () => (
-  <div className="rounded-2xl border border-[#E5E9F0] bg-white p-4 sm:p-5 space-y-3">
+  <div className="rounded-2xl border border-[#E7E3DC] bg-white p-4 sm:p-5 space-y-3">
     <div className="flex items-center gap-3">
       <div className="skeleton-shimmer h-9 w-9 rounded-full shrink-0" />
       <div className="space-y-1.5 flex-1">

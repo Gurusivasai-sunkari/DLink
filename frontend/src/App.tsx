@@ -35,7 +35,7 @@ import type {
   UserRole,
 } from './types';
 import { useLocalStorage } from './hooks/useLocalStorage';
-import { authStorage, mockAuthService } from './features/auth/mockAuth';
+import { authStorage, isDemoModeEnabled, mockAuthService } from './features/auth/mockAuth';
 import {
   canAccessSection,
   getPathForSection,
@@ -64,6 +64,7 @@ import { CreatePostModal } from './components/CreatePostModal';
 import { ReportModal } from './components/ReportModal';
 import { ToastBanner, type ToastMessage } from './components/Toast';
 import { HomePage } from './pages/HomePage';
+import { LandingPage } from './pages/LandingPage';
 import { CommunitiesPage } from './pages/CommunitiesPage';
 import { StudyHubPage } from './features/study-hub/StudyHubPage';
 import { FunZonePage } from './features/fun-zone/FunZonePage';
@@ -77,14 +78,35 @@ import { AdminPage } from './pages/AdminPage';
 import { AdminLoginPage } from './pages/AdminLoginPage';
 import { AccessDeniedPage } from './pages/AccessDeniedPage';
 
+const GUEST_USER: UserProfile = {
+  id: 'guest',
+  email: '',
+  registrationNumber: '',
+  displayName: 'DLink Student',
+  role: 'student',
+  strikeCount: 0,
+  isSuspended: false,
+  handle: '@dlink',
+  initials: 'DL',
+  avatarColor: '#20211F',
+  department: '',
+  semester: '',
+  year: '',
+  bio: '',
+  interests: [],
+  skills: [],
+  discoverable: true,
+  defaultAnonymous: false,
+};
+
 function normalizeUserProfile(
   raw: Partial<UserProfile> & { name?: string },
   role: UserRole
 ): UserProfile {
   return {
-    ...CURRENT_USER,
+    ...GUEST_USER,
     ...raw,
-    displayName: raw.displayName || raw.name || CURRENT_USER.displayName,
+    displayName: raw.displayName || raw.name || GUEST_USER.displayName,
     role,
     strikeCount: typeof raw.strikeCount === 'number' ? raw.strikeCount : 0,
     isSuspended: Boolean(raw.isSuspended),
@@ -116,13 +138,15 @@ const INITIAL_STUDENT_DIRECTORY: UserProfile[] = [
 ];
 
 export function App() {
+  const demoEnabled = isDemoModeEnabled();
+  const [demoActive, setDemoActive] = useState(false);
   const [sessionRole, setSessionRole] = useState<UserRole>(() =>
     mockAuthService.getInitialRole()
   );
 
   const [storedUser, setStoredUser] = useLocalStorage<UserProfile>(
     'dlink_user',
-    CURRENT_USER
+    GUEST_USER
   );
 
   const authSession = mockAuthService.getSession(storedUser.id, sessionRole);
@@ -148,42 +172,42 @@ export function App() {
   const [subTabHint, setSubTabHint] = useState<string | undefined>(undefined);
   const [viewingStudent, setViewingStudent] = useState<PublicAuthor | null>(null);
 
-  // Persisted domain states
-  const [posts, setPosts] = useLocalStorage<CommunityPost[]>('dlink_v1_posts', INITIAL_POSTS);
+  // Persisted domain states (empty in production until backend hydration; populated in dev demo mode only)
+  const [posts, setPosts] = useLocalStorage<CommunityPost[]>('dlink_v1_posts', []);
   const [communities, setCommunities] = useLocalStorage<Community[]>(
     'dlink_v1_communities',
-    INITIAL_COMMUNITIES
+    []
   );
   const [communityMessages, setCommunityMessages] = useLocalStorage<CommunityMessage[]>(
     'dlink_v1_messages',
-    INITIAL_COMMUNITY_MESSAGES
+    []
   );
   const [keywords, setKeywords] = useLocalStorage<ModerationKeyword[]>(
     'dlink_v1_keywords',
-    INITIAL_MODERATION_KEYWORDS
+    []
   );
   const [auditLogs, setAuditLogs] = useLocalStorage<AuditLog[]>(
     'dlink_v1_audit_logs',
-    INITIAL_AUDIT_LOGS
+    []
   );
   const [studentDirectory, setStudentDirectory] = useLocalStorage<UserProfile[]>(
     'dlink_v1_students',
-    INITIAL_STUDENT_DIRECTORY
+    []
   );
   const [appeals, setAppeals] = useLocalStorage<UserAppeal[]>('dlink_v1_appeals', []);
-  const [doubts, setDoubts] = useLocalStorage<StudyDoubt[]>('dlink_v1_doubts', INITIAL_DOUBTS);
-  const [notes, setNotes] = useLocalStorage<StudyNote[]>('dlink_v1_notes', INITIAL_NOTES);
+  const [doubts, setDoubts] = useLocalStorage<StudyDoubt[]>('dlink_v1_doubts', []);
+  const [notes, setNotes] = useLocalStorage<StudyNote[]>('dlink_v1_notes', []);
   const [openMic, setOpenMic] = useLocalStorage<OpenMicEntry[]>(
     'dlink_v1_open_mic',
-    INITIAL_OPEN_MIC
+    []
   );
   const [notifications, setNotifications] = useLocalStorage<AppNotification[]>(
     'dlink_v1_notifications',
-    INITIAL_NOTIFICATIONS
+    []
   );
   const [reports, setReports] = useLocalStorage<ModerationReport[]>(
     'dlink_v1_reports',
-    INITIAL_REPORTS
+    []
   );
   const [blockedAuthors, setBlockedAuthors] = useLocalStorage<PublicAuthor[]>(
     'dlink_v1_blocked',
@@ -228,6 +252,9 @@ export function App() {
 
       if (postsRes.status === 'fulfilled') {
         setPosts(postsRes.value.posts.map((p) => mapBackendPost(p, currentUid)));
+      } else {
+        const reason = postsRes.reason;
+        setBackendError(reason instanceof Error ? reason.message : 'Unable to load campus feed from backend.');
       }
       if (commRes.status === 'fulfilled') {
         const mappedComms = commRes.value.communities.map(mapBackendCommunity);
@@ -323,6 +350,15 @@ export function App() {
         authStorage.clearSession();
         realtimeClient.disconnect();
         setSessionRole('student');
+        setStoredUser(GUEST_USER);
+        setPosts([]);
+        setCommunities([]);
+        setCommunityMessages([]);
+        setDoubts([]);
+        setNotes([]);
+        setOpenMic([]);
+        setNotifications([]);
+        setReports([]);
       });
 
     return () => {
@@ -1197,6 +1233,52 @@ export function App() {
   const savedCount =
     posts.filter((p) => p.bookmarked).length + notes.filter((n) => n.saved).length;
 
+  const clearAllUserState = () => {
+    authStorage.clearSession();
+    realtimeClient.disconnect();
+    [
+      'dlink_user',
+      'dlink_v1_posts',
+      'dlink_v1_communities',
+      'dlink_v1_messages',
+      'dlink_v1_keywords',
+      'dlink_v1_audit_logs',
+      'dlink_v1_students',
+      'dlink_v1_appeals',
+      'dlink_v1_doubts',
+      'dlink_v1_notes',
+      'dlink_v1_open_mic',
+      'dlink_v1_notifications',
+      'dlink_v1_reports',
+      'dlink_v1_qotd',
+      'dlink_v1_memes',
+      'dlink_v1_battles',
+    ].forEach((k) => {
+      try {
+        window.localStorage.removeItem(k);
+      } catch {
+        // ignore storage errors
+      }
+    });
+    setDemoActive(false);
+    setSessionRole('student');
+    setStoredUser(GUEST_USER);
+    setPosts([]);
+    setCommunities([]);
+    setCommunityMessages([]);
+    setKeywords([]);
+    setAuditLogs([]);
+    setStudentDirectory([]);
+    setAppeals([]);
+    setDoubts([]);
+    setNotes([]);
+    setOpenMic([]);
+    setNotifications([]);
+    setReports([]);
+    setBlockedAuthors([]);
+    setBackendError(null);
+  };
+
   const handleGoogleSignIn = async (idToken: string) => {
     if (!isBackendConfigured()) {
       showToast('Backend API URL is not configured (set VITE_API_URL).', 'warning');
@@ -1224,6 +1306,36 @@ export function App() {
     }
   };
 
+  if (!hasBackendAuth() && !demoActive) {
+    return (
+      <>
+        <LandingPage
+          onGoogleSignIn={handleGoogleSignIn}
+          onAdminLoginNavigate={() => navigate('admin-login')}
+          demoEnabled={demoEnabled}
+          onEnterDemo={() => {
+            setDemoActive(true);
+            setStoredUser({ ...CURRENT_USER, onboardingCompleted: true });
+            setPosts(INITIAL_POSTS);
+            setCommunities(INITIAL_COMMUNITIES);
+            setCommunityMessages(INITIAL_COMMUNITY_MESSAGES);
+            setKeywords(INITIAL_MODERATION_KEYWORDS);
+            setAuditLogs(INITIAL_AUDIT_LOGS);
+            setStudentDirectory(INITIAL_STUDENT_DIRECTORY);
+            setDoubts(INITIAL_DOUBTS);
+            setNotes(INITIAL_NOTES);
+            setOpenMic(INITIAL_OPEN_MIC);
+            setNotifications(INITIAL_NOTIFICATIONS);
+            setReports(INITIAL_REPORTS);
+            navigate('home', undefined, true);
+            showToast('Development preview active — local mock data only', 'info');
+          }}
+        />
+        <ToastBanner toast={toast} onDismiss={() => setToast(null)} />
+      </>
+    );
+  }
+
   if (hasBackendAuth() && user.role === 'student' && !user.onboardingCompleted) {
     return (
       <>
@@ -1236,9 +1348,7 @@ export function App() {
             showToast('Welcome to DLink! Registration complete.');
           }}
           onSignOut={() => {
-            authStorage.clearSession();
-            realtimeClient.disconnect();
-            setSessionRole('student');
+            clearAllUserState();
             navigate('home', undefined, true);
           }}
         />
@@ -1255,28 +1365,30 @@ export function App() {
       unreadNotifications={unreadNotifications}
       savedCount={savedCount}
       isAuthenticated={hasBackendAuth()}
+      isDemoMode={demoActive && !hasBackendAuth()}
       onGoogleSignIn={handleGoogleSignIn}
       onSignOut={() => {
-        authStorage.clearSession();
-        realtimeClient.disconnect();
-        ['dlink_v1_qotd', 'dlink_v1_memes', 'dlink_v1_battles'].forEach((k) => {
-          try {
-            window.localStorage.removeItem(k);
-          } catch {
-            // ignore storage errors
-          }
-        });
-        setSessionRole('student');
-        setStoredUser(CURRENT_USER);
-        setPosts(INITIAL_POSTS);
-        setOpenMic(INITIAL_OPEN_MIC);
+        clearAllUserState();
         navigate('home', undefined, true);
-        showToast('Signed out', 'info');
+        showToast(demoActive ? 'Exited development preview' : 'Signed out', 'info');
       }}
     >
-      {!hasBackendAuth() && (
-        <div className="mb-3 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
-          Offline Demo Mode — sample data is stored locally in this browser. Sign in via your <span className="font-semibold">@srmapu.edu.in</span> Google account in the profile menu to persist to the backend.
+      {demoActive && !hasBackendAuth() && (
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E7E3DC] bg-white px-3.5 py-2 text-xs text-[#55544E]">
+          <span>
+            <strong className="text-[#20211F]">Development Preview Session</strong> — exploring with local mock data (no backend persistence or real Google auth).
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              clearAllUserState();
+              navigate('home', undefined, true);
+              showToast('Exited development preview', 'info');
+            }}
+            className="rounded-lg border border-[#E7E3DC] bg-[#F5F2EC] px-2.5 py-1 text-[11px] font-semibold text-[#20211F] hover:bg-[#EDE8DF] transition cursor-pointer"
+          >
+            Exit Preview
+          </button>
         </div>
       )}
       {backendLoading && (
@@ -1293,6 +1405,9 @@ export function App() {
         <HomePage
           user={user}
           posts={visiblePosts}
+          isLoading={backendLoading}
+          loadError={backendError}
+          onRetry={() => hydrateFromBackend(user.role, user.id)}
           onOpenComposer={openComposer}
           onAdminModeratePost={handleAdminModeratePost}
           onToggleLike={handleToggleLike}
@@ -1599,6 +1714,7 @@ export function App() {
       {activeSection === 'fun-zone' && (
         <FunZonePage
           user={user}
+          isDemoMode={demoActive && !hasBackendAuth()}
           openMic={openMic}
           onAddOpenMic={(entry) => {
             if (hasBackendAuth()) {
@@ -1773,6 +1889,7 @@ export function App() {
           user={user}
           blockedAuthors={blockedAuthors}
           onUpdateProfile={(next) => {
+            const prevUser = user;
             setUser(next);
             if (hasBackendAuth()) {
               apiClient
@@ -1787,7 +1904,15 @@ export function App() {
                   defaultAnonymous: next.defaultAnonymous,
                   discoverable: next.discoverable,
                 })
-                .catch(() => {});
+                .then(() => showToast('Preferences saved'))
+                .catch((err) => {
+                  setUser(prevUser);
+                  showToast(
+                    err instanceof Error ? err.message : 'Failed to save preferences',
+                    'warning'
+                  );
+                });
+              return;
             }
             showToast('Preferences saved');
           }}
@@ -1796,6 +1921,7 @@ export function App() {
             showToast('Account unblocked', 'info');
           }}
           onResetDemo={handleResetDemo}
+          isDemoMode={demoActive && !hasBackendAuth()}
         />
       )}
 

@@ -230,8 +230,8 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
             className={cn(
               'inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition',
               showPreview
-                ? 'border-[#1B3B82] bg-[#EEF3FF] text-[#1B3B82]'
-                : 'border-[#E5E9F0] bg-white text-[#475569] hover:bg-slate-50'
+                ? 'border-[#526457] bg-[#EDF1EE] text-[#526457]'
+                : 'border-[#E7E3DC] bg-white text-[#55544E] hover:bg-slate-50'
             )}
           >
             <Eye className="h-3.5 w-3.5" />
@@ -260,7 +260,7 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
               <button
                 type="button"
                 onClick={() => setShowPreview(false)}
-                className="rounded-xl border border-[#E5E9F0] px-4 py-2 text-xs font-semibold text-[#475569]"
+                className="rounded-xl border border-[#E7E3DC] px-4 py-2 text-xs font-semibold text-[#55544E]"
               >
                 Edit
               </button>
@@ -268,7 +268,7 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
                 type="button"
                 disabled={!content.trim()}
                 onClick={(e) => handlePublish(e as unknown as React.FormEvent)}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-[#1B3B82] px-4 py-2 text-xs font-semibold text-white hover:bg-[#152E66] disabled:opacity-40"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[#526457] px-4 py-2 text-xs font-semibold text-white hover:bg-[#435348] disabled:opacity-40"
               >
                 <Sparkles className="h-3.5 w-3.5" />
                 Publish Now
@@ -279,13 +279,13 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
           <form onSubmit={handlePublish} className="space-y-3.5">
             {/* Community Selector */}
             <div>
-              <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#64748B] mb-1">
+              <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#77766F] mb-1">
                 Post to Community
               </label>
               <select
                 value={communityId}
                 onChange={(e) => setCommunityId(e.target.value)}
-                className="w-full rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] px-3 py-2 text-xs font-medium text-[#0F172A] focus:border-[#1B3B82] focus:bg-white focus:outline-none"
+                className="w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3 py-2 text-xs font-medium text-[#20211F] focus:border-[#526457] focus:bg-white focus:outline-none"
               >
                 <option value="">General SRM AP Feed</option>
                 {communities.map((c) => (
@@ -310,8 +310,8 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
                   className={cn(
                     'rounded-full border px-3 py-1 text-xs font-medium transition',
                     category === cat.id
-                      ? 'border-[#1B3B82] bg-[#1B3B82] text-white'
-                      : 'border-[#E5E9F0] bg-white text-[#475569] hover:border-[#1B3B82]/40'
+                      ? 'border-[#526457] bg-[#526457] text-white'
+                      : 'border-[#E7E3DC] bg-white text-[#55544E] hover:border-[#526457]/40'
                   )}
                 >
                   {cat.label}
@@ -324,7 +324,7 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
               value={title}
               onChange={(e) => setTitle(e.target.value)}
               placeholder="Headline (optional)"
-              className="w-full rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] px-3.5 py-2 text-sm font-medium text-[#0F172A] placeholder:text-[#64748B] focus:border-[#1B3B82] focus:bg-white focus:outline-none"
+              className="w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3.5 py-2 text-sm font-medium text-[#20211F] placeholder:text-[#77766F] focus:border-[#526457] focus:bg-white focus:outline-none"
             />
 
             <textarea
@@ -336,7 +336,7 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
                   ? 'Express yourself openly and respectfully. Your identity stays hidden from students...'
                   : "What's happening at SRM AP today?"
               }
-              className="w-full rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] px-3.5 py-2.5 text-sm text-[#0F172A] placeholder:text-[#64748B] focus:border-[#1B3B82] focus:bg-white focus:outline-none resize-none"
+              className="w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3.5 py-2.5 text-sm text-[#20211F] placeholder:text-[#77766F] focus:border-[#526457] focus:bg-white focus:outline-none resize-none"
               required
             />
 
@@ -345,17 +345,17 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
               value={tagsInput}
               onChange={(e) => setTagsInput(e.target.value)}
               placeholder="Tags (comma separated, e.g. HostelLife, Midsems)"
-              className="w-full rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] px-3.5 py-2 text-xs text-[#0F172A] placeholder:text-[#64748B] focus:border-[#1B3B82] focus:bg-white focus:outline-none"
+              className="w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3.5 py-2 text-xs text-[#20211F] placeholder:text-[#77766F] focus:border-[#526457] focus:bg-white focus:outline-none"
             />
 
             {/* Multi-Image Attachment Panel */}
             {showImagePicker && (
-              <div className="rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] p-3 space-y-2.5">
+              <div className="rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] p-3 space-y-2.5">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold text-[#0F172A]">
+                  <span className="text-xs font-semibold text-[#20211F]">
                     Images ({imageUrls.length}/4)
                   </span>
-                  <label className="cursor-pointer rounded-lg bg-[#1B3B82] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#152E66]">
+                  <label className="cursor-pointer rounded-lg bg-[#526457] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#435348]">
                     Upload from Device
                     <input
                       type="file"
@@ -373,12 +373,12 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
                     value={imageUrlInput}
                     onChange={(e) => setImageUrlInput(e.target.value)}
                     placeholder="Or paste an image URL..."
-                    className="flex-1 rounded-lg border border-[#E5E9F0] bg-white px-3 py-1.5 text-xs focus:border-[#1B3B82] focus:outline-none"
+                    className="flex-1 rounded-lg border border-[#E7E3DC] bg-white px-3 py-1.5 text-xs focus:border-[#526457] focus:outline-none"
                   />
                   <button
                     type="button"
                     onClick={addImageUrl}
-                    className="rounded-lg border border-[#E5E9F0] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#1B3B82]"
+                    className="rounded-lg border border-[#E7E3DC] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#526457]"
                   >
                     Add
                   </button>
@@ -392,7 +392,7 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
                       onClick={() =>
                         imageUrls.length < 4 && setImageUrls((prev) => [...prev, img.url])
                       }
-                      className="rounded-lg border border-[#E5E9F0] bg-white px-2.5 py-1 text-[11px] font-medium text-[#475569] hover:border-[#1B3B82]/40"
+                      className="rounded-lg border border-[#E7E3DC] bg-white px-2.5 py-1 text-[11px] font-medium text-[#55544E] hover:border-[#526457]/40"
                     >
                       + {img.label}
                     </button>
@@ -402,7 +402,7 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
                 {imageUrls.length > 0 && (
                   <div className="grid grid-cols-4 gap-2 pt-1">
                     {imageUrls.map((url, idx) => (
-                      <div key={idx} className="relative rounded-lg overflow-hidden border border-[#E5E9F0]">
+                      <div key={idx} className="relative rounded-lg overflow-hidden border border-[#E7E3DC]">
                         <img src={url} alt="" className="h-16 w-full object-cover" />
                         <button
                           type="button"
@@ -423,9 +423,9 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
 
             {/* Poll Builder */}
             {includePoll && (
-              <div className="rounded-xl border border-blue-200 bg-[#EEF3FF]/50 p-3.5 space-y-2.5">
+              <div className="rounded-xl border border-blue-200 bg-[#EDF1EE]/50 p-3.5 space-y-2.5">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold text-[#0F172A]">Interactive Poll</span>
+                  <span className="text-xs font-semibold text-[#20211F]">Interactive Poll</span>
                   <button
                     type="button"
                     onClick={() => setIncludePoll(false)}
@@ -439,7 +439,7 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
                   value={pollQuestion}
                   onChange={(e) => setPollQuestion(e.target.value)}
                   placeholder="Poll question..."
-                  className="w-full rounded-lg border border-[#E5E9F0] bg-white px-3 py-1.5 text-xs focus:border-[#1B3B82] focus:outline-none"
+                  className="w-full rounded-lg border border-[#E7E3DC] bg-white px-3 py-1.5 text-xs focus:border-[#526457] focus:outline-none"
                 />
                 <div className="space-y-1.5">
                   {pollOptions.map((opt, idx) => (
@@ -453,7 +453,7 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
                           setPollOptions(next);
                         }}
                         placeholder={`Option ${idx + 1}`}
-                        className="flex-1 rounded-lg border border-[#E5E9F0] bg-white px-3 py-1.5 text-xs focus:border-[#1B3B82] focus:outline-none"
+                        className="flex-1 rounded-lg border border-[#E7E3DC] bg-white px-3 py-1.5 text-xs focus:border-[#526457] focus:outline-none"
                       />
                       {pollOptions.length > 2 && (
                         <button
@@ -461,7 +461,7 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
                           onClick={() =>
                             setPollOptions(pollOptions.filter((_, i) => i !== idx))
                           }
-                          className="p-1.5 text-[#64748B] hover:text-rose-600"
+                          className="p-1.5 text-[#77766F] hover:text-rose-600"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
@@ -473,7 +473,7 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
                   <button
                     type="button"
                     onClick={() => setPollOptions([...pollOptions, ''])}
-                    className="inline-flex items-center gap-1 text-xs font-semibold text-[#1B3B82] hover:underline"
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-[#526457] hover:underline"
                   >
                     <Plus className="h-3.5 w-3.5" /> Add option
                   </button>
@@ -489,8 +489,8 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
                   className={cn(
                     'inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition',
                     showImagePicker
-                      ? 'border-[#1B3B82] bg-[#EEF3FF] text-[#1B3B82]'
-                      : 'border-[#E5E9F0] text-[#475569] hover:bg-slate-50'
+                      ? 'border-[#526457] bg-[#EDF1EE] text-[#526457]'
+                      : 'border-[#E7E3DC] text-[#55544E] hover:bg-slate-50'
                   )}
                 >
                   <ImagePlus className="h-3.5 w-3.5" /> Images
@@ -501,8 +501,8 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
                   className={cn(
                     'inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition',
                     includePoll
-                      ? 'border-[#1B3B82] bg-[#EEF3FF] text-[#1B3B82]'
-                      : 'border-[#E5E9F0] text-[#475569] hover:bg-slate-50'
+                      ? 'border-[#526457] bg-[#EDF1EE] text-[#526457]'
+                      : 'border-[#E7E3DC] text-[#55544E] hover:bg-slate-50'
                   )}
                 >
                   <BarChart3 className="h-3.5 w-3.5" /> Poll
@@ -512,7 +512,7 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
               <button
                 type="submit"
                 disabled={!content.trim()}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-[#1B3B82] px-4 py-2 text-xs font-semibold text-white shadow-xs hover:bg-[#152E66] disabled:opacity-40 transition"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[#526457] px-4 py-2 text-xs font-semibold text-white shadow-xs hover:bg-[#435348] disabled:opacity-40 transition"
               >
                 <Sparkles className="h-3.5 w-3.5" />
                 {isAnonymous ? 'Post Anonymously' : 'Publish'}

@@ -49,12 +49,12 @@ export const SavedPage: React.FC<SavedPageProps> = ({
 
   return (
     <div className="space-y-5">
-      <section className="rounded-2xl border border-[#E4E4EA] bg-white p-5">
-        <h1 className="font-display text-xl font-bold text-[#17171B] flex items-center gap-2">
-          <Bookmark className="h-5 w-5 text-indigo-600" />
+      <section className="rounded-2xl border border-[#E7E3DC] bg-white p-5">
+        <h1 className="font-display text-xl font-bold text-[#20211F] flex items-center gap-2">
+          <Bookmark className="h-5 w-5 text-[#526457]" />
           Saved Bookmarks
         </h1>
-        <p className="text-xs text-[#525260] mt-0.5">
+        <p className="text-xs text-[#55544E] mt-0.5">
           Posts, discussions, and study notes you’ve saved for later.
         </p>
 
@@ -65,8 +65,8 @@ export const SavedPage: React.FC<SavedPageProps> = ({
             className={cn(
               'rounded-xl border px-3.5 py-1.5 text-xs font-semibold transition',
               tab === 'posts'
-                ? 'border-indigo-600 bg-indigo-600 text-white'
-                : 'border-[#E4E4EA] bg-[#F9F9FB] text-[#525260]'
+                ? 'border-[#20211F] bg-[#20211F] text-white'
+                : 'border-[#E7E3DC] bg-[#F5F2EC] text-[#55544E]'
             )}
           >
             Saved Posts ({savedPosts.length})
@@ -77,8 +77,8 @@ export const SavedPage: React.FC<SavedPageProps> = ({
             className={cn(
               'rounded-xl border px-3.5 py-1.5 text-xs font-semibold transition',
               tab === 'notes'
-                ? 'border-indigo-600 bg-indigo-600 text-white'
-                : 'border-[#E4E4EA] bg-[#F9F9FB] text-[#525260]'
+                ? 'border-[#20211F] bg-[#20211F] text-white'
+                : 'border-[#E7E3DC] bg-[#F5F2EC] text-[#55544E]'
             )}
           >
             Saved Notes ({savedNotes.length})
@@ -89,7 +89,7 @@ export const SavedPage: React.FC<SavedPageProps> = ({
       {tab === 'posts' && (
         <div className="space-y-4">
           {savedPosts.length === 0 ? (
-            <div className="rounded-2xl border border-[#E4E4EA] bg-white p-8 text-center text-xs text-[#7E7E8F]">
+            <div className="rounded-2xl border border-[#E7E3DC] bg-white p-8 text-center text-xs text-[#77766F]">
               No saved posts yet. Tap Save on any feed post to bookmark it here.
             </div>
           ) : (
@@ -117,33 +117,33 @@ export const SavedPage: React.FC<SavedPageProps> = ({
       {tab === 'notes' && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
           {savedNotes.length === 0 ? (
-            <div className="md:col-span-2 rounded-2xl border border-[#E4E4EA] bg-white p-8 text-center text-xs text-[#7E7E8F]">
+            <div className="md:col-span-2 rounded-2xl border border-[#E7E3DC] bg-white p-8 text-center text-xs text-[#77766F]">
               No saved study notes yet. Browse Study Hub → Notes to save materials.
             </div>
           ) : (
             savedNotes.map((note) => (
               <div
                 key={note.id}
-                className="rounded-2xl border border-[#E4E4EA] bg-white p-4 space-y-2.5"
+                className="rounded-2xl border border-[#E7E3DC] bg-white p-4 space-y-2.5"
               >
                 <div className="flex items-center justify-between text-xs">
-                  <span className="font-semibold text-indigo-700">{note.subject}</span>
-                  <FileText className="h-4 w-4 text-[#7E7E8F]" />
+                  <span className="font-semibold text-[#526457]">{note.subject}</span>
+                  <FileText className="h-4 w-4 text-[#77766F]" />
                 </div>
-                <h3 className="font-display text-sm font-bold text-[#17171B]">{note.title}</h3>
-                <p className="text-xs text-[#525260]">{note.description}</p>
+                <h3 className="font-display text-sm font-bold text-[#20211F]">{note.title}</h3>
+                <p className="text-xs text-[#55544E]">{note.description}</p>
                 <div className="flex gap-2 pt-1">
                   <button
                     type="button"
                     onClick={() => onToggleSaveNote(note.id)}
-                    className="rounded-xl border border-[#E4E4EA] px-3 py-1.5 text-xs font-semibold text-[#525260]"
+                    className="rounded-xl border border-[#E7E3DC] px-3 py-1.5 text-xs font-semibold text-[#55544E]"
                   >
                     Remove
                   </button>
                   <button
                     type="button"
                     onClick={() => onDownloadNote(note.id)}
-                    className="rounded-xl bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white"
+                    className="rounded-xl bg-[#20211F] px-3 py-1.5 text-xs font-semibold text-white"
                   >
                     Download
                   </button>

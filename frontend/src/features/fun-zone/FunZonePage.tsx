@@ -24,6 +24,7 @@ import { authStorage } from '../auth/mockAuth';
 
 interface FunZonePageProps {
   user: UserProfile;
+  isDemoMode?: boolean;
   openMic: OpenMicEntry[];
   onAddOpenMic: (entry: OpenMicEntry) => void;
   onToggleOpenMicLike: (entryId: string) => void;
@@ -32,6 +33,7 @@ interface FunZonePageProps {
 
 export const FunZonePage: React.FC<FunZonePageProps> = ({
   user,
+  isDemoMode = false,
   openMic,
   onAddOpenMic,
   onToggleOpenMicLike,
@@ -39,59 +41,93 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
 }) => {
   // 1. Question of the Day (persisted)
   const [qotdPrompt, setQotdPrompt] = useState(
-    'If you could add one hidden feature to SRM AP overnight, what would it be?'
+    'What campus spot or ritual makes your week better?'
   );
   const [qotdAnon, setQotdAnon] = useState(user.defaultAnonymous);
   const [qotdInput, setQotdInput] = useState('');
-  const [qotdResponses, setQotdResponses] = useLocalStorage('dlink_v1_qotd', [
-    {
-      id: 'q-1',
-      authorLabel: 'Anonymous Student',
-      isAnonymous: true,
-      text: 'Secret shaded walkway from Vedavati Hostel straight to Academic Block C.',
-      likes: 41,
-    },
-    {
-      id: 'q-2',
-      authorLabel: 'Diya Krishnan',
-      isAnonymous: false,
-      text: '24/7 rooftop hammock garden with fast Wi-Fi and fairy lights.',
-      likes: 29,
-    },
-  ]);
+  const [qotdResponses, setQotdResponses] = useLocalStorage(
+    'dlink_v1_qotd',
+    isDemoMode
+      ? [
+          {
+            id: 'q-1',
+            authorLabel: 'Anonymous Student',
+            isAnonymous: true,
+            text: 'Secret shaded walkway from Vedavati Hostel straight to Academic Block C.',
+            likes: 41,
+          },
+          {
+            id: 'q-2',
+            authorLabel: 'Diya Krishnan',
+            isAnonymous: false,
+            text: '24/7 rooftop hammock garden with fast Wi-Fi and fairy lights.',
+            likes: 29,
+          },
+        ]
+      : ([] as Array<{
+          id: string;
+          authorLabel: string;
+          isAnonymous: boolean;
+          text: string;
+          likes: number;
+        }>)
+  );
 
   // 2. Meme of the Day / Campus Memes (persisted)
-  const [memes, setMemes] = useLocalStorage('dlink_v1_memes', [
-    {
-      id: 'meme-1',
-      tag: 'POV: 11:57 PM Portal Submission',
-      caption:
-        '“The file uploaded in 0.4 seconds, now I’m staring at the ‘Submitted’ badge like I just defused a bomb.”',
-      authorLabel: 'Anonymous Student',
-      reactions: { laugh: 134, fire: 62, skull: 48 },
-      myReaction: '' as '' | 'laugh' | 'fire' | 'skull',
-    },
-  ]);
+  const [memes, setMemes] = useLocalStorage(
+    'dlink_v1_memes',
+    isDemoMode
+      ? [
+          {
+            id: 'meme-1',
+            tag: 'POV: 11:57 PM Portal Submission',
+            caption:
+              '“The file uploaded in 0.4 seconds, now I’m staring at the ‘Submitted’ badge like I just defused a bomb.”',
+            authorLabel: 'Anonymous Student',
+            reactions: { laugh: 134, fire: 62, skull: 48 },
+            myReaction: '' as '' | 'laugh' | 'fire' | 'skull',
+          },
+        ]
+      : ([] as Array<{
+          id: string;
+          tag: string;
+          caption: string;
+          authorLabel: string;
+          reactions: { laugh: number; fire: number; skull: number };
+          myReaction: '' | 'laugh' | 'fire' | 'skull';
+        }>)
+  );
   const [memeCaption, setMemeCaption] = useState('');
   const [showMemeForm, setShowMemeForm] = useState(false);
 
   // 3. Campus Battles / This or That (persisted)
-  const [battles, setBattles] = useLocalStorage('dlink_v1_battles', [
-    {
-      id: 'b-1',
-      title: 'Which is better?',
-      left: { label: 'Morning Labs (8:30 AM)', votes: 68 },
-      right: { label: 'Afternoon Labs (2:00 PM)', votes: 214 },
-      voted: '' as '' | 'left' | 'right',
-    },
-    {
-      id: 'b-2',
-      title: 'Exam Night Fuel?',
-      left: { label: 'Hostel Maggi + Chai', votes: 195 },
-      right: { label: 'Iced Americano', votes: 109 },
-      voted: '' as '' | 'left' | 'right',
-    },
-  ]);
+  const [battles, setBattles] = useLocalStorage(
+    'dlink_v1_battles',
+    isDemoMode
+      ? [
+          {
+            id: 'b-1',
+            title: 'Which is better?',
+            left: { label: 'Morning Labs (8:30 AM)', votes: 68 },
+            right: { label: 'Afternoon Labs (2:00 PM)', votes: 214 },
+            voted: '' as '' | 'left' | 'right',
+          },
+          {
+            id: 'b-2',
+            title: 'Exam Night Fuel?',
+            left: { label: 'Hostel Maggi + Chai', votes: 195 },
+            right: { label: 'Iced Americano', votes: 109 },
+            voted: '' as '' | 'left' | 'right',
+          },
+        ]
+      : ([] as Array<{
+          id: string;
+          title: string;
+          left: { label: string; votes: number };
+          right: { label: string; votes: number };
+          voted: '' | 'left' | 'right';
+        }>)
+  );
 
   // 4. Guess Campus Spot
   const [spotGuess, setSpotGuess] = useState('');
@@ -133,6 +169,13 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
       }
       if (bRes.status === 'fulfilled') {
         setBattles(bRes.value.battles);
+      }
+      if (
+        qRes.status === 'rejected' &&
+        mRes.status === 'rejected' &&
+        bRes.status === 'rejected'
+      ) {
+        setFunZoneError('Unable to load Fun Zone data from backend.');
       }
     });
     return () => {
@@ -320,16 +363,16 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
         </div>
       )}
       {/* 1. Question of the Day */}
-      <section className="rounded-2xl border border-[#E5E9F0] bg-white p-4 sm:p-5 space-y-3">
+      <section className="rounded-2xl border border-[#E7E3DC] bg-white p-4 sm:p-5 space-y-3">
         <div className="flex items-center justify-between">
-          <span className="inline-flex items-center gap-1 rounded-full bg-[#1B3B82] px-2.5 py-0.5 text-[10px] font-bold text-white">
+          <span className="inline-flex items-center gap-1 rounded-full bg-[#526457] px-2.5 py-0.5 text-[10px] font-bold text-white">
             <Sparkles className="h-3 w-3" /> Question of the Day
           </span>
-          <span className="text-xs font-medium text-[#64748B]">
+          <span className="text-xs font-medium text-[#77766F]">
             {qotdResponses.length} responses
           </span>
         </div>
-        <h2 className="font-display text-base font-bold text-[#0F172A]">
+        <h2 className="font-display text-base font-bold text-[#20211F]">
           {qotdPrompt}
         </h2>
 
@@ -337,11 +380,11 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
           {qotdResponses.map((r) => (
             <div
               key={r.id}
-              className="rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] p-3 text-xs"
+              className="rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] p-3 text-xs"
             >
-              <div className="flex items-center justify-between text-[11px] text-[#64748B] mb-1">
-                <span className="font-semibold text-[#0F172A] flex items-center gap-1">
-                  {r.isAnonymous && <VenetianMask className="h-3 w-3 text-[#1B3B82]" />}
+              <div className="flex items-center justify-between text-[11px] text-[#77766F] mb-1">
+                <span className="font-semibold text-[#20211F] flex items-center gap-1">
+                  {r.isAnonymous && <VenetianMask className="h-3 w-3 text-[#526457]" />}
                   {r.authorLabel}
                 </span>
                 <span>❤️ {r.likes}</span>
@@ -358,12 +401,12 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
               value={qotdInput}
               onChange={(e) => setQotdInput(e.target.value)}
               placeholder="Drop your answer..."
-              className="flex-1 rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] px-3 py-2 text-xs focus:border-[#1B3B82] focus:bg-white focus:outline-none"
+              className="flex-1 rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3 py-2 text-xs focus:border-[#526457] focus:bg-white focus:outline-none"
             />
             <button
               type="submit"
               disabled={!qotdInput.trim()}
-              className="rounded-xl bg-[#1B3B82] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#152E66] disabled:opacity-40"
+              className="rounded-xl bg-[#526457] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#435348] disabled:opacity-40"
             >
               <Send className="h-3.5 w-3.5" />
             </button>
@@ -377,7 +420,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
       </section>
 
       {/* 2. Meme of the Day / Campus Memes */}
-      <section className="rounded-2xl border border-[#E5E9F0] bg-white p-4 sm:p-5 space-y-3">
+      <section className="rounded-2xl border border-[#E7E3DC] bg-white p-4 sm:p-5 space-y-3">
         <div className="flex items-center justify-between">
           <span className="inline-flex items-center gap-1 rounded-full bg-rose-500 px-2.5 py-0.5 text-[10px] font-bold text-white">
             <Laugh className="h-3 w-3" /> Campus Memes
@@ -385,7 +428,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
           <button
             type="button"
             onClick={() => setShowMemeForm((v) => !v)}
-            className="text-xs font-semibold text-[#1B3B82] hover:underline"
+            className="text-xs font-semibold text-[#526457] hover:underline"
           >
             {showMemeForm ? 'Close' : '+ Post Meme'}
           </button>
@@ -394,19 +437,19 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
         {showMemeForm && (
           <form
             onSubmit={handleAddMeme}
-            className="rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] p-3.5 space-y-2.5"
+            className="rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] p-3.5 space-y-2.5"
           >
             <textarea
               rows={2}
               value={memeCaption}
               onChange={(e) => setMemeCaption(e.target.value)}
               placeholder="Write your campus meme caption..."
-              className="w-full rounded-lg border border-[#E5E9F0] bg-white p-2.5 text-xs focus:border-[#1B3B82] focus:outline-none"
+              className="w-full rounded-lg border border-[#E7E3DC] bg-white p-2.5 text-xs focus:border-[#526457] focus:outline-none"
               required
             />
             <button
               type="submit"
-              className="rounded-lg bg-[#1B3B82] px-3 py-1.5 text-xs font-semibold text-white"
+              className="rounded-lg bg-[#526457] px-3 py-1.5 text-xs font-semibold text-white"
             >
               Publish Meme
             </button>
@@ -440,8 +483,8 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                     className={cn(
                       'inline-flex items-center gap-1 rounded-full border px-3 py-1 text-xs font-semibold transition',
                       meme.myReaction === btn.key
-                        ? 'border-[#1B3B82] bg-[#EEF3FF] text-[#1B3B82]'
-                        : 'border-[#E5E9F0] bg-[#F7F8FA] text-[#475569]'
+                        ? 'border-[#526457] bg-[#EDF1EE] text-[#526457]'
+                        : 'border-[#E7E3DC] bg-[#F5F2EC] text-[#55544E]'
                     )}
                   >
                     <span>{btn.emoji}</span>
@@ -455,13 +498,13 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
       </section>
 
       {/* 3. Campus Battles / This or That */}
-      <section className="rounded-2xl border border-[#E5E9F0] bg-white p-4 sm:p-5 space-y-3">
+      <section className="rounded-2xl border border-[#E7E3DC] bg-white p-4 sm:p-5 space-y-3">
         <div className="flex items-center justify-between">
-          <h2 className="font-display text-base font-bold text-[#0F172A] flex items-center gap-2">
-            <Swords className="h-4 w-4 text-[#1B3B82]" />
+          <h2 className="font-display text-base font-bold text-[#20211F] flex items-center gap-2">
+            <Swords className="h-4 w-4 text-[#526457]" />
             Campus Battles — This or That
           </h2>
-          <span className="text-[11px] font-semibold text-[#1B3B82]">Live Vote</span>
+          <span className="text-[11px] font-semibold text-[#526457]">Live Vote</span>
         </div>
 
         {battles.map((b) => {
@@ -471,11 +514,11 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
           return (
             <div
               key={b.id}
-              className="rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] p-3.5 space-y-2.5"
+              className="rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] p-3.5 space-y-2.5"
             >
               <div className="flex items-center justify-between">
-                <p className="text-xs font-bold text-[#0F172A]">{b.title}</p>
-                <span className="text-[11px] text-[#64748B]">{total} votes</span>
+                <p className="text-xs font-bold text-[#20211F]">{b.title}</p>
+                <span className="text-[11px] text-[#77766F]">{total} votes</span>
               </div>
               <div className="grid grid-cols-2 gap-2">
                 <button
@@ -484,8 +527,8 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                   className={cn(
                     'rounded-xl border p-2.5 text-left text-xs transition',
                     b.voted === 'left'
-                      ? 'border-[#1B3B82] bg-[#1B3B82] text-white font-semibold'
-                      : 'border-[#E5E9F0] bg-white text-[#0F172A] hover:border-[#1B3B82]/50'
+                      ? 'border-[#526457] bg-[#526457] text-white font-semibold'
+                      : 'border-[#E7E3DC] bg-white text-[#20211F] hover:border-[#526457]/50'
                   )}
                 >
                   <p>{b.left.label}</p>
@@ -500,7 +543,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                     'rounded-xl border p-2.5 text-left text-xs transition',
                     b.voted === 'right'
                       ? 'border-slate-900 bg-slate-900 text-white font-semibold'
-                      : 'border-[#E5E9F0] bg-white text-[#0F172A] hover:border-slate-400'
+                      : 'border-[#E7E3DC] bg-white text-[#20211F] hover:border-slate-400'
                   )}
                 >
                   <p>{b.right.label}</p>
@@ -515,9 +558,9 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
       </section>
 
       {/* 4. Guess Campus Spot */}
-      <section className="rounded-2xl border border-[#E5E9F0] bg-white p-4 sm:p-5 space-y-3">
+      <section className="rounded-2xl border border-[#E7E3DC] bg-white p-4 sm:p-5 space-y-3">
         <div className="flex items-center justify-between">
-          <h2 className="font-display text-base font-bold text-[#0F172A] flex items-center gap-2">
+          <h2 className="font-display text-base font-bold text-[#20211F] flex items-center gap-2">
             <MapPin className="h-4 w-4 text-emerald-600" />
             Guess Campus Spot
           </h2>
@@ -525,7 +568,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
             Daily Clue
           </span>
         </div>
-        <div className="overflow-hidden rounded-xl border border-[#E5E9F0] relative">
+        <div className="overflow-hidden rounded-xl border border-[#E7E3DC] relative">
           <img
             src="https://images.unsplash.com/photo-1562774053-701939374585?auto=format&fit=crop&w=900&q=80"
             alt="Guess this campus spot"
@@ -541,7 +584,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
             value={spotGuess}
             onChange={(e) => setSpotGuess(e.target.value)}
             placeholder="Your guess (e.g. Academic Courtyard)..."
-            className="flex-1 rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] px-3 py-2 text-xs focus:border-emerald-500 focus:bg-white focus:outline-none"
+            className="flex-1 rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3 py-2 text-xs focus:border-emerald-500 focus:bg-white focus:outline-none"
           />
           <button
             type="button"
@@ -565,21 +608,21 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
       </section>
 
       {/* 5. Creative Corner */}
-      <section className="rounded-2xl border border-[#E5E9F0] bg-white p-4 sm:p-5 space-y-3.5">
+      <section className="rounded-2xl border border-[#E7E3DC] bg-white p-4 sm:p-5 space-y-3.5">
         <div className="flex items-center justify-between gap-2">
           <div>
-            <h2 className="font-display text-base font-bold text-[#0F172A] flex items-center gap-2">
-              <Feather className="h-4 w-4 text-[#1B3B82]" />
+            <h2 className="font-display text-base font-bold text-[#20211F] flex items-center gap-2">
+              <Feather className="h-4 w-4 text-[#526457]" />
               Creative Corner
             </h2>
-            <p className="text-xs text-[#64748B]">
+            <p className="text-xs text-[#77766F]">
               Poetry, stories, photography, and campus art.
             </p>
           </div>
           <button
             type="button"
             onClick={() => setMicModalOpen(true)}
-            className="inline-flex items-center gap-1 rounded-full bg-[#1B3B82] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#152E66]"
+            className="inline-flex items-center gap-1 rounded-full bg-[#526457] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#435348]"
           >
             <Plus className="h-3.5 w-3.5" /> Share
           </button>
@@ -589,7 +632,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
           {openMic.map((entry) => (
             <article
               key={entry.id}
-              className="rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] p-4 space-y-2.5"
+              className="rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] p-4 space-y-2.5"
             >
               <div className="flex items-start justify-between gap-2">
                 <AuthorIdentity
@@ -598,11 +641,11 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                   timestamp={entry.timestamp}
                   compact
                 />
-                <span className="rounded-full bg-white border border-[#E5E9F0] px-2.5 py-0.5 text-[10px] font-semibold text-[#1B3B82]">
+                <span className="rounded-full bg-white border border-[#E7E3DC] px-2.5 py-0.5 text-[10px] font-semibold text-[#526457]">
                   {entry.kind}
                 </span>
               </div>
-              <h3 className="font-display text-sm font-bold text-[#0F172A]">
+              <h3 className="font-display text-sm font-bold text-[#20211F]">
                 {entry.title}
               </h3>
               <p className="whitespace-pre-line text-xs sm:text-sm text-[#1E293B] italic leading-relaxed">
@@ -612,7 +655,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                 <img
                   src={entry.imageUrl}
                   alt={entry.title}
-                  className="h-44 w-full rounded-xl object-cover border border-[#E5E9F0]"
+                  className="h-44 w-full rounded-xl object-cover border border-[#E7E3DC]"
                 />
               )}
               <div className="flex justify-end">
@@ -623,7 +666,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                     'inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold transition',
                     entry.likedByMe
                       ? 'bg-rose-50 text-rose-600'
-                      : 'bg-white border border-[#E5E9F0] text-[#475569]'
+                      : 'bg-white border border-[#E7E3DC] text-[#55544E]'
                   )}
                 >
                   <Heart className={cn('h-3.5 w-3.5', entry.likedByMe && 'fill-rose-500')} />
@@ -644,7 +687,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
           <select
             value={micKind}
             onChange={(e) => setMicKind(e.target.value as OpenMicEntry['kind'])}
-            className="w-full rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] px-3 py-2 text-xs"
+            className="w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3 py-2 text-xs"
           >
             {['Poetry', 'Story', 'Photography', 'Artwork', 'Creative Writing'].map((k) => (
               <option key={k} value={k}>
@@ -657,7 +700,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
             value={micTitle}
             onChange={(e) => setMicTitle(e.target.value)}
             placeholder="Title of your piece..."
-            className="w-full rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] px-3.5 py-2 text-xs"
+            className="w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3.5 py-2 text-xs"
             required
           />
           <textarea
@@ -665,7 +708,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
             value={micContent}
             onChange={(e) => setMicContent(e.target.value)}
             placeholder="Write your poem, story, or creative note..."
-            className="w-full rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] px-3.5 py-2 text-xs resize-none"
+            className="w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3.5 py-2 text-xs resize-none"
             required
           />
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
@@ -676,7 +719,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
             />
             <button
               type="submit"
-              className="rounded-xl bg-[#1B3B82] px-4 py-2 text-xs font-semibold text-white"
+              className="rounded-xl bg-[#526457] px-4 py-2 text-xs font-semibold text-white"
             >
               Publish
             </button>

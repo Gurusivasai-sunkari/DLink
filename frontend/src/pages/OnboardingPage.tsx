@@ -4,6 +4,10 @@ import type { UserProfile } from '../types';
 import { apiClient } from '../services/api';
 import { DLinkLogo } from '../components/DLinkLogo';
 import { TermsModal } from '../components/TermsModal';
+import { Badge } from '../components/ui/Badge';
+import { Button } from '../components/ui/Button';
+import { Card } from '../components/ui/Card';
+import { Input } from '../components/ui/Input';
 
 interface OnboardingPageProps {
   user: UserProfile;
@@ -68,122 +72,100 @@ export const OnboardingPage: React.FC<OnboardingPageProps> = ({
   };
 
   return (
-    <div className="min-h-screen bg-[#F7F8FA] flex items-center justify-center p-4">
-      <div className="w-full max-w-lg rounded-2xl border border-[#E5E9F0] bg-white p-6 shadow-sm space-y-5">
+    <div className="min-h-screen bg-[#F5F2EC] flex items-center justify-center p-4 sm:p-6">
+      <Card padding="lg" className="w-full max-w-lg space-y-5">
         <div className="flex items-center justify-between">
           <DLinkLogo />
-          <button
-            type="button"
-            onClick={onSignOut}
-            className="text-xs font-medium text-[#64748B] hover:text-[#0F172A]"
-          >
+          <Button variant="ghost" size="sm" onClick={onSignOut}>
             Sign Out
-          </button>
+          </Button>
         </div>
 
-        <div>
-          <span className="inline-flex items-center gap-1.5 rounded-full bg-[#EEF3FF] px-2.5 py-0.5 text-[11px] font-semibold text-[#1B3B82]">
+        <div className="space-y-1.5">
+          <Badge variant="sage">
             <ShieldCheck className="h-3.5 w-3.5" /> First-Time Student Registration
-          </span>
-          <h1 className="mt-2 font-display text-xl font-bold text-[#0F172A]">
+          </Badge>
+          <h1 className="font-editorial text-2xl font-semibold text-[#20211F]">
             Complete your DLink profile
           </h1>
-          <p className="mt-1 text-xs text-[#64748B]">
-            Your Google account (<span className="font-semibold text-[#0F172A]">{user.email}</span>) is verified. Complete your student registration details to continue.
+          <p className="text-xs text-[#77766F] leading-relaxed">
+            Signed in as <span className="font-semibold text-[#20211F]">{user.email}</span>.
+            Your official name, registration number, college email, and date of birth are kept private.
           </p>
         </div>
 
         {error && (
-          <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+          <div className="rounded-xl border border-[#E6C7BE] bg-[#FDF5F3] px-3.5 py-2.5 text-xs text-[#9E4735]">
             {error}
           </div>
         )}
 
         <form onSubmit={handleSubmit} className="space-y-4">
-          <div>
-            <label className="block text-xs font-semibold text-[#0F172A] mb-1">
-              College Email <span className="text-rose-500">*</span>
-            </label>
-            <input
-              type="email"
-              required
-              value={collegeEmail}
-              onChange={(e) => setCollegeEmail(e.target.value)}
-              placeholder="name@srmapu.edu.in"
-              className="w-full rounded-xl border border-[#E5E9F0] px-3 py-2 text-xs focus:border-[#1B3B82] focus:outline-none"
-            />
-          </div>
+          <Input
+            id="onboarding-college-email"
+            label="College Email"
+            type="email"
+            required
+            value={collegeEmail}
+            onChange={(e) => setCollegeEmail(e.target.value)}
+            placeholder="name@srmapu.edu.in"
+            hint="Used for institutional contact only; no OTP verification required."
+          />
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-semibold text-[#0F172A] mb-1">
-                Registration Number <span className="text-rose-500">*</span>
-              </label>
-              <input
-                type="text"
-                required
-                value={registrationNumber}
-                onChange={(e) => setRegistrationNumber(e.target.value)}
-                placeholder="AP23110010..."
-                className="w-full rounded-xl border border-[#E5E9F0] px-3 py-2 text-xs focus:border-[#1B3B82] focus:outline-none"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-[#0F172A] mb-1">
-                Date of Birth <span className="text-rose-500">*</span>
-              </label>
-              <input
-                type="date"
-                required
-                value={dateOfBirth}
-                onChange={(e) => setDateOfBirth(e.target.value)}
-                className="w-full rounded-xl border border-[#E5E9F0] px-3 py-2 text-xs focus:border-[#1B3B82] focus:outline-none"
-              />
-            </div>
-          </div>
-
-          <div>
-            <label className="block text-xs font-semibold text-[#0F172A] mb-1">
-              Official Name (as in college portal) <span className="text-rose-500">*</span>
-            </label>
-            <input
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            <Input
+              id="onboarding-reg-no"
+              label="Registration Number"
               type="text"
               required
-              value={officialName}
-              onChange={(e) => setOfficialName(e.target.value)}
-              placeholder="Full portal name (kept private)"
-              className="w-full rounded-xl border border-[#E5E9F0] px-3 py-2 text-xs focus:border-[#1B3B82] focus:outline-none"
+              value={registrationNumber}
+              onChange={(e) => setRegistrationNumber(e.target.value)}
+              placeholder="AP23110010..."
             />
-          </div>
 
-          <div>
-            <label className="block text-xs font-semibold text-[#0F172A] mb-1">
-              Custom Display Name (public identity) <span className="text-rose-500">*</span>
-            </label>
-            <input
-              type="text"
+            <Input
+              id="onboarding-dob"
+              label="Date of Birth"
+              type="date"
               required
-              value={displayName}
-              onChange={(e) => setDisplayName(e.target.value)}
-              placeholder="How peers see you on DLink"
-              className="w-full rounded-xl border border-[#E5E9F0] px-3 py-2 text-xs focus:border-[#1B3B82] focus:outline-none"
+              value={dateOfBirth}
+              onChange={(e) => setDateOfBirth(e.target.value)}
             />
           </div>
 
-          <label className="flex items-start gap-2 rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] p-3 text-xs text-[#334155]">
+          <Input
+            id="onboarding-official-name"
+            label="Official Name (as in college portal)"
+            type="text"
+            required
+            value={officialName}
+            onChange={(e) => setOfficialName(e.target.value)}
+            placeholder="Full portal name (kept private)"
+          />
+
+          <Input
+            id="onboarding-display-name"
+            label="Custom Display Name (public identity)"
+            type="text"
+            required
+            value={displayName}
+            onChange={(e) => setDisplayName(e.target.value)}
+            placeholder="How peers see you on DLink"
+          />
+
+          <label className="flex items-start gap-2.5 rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] p-3.5 text-xs text-[#55544E] cursor-pointer">
             <input
               type="checkbox"
               checked={termsAccepted}
               onChange={(e) => setTermsAccepted(e.target.checked)}
-              className="mt-0.5 rounded border-slate-300"
+              className="mt-0.5 h-4 w-4 rounded border-[#D4CFC5] accent-[#526457]"
             />
             <span>
               I have read and agree to the{' '}
               <button
                 type="button"
                 onClick={() => setTermsOpen(true)}
-                className="font-semibold text-[#1B3B82] underline"
+                className="font-semibold text-[#526457] underline cursor-pointer"
               >
                 DLink Terms &amp; Conditions and Community Guidelines
               </button>
@@ -191,15 +173,11 @@ export const OnboardingPage: React.FC<OnboardingPageProps> = ({
             </span>
           </label>
 
-          <button
-            type="submit"
-            disabled={loading}
-            className="w-full rounded-xl bg-[#1B3B82] py-2.5 text-xs font-semibold text-white hover:bg-[#152f69] disabled:opacity-60"
-          >
+          <Button type="submit" variant="primary" size="lg" loading={loading} className="w-full">
             {loading ? 'Submitting Registration...' : 'Complete Registration'}
-          </button>
+          </Button>
         </form>
-      </div>
+      </Card>
 
       <TermsModal open={termsOpen} onClose={() => setTermsOpen(false)} />
     </div>

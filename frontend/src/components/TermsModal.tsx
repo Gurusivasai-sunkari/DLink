@@ -25,8 +25,8 @@ export const TermsModal: React.FC<TermsModalProps> = ({
         </div>
 
         <section className="space-y-1.5">
-          <h3 className="flex items-center gap-1.5 text-sm font-bold text-[#0F172A]">
-            <ShieldCheck className="h-4 w-4 text-[#1B3B82]" />
+          <h3 className="flex items-center gap-1.5 text-sm font-bold text-[#20211F]">
+            <ShieldCheck className="h-4 w-4 text-[#526457]" />
             Terms &amp; Conditions
           </h3>
           <ul className="list-disc pl-5 space-y-1">
@@ -43,7 +43,7 @@ export const TermsModal: React.FC<TermsModalProps> = ({
         </section>
 
         <section className="space-y-1.5">
-          <h3 className="text-sm font-bold text-[#0F172A]">Community Guidelines</h3>
+          <h3 className="text-sm font-bold text-[#20211F]">Community Guidelines</h3>
           <ul className="list-disc pl-5 space-y-1">
             <li>
               <strong>Zero Tolerance for Abuse:</strong> Abusive language, hate speech, harassment, bullying, threats, and doxxing are prohibited across posts, comments, study threads, and community chat.

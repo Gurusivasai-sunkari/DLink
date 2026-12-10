@@ -137,12 +137,12 @@ export const SearchPage: React.FC<SearchPageProps> = ({
 
   return (
     <div className="space-y-5">
-      <section className="rounded-2xl border border-[#E4E4EA] bg-white p-5 space-y-4">
+      <section className="rounded-2xl border border-[#E7E3DC] bg-white p-5 space-y-4">
         <div>
-          <h1 className="font-display text-xl font-bold text-[#17171B]">
+          <h1 className="font-display text-xl font-bold text-[#20211F]">
             Global Campus Search
           </h1>
-          <p className="text-xs text-[#525260] mt-0.5">
+          <p className="text-xs text-[#55544E] mt-0.5">
             Search discussions, discoverable students, study groups, events, doubts, and projects. Anonymous authors stay hidden.
           </p>
         </div>
@@ -154,13 +154,13 @@ export const SearchPage: React.FC<SearchPageProps> = ({
           }}
           className="relative"
         >
-          <Search className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-[#7E7E8F]" />
+          <Search className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-[#77766F]" />
           <input
             type="search"
             value={query}
             onChange={(e) => onQueryChange(e.target.value)}
             placeholder="Try 'DBMS', 'Canteen', 'Hackathon', or a student name..."
-            className="w-full rounded-xl border border-[#E4E4EA] bg-[#F9F9FB] py-2.5 pl-10 pr-4 text-sm focus:border-indigo-400 focus:bg-white focus:outline-none"
+            className="w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] py-2.5 pl-10 pr-4 text-sm focus:border-[#526457] focus:bg-white focus:outline-none"
           />
         </form>
 
@@ -168,7 +168,7 @@ export const SearchPage: React.FC<SearchPageProps> = ({
         {!q && (
           <div className="space-y-3">
             <div>
-              <p className="text-[11px] font-bold uppercase tracking-wider text-[#7E7E8F] mb-2">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-[#77766F] mb-2">
                 Suggested Searches
               </p>
               <div className="flex flex-wrap gap-1.5">
@@ -177,7 +177,7 @@ export const SearchPage: React.FC<SearchPageProps> = ({
                     key={s}
                     type="button"
                     onClick={() => handleSearchTrigger(s)}
-                    className="rounded-full border border-[#E4E4EA] bg-[#F9F9FB] px-3 py-1 text-xs font-medium text-[#17171B] hover:border-indigo-300"
+                    className="rounded-full border border-[#E7E3DC] bg-[#F5F2EC] px-3 py-1 text-xs font-medium text-[#20211F] hover:border-[#BAC9BE]"
                   >
                     {s}
                   </button>
@@ -187,7 +187,7 @@ export const SearchPage: React.FC<SearchPageProps> = ({
 
             {recentSearches.length > 0 && (
               <div>
-                <p className="text-[11px] font-bold uppercase tracking-wider text-[#7E7E8F] mb-2">
+                <p className="text-[11px] font-bold uppercase tracking-wider text-[#77766F] mb-2">
                   Recent Searches
                 </p>
                 <div className="flex flex-wrap gap-1.5">
@@ -196,7 +196,7 @@ export const SearchPage: React.FC<SearchPageProps> = ({
                       key={r}
                       type="button"
                       onClick={() => handleSearchTrigger(r)}
-                      className="inline-flex items-center gap-1 rounded-full bg-indigo-50 px-3 py-1 text-xs font-medium text-indigo-700 hover:bg-indigo-100"
+                      className="inline-flex items-center gap-1 rounded-full bg-[#EDF1EE] px-3 py-1 text-xs font-medium text-[#526457] hover:bg-[#DFE7E1]"
                     >
                       <Clock className="h-3 w-3" /> {r}
                     </button>
@@ -225,8 +225,8 @@ export const SearchPage: React.FC<SearchPageProps> = ({
                 className={cn(
                   'shrink-0 rounded-xl border px-3 py-1.5 text-xs font-semibold transition',
                   tab === t.id
-                    ? 'border-indigo-600 bg-indigo-600 text-white'
-                    : 'border-[#E4E4EA] bg-[#F9F9FB] text-[#525260]'
+                    ? 'border-[#20211F] bg-[#20211F] text-white'
+                    : 'border-[#E7E3DC] bg-[#F5F2EC] text-[#55544E]'
                 )}
               >
                 {t.label}
@@ -237,11 +237,11 @@ export const SearchPage: React.FC<SearchPageProps> = ({
       </section>
 
       {q && totalMatches === 0 && (
-        <div className="rounded-2xl border border-[#E4E4EA] bg-white p-8 text-center">
-          <p className="text-sm font-semibold text-[#17171B]">
+        <div className="rounded-2xl border border-[#E7E3DC] bg-white p-8 text-center">
+          <p className="text-sm font-semibold text-[#20211F]">
             No campus matches found for “{query}”
           </p>
-          <p className="mt-1 text-xs text-[#7E7E8F]">
+          <p className="mt-1 text-xs text-[#77766F]">
             Try searching a broader subject, topic tag, or event keyword.
           </p>
         </div>
@@ -251,9 +251,9 @@ export const SearchPage: React.FC<SearchPageProps> = ({
       {q && totalMatches > 0 && (
         <div className="space-y-4">
           {(tab === 'all' || tab === 'students') && matchedStudents.length > 0 && (
-            <section className="rounded-2xl border border-[#E4E4EA] bg-white p-4 space-y-2.5">
-              <h2 className="font-display text-sm font-bold text-[#17171B] flex items-center gap-1.5">
-                <Users className="h-4 w-4 text-indigo-600" /> Discoverable Students
+            <section className="rounded-2xl border border-[#E7E3DC] bg-white p-4 space-y-2.5">
+              <h2 className="font-display text-sm font-bold text-[#20211F] flex items-center gap-1.5">
+                <Users className="h-4 w-4 text-[#526457]" /> Discoverable Students
               </h2>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 {matchedStudents.map((s) => (
@@ -261,7 +261,7 @@ export const SearchPage: React.FC<SearchPageProps> = ({
                     key={s.id}
                     type="button"
                     onClick={() => onViewStudent(s)}
-                    className="flex items-center gap-3 rounded-xl border border-[#EFEFF4] bg-[#F9F9FB] p-3 text-left hover:border-indigo-300"
+                    className="flex items-center gap-3 rounded-xl border border-[#EFEFF4] bg-[#F5F2EC] p-3 text-left hover:border-[#BAC9BE]"
                   >
                     <span
                       className={cn(
@@ -272,8 +272,8 @@ export const SearchPage: React.FC<SearchPageProps> = ({
                       {s.initials}
                     </span>
                     <div>
-                      <p className="text-xs font-bold text-[#17171B]">{s.name}</p>
-                      <p className="text-[11px] text-[#7E7E8F]">
+                      <p className="text-xs font-bold text-[#20211F]">{s.name}</p>
+                      <p className="text-[11px] text-[#77766F]">
                         {s.handle} • {s.department}
                       </p>
                     </div>
@@ -284,8 +284,8 @@ export const SearchPage: React.FC<SearchPageProps> = ({
           )}
 
           {(tab === 'all' || tab === 'posts') && matchedPosts.length > 0 && (
-            <section className="rounded-2xl border border-[#E4E4EA] bg-white p-4 space-y-2.5">
-              <h2 className="font-display text-sm font-bold text-[#17171B]">
+            <section className="rounded-2xl border border-[#E7E3DC] bg-white p-4 space-y-2.5">
+              <h2 className="font-display text-sm font-bold text-[#20211F]">
                 Posts & Discussions
               </h2>
               {matchedPosts.map((p) => (
@@ -293,27 +293,27 @@ export const SearchPage: React.FC<SearchPageProps> = ({
                   key={p.id}
                   type="button"
                   onClick={() => onNavigate('communities')}
-                  className="block w-full rounded-xl border border-[#EFEFF4] bg-[#F9F9FB] p-3 text-left hover:border-indigo-300"
+                  className="block w-full rounded-xl border border-[#EFEFF4] bg-[#F5F2EC] p-3 text-left hover:border-[#BAC9BE]"
                 >
-                  <div className="flex items-center justify-between text-[11px] text-[#7E7E8F]">
-                    <span className="font-semibold text-[#17171B] flex items-center gap-1">
-                      {p.isAnonymous && <VenetianMask className="h-3 w-3 text-indigo-600" />}
+                  <div className="flex items-center justify-between text-[11px] text-[#77766F]">
+                    <span className="font-semibold text-[#20211F] flex items-center gap-1">
+                      {p.isAnonymous && <VenetianMask className="h-3 w-3 text-[#526457]" />}
                       {p.isAnonymous || !p.author ? 'Anonymous Student' : p.author.name}
                     </span>
                     <span>{p.category}</span>
                   </div>
-                  <p className="mt-1 text-xs font-bold text-[#17171B]">
+                  <p className="mt-1 text-xs font-bold text-[#20211F]">
                     {p.title || p.content.slice(0, 80)}
                   </p>
-                  <p className="mt-0.5 text-xs text-[#525260] line-clamp-2">{p.content}</p>
+                  <p className="mt-0.5 text-xs text-[#55544E] line-clamp-2">{p.content}</p>
                 </button>
               ))}
             </section>
           )}
 
           {(tab === 'all' || tab === 'doubts') && matchedDoubts.length > 0 && (
-            <section className="rounded-2xl border border-[#E4E4EA] bg-white p-4 space-y-2.5">
-              <h2 className="font-display text-sm font-bold text-[#17171B] flex items-center gap-1.5">
+            <section className="rounded-2xl border border-[#E7E3DC] bg-white p-4 space-y-2.5">
+              <h2 className="font-display text-sm font-bold text-[#20211F] flex items-center gap-1.5">
                 <HelpCircle className="h-4 w-4 text-sky-600" /> Study Hub Doubts
               </h2>
               {matchedDoubts.map((d) => (
@@ -321,35 +321,35 @@ export const SearchPage: React.FC<SearchPageProps> = ({
                   key={d.id}
                   type="button"
                   onClick={() => onNavigate('study-hub', 'doubts')}
-                  className="block w-full rounded-xl border border-[#EFEFF4] bg-[#F9F9FB] p-3 text-left hover:border-indigo-300"
+                  className="block w-full rounded-xl border border-[#EFEFF4] bg-[#F5F2EC] p-3 text-left hover:border-[#BAC9BE]"
                 >
                   <p className="text-[11px] font-semibold text-sky-700">{d.subject}</p>
-                  <p className="text-xs font-bold text-[#17171B] mt-0.5">{d.title}</p>
+                  <p className="text-xs font-bold text-[#20211F] mt-0.5">{d.title}</p>
                 </button>
               ))}
             </section>
           )}
 
           {(tab === 'all' || tab === 'groups') && matchedGroups.length > 0 && (
-            <section className="rounded-2xl border border-[#E4E4EA] bg-white p-4 space-y-2.5">
-              <h2 className="font-display text-sm font-bold text-[#17171B]">Study Groups</h2>
+            <section className="rounded-2xl border border-[#E7E3DC] bg-white p-4 space-y-2.5">
+              <h2 className="font-display text-sm font-bold text-[#20211F]">Study Groups</h2>
               {matchedGroups.map((g) => (
                 <button
                   key={g.id}
                   type="button"
                   onClick={() => onNavigate('study-hub', 'groups')}
-                  className="block w-full rounded-xl border border-[#EFEFF4] bg-[#F9F9FB] p-3 text-left hover:border-indigo-300"
+                  className="block w-full rounded-xl border border-[#EFEFF4] bg-[#F5F2EC] p-3 text-left hover:border-[#BAC9BE]"
                 >
-                  <p className="text-xs font-bold text-[#17171B]">{g.name}</p>
-                  <p className="text-[11px] text-[#525260]">{g.description}</p>
+                  <p className="text-xs font-bold text-[#20211F]">{g.name}</p>
+                  <p className="text-[11px] text-[#55544E]">{g.description}</p>
                 </button>
               ))}
             </section>
           )}
 
           {(tab === 'all' || tab === 'projects') && matchedTeams.length > 0 && (
-            <section className="rounded-2xl border border-[#E4E4EA] bg-white p-4 space-y-2.5">
-              <h2 className="font-display text-sm font-bold text-[#17171B]">
+            <section className="rounded-2xl border border-[#E7E3DC] bg-white p-4 space-y-2.5">
+              <h2 className="font-display text-sm font-bold text-[#20211F]">
                 Team & Project Listings
               </h2>
               {matchedTeams.map((t) => (
@@ -357,10 +357,10 @@ export const SearchPage: React.FC<SearchPageProps> = ({
                   key={t.id}
                   type="button"
                   onClick={() => onNavigate('fun-zone')}
-                  className="block w-full rounded-xl border border-[#EFEFF4] bg-[#F9F9FB] p-3 text-left hover:border-indigo-300"
+                  className="block w-full rounded-xl border border-[#EFEFF4] bg-[#F5F2EC] p-3 text-left hover:border-[#BAC9BE]"
                 >
-                  <p className="text-xs font-bold text-[#17171B]">{t.title}</p>
-                  <p className="text-[11px] text-[#525260]">{t.description}</p>
+                  <p className="text-xs font-bold text-[#20211F]">{t.title}</p>
+                  <p className="text-[11px] text-[#55544E]">{t.description}</p>
                 </button>
               ))}
             </section>

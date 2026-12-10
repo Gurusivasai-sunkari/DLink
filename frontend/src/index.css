@@ -3,20 +3,23 @@
 @theme {
   --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   --font-display: "Plus Jakarta Sans", "Inter", sans-serif;
+  --font-serif: "Fraunces", Georgia, serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
 
-  /* DLink V1 Design System Tokens */
-  --color-dlink-canvas: #f7f8fa;
+  /* DLink V1 Warm Ivory Design System Tokens */
+  --color-dlink-canvas: #f5f2ec;
   --color-dlink-surface: #ffffff;
-  --color-dlink-subtle: #f1f4f9;
-  --color-dlink-border: #e5e9f0;
-  --color-dlink-ink: #0f172a;
-  --color-dlink-secondary: #475569;
-  --color-dlink-muted: #64748b;
-  --color-dlink-primary: #1b3b82;
-  --color-dlink-primary-hover: #152e66;
-  --color-dlink-primary-soft: #eef3ff;
-  --color-dlink-anon: #0f172a;
+  --color-dlink-subtle: #ede8df;
+  --color-dlink-border: #e7e3dc;
+  --color-dlink-ink: #20211f;
+  --color-dlink-secondary: #55544e;
+  --color-dlink-muted: #77766f;
+  --color-dlink-primary: #526457;
+  --color-dlink-primary-hover: #435348;
+  --color-dlink-primary-soft: #edf1ee;
+  --color-dlink-clay: #a56f52;
+  --color-dlink-clay-soft: #f7efea;
+  --color-dlink-anon: #20211f;
 }
 
 @layer base {
@@ -36,6 +39,11 @@
   h1, h2, h3, h4, .font-display {
     font-family: var(--font-display);
     letter-spacing: -0.015em;
+  }
+
+  .font-editorial {
+    font-family: var(--font-serif);
+    letter-spacing: -0.02em;
   }
 
   button:focus-visible,
@@ -59,12 +67,12 @@
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #cbd5e1;
+  background: #d4cfc5;
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #94a3b8;
+  background: #b5afa4;
 }
 
 /* Hide scrollbars on horizontal pill rails while keeping scrollability */
@@ -101,7 +109,7 @@
 }
 
 .skeleton-shimmer {
-  background: linear-gradient(90deg, #f1f4f9 25%, #e5e9f0 50%, #f1f4f9 75%);
+  background: linear-gradient(90deg, #ede8df 25%, #e7e3dc 50%, #ede8df 75%);
   background-size: 200% 100%;
   animation: shimmer 1.4s infinite linear;
 }

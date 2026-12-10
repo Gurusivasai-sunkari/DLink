@@ -28,14 +28,14 @@ export const ToastBanner: React.FC<{
         className={cn(
           'flex items-center gap-2.5 rounded-xl border px-4 py-3 text-sm font-medium shadow-lg cursor-pointer bg-white',
           toast.tone === 'warning'
-            ? 'border-amber-200 text-amber-900'
-            : 'border-indigo-200 text-[#17171B]'
+            ? 'border-[#E9D7CE] text-[#8E593E]'
+            : 'border-[#D5DFD7] text-[#20211F]'
         )}
       >
         <Icon
           className={cn(
             'h-4 w-4 shrink-0',
-            toast.tone === 'warning' ? 'text-amber-600' : 'text-indigo-600'
+            toast.tone === 'warning' ? 'text-[#A56F52]' : 'text-[#526457]'
           )}
         />
         <span>{toast.text}</span>

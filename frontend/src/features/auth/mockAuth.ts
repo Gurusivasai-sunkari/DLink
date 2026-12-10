@@ -10,6 +10,10 @@ export interface AuthSession {
 const AUTH_TOKEN_KEY = 'dlink_auth_token';
 const AUTH_ROLE_KEY = 'dlink_auth_role';
 
+export function isDemoModeEnabled(): boolean {
+  return Boolean(import.meta.env.DEV && import.meta.env.VITE_ENABLE_DEMO_MODE === 'true');
+}
+
 export function isLocalDevHost(): boolean {
   if (!import.meta.env.DEV) return false;
   const host = window.location.hostname;

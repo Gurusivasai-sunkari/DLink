@@ -23,9 +23,8 @@ class Settings(BaseSettings):
     jwt_secret: str = ""
     jwt_expires_minutes: int = 10080
 
-    # Google OAuth (@srmapu.edu.in only)
+    # Google OAuth (any verified Google account)
     google_client_id: str = ""
-    allowed_email_domain: str = "srmapu.edu.in"
 
     # Super Admin Bootstrap
     super_admin_reg_no: str = "DLINK-SUPER-001"

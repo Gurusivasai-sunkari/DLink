@@ -11,7 +11,7 @@ export const DLinkLogo: React.FC<DLinkLogoProps> = ({
 }) => {
   return (
     <div className="flex items-center gap-2.5 select-none">
-      <div className="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#1B3B82] shadow-xs">
+      <div className="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#20211F] shadow-xs">
         <svg
           width="17"
           height="17"
@@ -31,12 +31,12 @@ export const DLinkLogo: React.FC<DLinkLogoProps> = ({
       </div>
       {!compact && (
         <div className="flex items-center gap-1.5 leading-none">
-          <span className="font-display text-lg font-extrabold tracking-tight text-[#0F172A]">
+          <span className="font-display text-lg font-extrabold tracking-tight text-[#20211F]">
             DLink
           </span>
           {showCampusTag && (
-            <span className="rounded-md bg-[#EEF3FF] px-1.5 py-0.5 text-[10px] font-bold tracking-wide text-[#1B3B82]">
-              SRM AP
+            <span className="rounded-md border border-[#E7E3DC] bg-[#F5F2EC] px-1.5 py-0.5 text-[10px] font-bold tracking-wide text-[#526457]">
+              CAMPUS
             </span>
           )}
         </div>

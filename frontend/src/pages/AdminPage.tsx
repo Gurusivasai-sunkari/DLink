@@ -155,10 +155,10 @@ export const AdminPage: React.FC<AdminPageProps> = ({
   return (
     <div className="space-y-5">
       {/* Header */}
-      <section className="rounded-2xl border border-slate-800 bg-[#0F172A] p-5 text-white">
+      <section className="rounded-2xl border border-slate-800 bg-[#20211F] p-5 text-white">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-[#1B3B82] px-2.5 py-0.5 text-[11px] font-semibold text-blue-100">
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-[#526457] px-2.5 py-0.5 text-[11px] font-semibold text-blue-100">
               <Shield className="h-3.5 w-3.5" />
               {ROLE_LABELS[currentUser.role]} Workspace • SRM AP
             </span>
@@ -213,8 +213,8 @@ export const AdminPage: React.FC<AdminPageProps> = ({
             className={cn(
               'shrink-0 rounded-full border px-3.5 py-1.5 text-xs font-semibold transition',
               adminTab === t.id
-                ? 'border-[#1B3B82] bg-[#1B3B82] text-white'
-                : 'border-[#E5E9F0] bg-white text-[#475569] hover:text-[#0F172A]'
+                ? 'border-[#526457] bg-[#526457] text-white'
+                : 'border-[#E7E3DC] bg-white text-[#55544E] hover:text-[#20211F]'
             )}
           >
             {t.label}
@@ -236,13 +236,13 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                   className="rounded-2xl border border-amber-200 bg-amber-50/40 p-4 space-y-2.5"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <span className="font-semibold text-[#0F172A]">
+                    <span className="font-semibold text-[#20211F]">
                       {p.isAnonymous ? 'Anonymous Post' : p.author?.name} •{' '}
-                      <span className="font-mono text-[#1B3B82]">
+                      <span className="font-mono text-[#526457]">
                         realAuthorId: {p.realAuthorId}
                       </span>
                     </span>
-                    <span className="text-[#64748B]">{p.timestamp}</span>
+                    <span className="text-[#77766F]">{p.timestamp}</span>
                   </div>
                   <p className="text-xs text-[#1E293B] bg-white rounded-xl border border-amber-200/70 p-3">
                     {p.title ? `${p.title} — ` : ''}
@@ -270,25 +270,25 @@ export const AdminPage: React.FC<AdminPageProps> = ({
           )}
 
           <div className="space-y-2.5">
-            <h2 className="text-xs font-bold uppercase tracking-wider text-[#64748B]">
+            <h2 className="text-xs font-bold uppercase tracking-wider text-[#77766F]">
               Student Reports ({reports.length})
             </h2>
             {reports.map((rep) => (
               <div
                 key={rep.id}
-                className="rounded-2xl border border-[#E5E9F0] bg-white p-4 space-y-2.5"
+                className="rounded-2xl border border-[#E7E3DC] bg-white p-4 space-y-2.5"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-bold text-[#0F172A]">
+                    <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-bold text-[#20211F]">
                       {rep.targetType}
                     </span>
                     {rep.isAnonymousTarget && (
-                      <span className="rounded-md bg-[#EEF3FF] px-2 py-0.5 text-[11px] font-semibold text-[#1B3B82]">
+                      <span className="rounded-md bg-[#EDF1EE] px-2 py-0.5 text-[11px] font-semibold text-[#526457]">
                         Anonymous Target
                       </span>
                     )}
-                    <span className="text-[11px] text-[#64748B]">{rep.reportedAt}</span>
+                    <span className="text-[11px] text-[#77766F]">{rep.reportedAt}</span>
                   </div>
                   <span
                     className={cn(
@@ -304,7 +304,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                   </span>
                 </div>
                 <p className="text-xs font-semibold text-rose-700">Reason: {rep.reason}</p>
-                <p className="rounded-xl bg-[#F7F8FA] border border-[#E5E9F0] p-3 text-xs text-[#1E293B]">
+                <p className="rounded-xl bg-[#F5F2EC] border border-[#E7E3DC] p-3 text-xs text-[#1E293B]">
                   “{rep.targetSnippet}”
                 </p>
                 <div className="flex flex-wrap gap-2">
@@ -318,7 +318,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                   <button
                     type="button"
                     onClick={() => onUpdateReportStatus(rep.id, 'Dismissed')}
-                    className="rounded-lg border border-[#E5E9F0] px-3 py-1.5 text-xs font-semibold text-[#475569] hover:bg-slate-50"
+                    className="rounded-lg border border-[#E7E3DC] px-3 py-1.5 text-xs font-semibold text-[#55544E] hover:bg-slate-50"
                   >
                     Restore / Dismiss
                   </button>
@@ -333,13 +333,13 @@ export const AdminPage: React.FC<AdminPageProps> = ({
       {adminTab === 'students' && (
         <div className="space-y-4">
           <div className="relative">
-            <Search className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-[#64748B]" />
+            <Search className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-[#77766F]" />
             <input
               type="search"
               value={studentQuery}
               onChange={(e) => setStudentQuery(e.target.value)}
               placeholder="Search student by name, @srmapu.edu.in email, or registration number..."
-              className="w-full rounded-xl border border-[#E5E9F0] bg-white py-2.5 pl-10 pr-4 text-xs focus:border-[#1B3B82] focus:outline-none"
+              className="w-full rounded-xl border border-[#E7E3DC] bg-white py-2.5 pl-10 pr-4 text-xs focus:border-[#526457] focus:outline-none"
             />
           </div>
 
@@ -347,7 +347,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
             {filteredStudents.map((stu) => (
               <div
                 key={stu.id}
-                className="rounded-2xl border border-[#E5E9F0] bg-white p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                className="rounded-2xl border border-[#E7E3DC] bg-white p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
               >
                 <div className="flex items-center gap-3 min-w-0">
                   <span
@@ -360,10 +360,10 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                   </span>
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <p className="text-xs font-bold text-[#0F172A] truncate">
+                      <p className="text-xs font-bold text-[#20211F] truncate">
                         {stu.displayName}
                       </p>
-                      <span className="rounded-full bg-[#EEF3FF] px-2 py-0.5 text-[10px] font-semibold text-[#1B3B82]">
+                      <span className="rounded-full bg-[#EDF1EE] px-2 py-0.5 text-[10px] font-semibold text-[#526457]">
                         {ROLE_LABELS[stu.role]}
                       </span>
                       {stu.isSuspended && (
@@ -372,7 +372,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                         </span>
                       )}
                     </div>
-                    <p className="text-[11px] text-[#64748B] truncate">
+                    <p className="text-[11px] text-[#77766F] truncate">
                       {stu.registrationNumber || stu.handle} • {stu.department} • Strikes: {stu.strikeCount}
                     </p>
                   </div>
@@ -382,7 +382,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                   <button
                     type="button"
                     onClick={() => setSelectedStudent(stu)}
-                    className="rounded-lg border border-[#E5E9F0] bg-[#F7F8FA] px-3 py-1.5 text-xs font-semibold text-[#0F172A] hover:bg-slate-100"
+                    className="rounded-lg border border-[#E7E3DC] bg-[#F5F2EC] px-3 py-1.5 text-xs font-semibold text-[#20211F] hover:bg-slate-100"
                   >
                     Manage
                   </button>
@@ -408,17 +408,17 @@ export const AdminPage: React.FC<AdminPageProps> = ({
       {/* 3. DICTIONARY MANAGEMENT (Aho-Corasick + CSV Import) */}
       {adminTab === 'dictionary' && (
         <div className="space-y-4">
-          <div className="rounded-2xl border border-[#E5E9F0] bg-white p-4 sm:p-5 space-y-3">
+          <div className="rounded-2xl border border-[#E7E3DC] bg-white p-4 sm:p-5 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h2 className="font-display text-sm font-bold text-[#0F172A]">
+                <h2 className="font-display text-sm font-bold text-[#20211F]">
                   Restricted Words Dictionary ({keywords.length} entries)
                 </h2>
-                <p className="text-[11px] text-[#64748B]">
+                <p className="text-[11px] text-[#77766F]">
                   Supports 5,000–6,000+ patterns via Aho-Corasick Trie. Matches enter review queue automatically.
                 </p>
               </div>
-              <label className="cursor-pointer inline-flex items-center gap-1.5 rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] px-3 py-1.5 text-xs font-semibold text-[#1B3B82] hover:bg-slate-100">
+              <label className="cursor-pointer inline-flex items-center gap-1.5 rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3 py-1.5 text-xs font-semibold text-[#526457] hover:bg-slate-100">
                 <Upload className="h-3.5 w-3.5" /> Import CSV
                 <input
                   type="file"
@@ -443,13 +443,13 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                 value={newWord}
                 onChange={(e) => setNewWord(e.target.value)}
                 placeholder="Add keyword or phrase..."
-                className="sm:col-span-2 rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] px-3 py-2 text-xs"
+                className="sm:col-span-2 rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3 py-2 text-xs"
                 required
               />
               <select
                 value={newCategory}
                 onChange={(e) => setNewCategory(e.target.value as ModerationKeyword['category'])}
-                className="rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] px-2.5 py-2 text-xs"
+                className="rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-2.5 py-2 text-xs"
               >
                 <option value="harassment">Harassment</option>
                 <option value="hate_speech">Hate Speech</option>
@@ -462,7 +462,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                 <select
                   value={newSeverity}
                   onChange={(e) => setNewSeverity(e.target.value as ModerationKeyword['severity'])}
-                  className="flex-1 rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] px-2 py-2 text-xs"
+                  className="flex-1 rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-2 py-2 text-xs"
                 >
                   <option value="low">Low</option>
                   <option value="medium">Medium</option>
@@ -470,7 +470,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                 </select>
                 <button
                   type="submit"
-                  className="rounded-xl bg-[#1B3B82] px-3 py-2 text-xs font-semibold text-white"
+                  className="rounded-xl bg-[#526457] px-3 py-2 text-xs font-semibold text-white"
                 >
                   <Plus className="h-4 w-4" />
                 </button>
@@ -478,8 +478,8 @@ export const AdminPage: React.FC<AdminPageProps> = ({
             </form>
 
             {/* Live Aho-Corasick Tester */}
-            <div className="rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] p-3 space-y-2">
-              <p className="text-[11px] font-semibold text-[#0F172A]">
+            <div className="rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] p-3 space-y-2">
+              <p className="text-[11px] font-semibold text-[#20211F]">
                 Test Aho-Corasick Matcher
               </p>
               <input
@@ -487,7 +487,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                 value={testInput}
                 onChange={(e) => setTestInput(e.target.value)}
                 placeholder="Type sample post text to test matching..."
-                className="w-full rounded-lg border border-[#E5E9F0] bg-white px-3 py-1.5 text-xs"
+                className="w-full rounded-lg border border-[#E7E3DC] bg-white px-3 py-1.5 text-xs"
               />
               {testResult && (
                 <p
@@ -509,20 +509,20 @@ export const AdminPage: React.FC<AdminPageProps> = ({
             value={kwSearch}
             onChange={(e) => setKwSearch(e.target.value)}
             placeholder="Filter dictionary entries..."
-            className="w-full rounded-xl border border-[#E5E9F0] bg-white px-3.5 py-2 text-xs"
+            className="w-full rounded-xl border border-[#E7E3DC] bg-white px-3.5 py-2 text-xs"
           />
 
           <div className="space-y-2">
             {filteredKeywords.slice(0, 100).map((kw) => (
               <div
                 key={kw.id}
-                className="flex items-center justify-between gap-3 rounded-xl border border-[#E5E9F0] bg-white px-3.5 py-2.5"
+                className="flex items-center justify-between gap-3 rounded-xl border border-[#E7E3DC] bg-white px-3.5 py-2.5"
               >
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="font-mono text-xs font-bold text-[#0F172A]">
+                  <span className="font-mono text-xs font-bold text-[#20211F]">
                     {kw.word}
                   </span>
-                  <span className="rounded-md bg-[#F1F4F9] px-2 py-0.5 text-[10px] font-semibold text-[#475569]">
+                  <span className="rounded-md bg-[#EDE8DF] px-2 py-0.5 text-[10px] font-semibold text-[#55544E]">
                     {kw.category}
                   </span>
                   <span
@@ -554,7 +554,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                   <button
                     type="button"
                     onClick={() => onRemoveKeyword(kw.id)}
-                    className="p-1 text-[#64748B] hover:text-rose-600"
+                    className="p-1 text-[#77766F] hover:text-rose-600"
                     aria-label="Delete keyword"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
@@ -570,20 +570,20 @@ export const AdminPage: React.FC<AdminPageProps> = ({
       {adminTab === 'appeals' && (
         <div className="space-y-3">
           {appeals.length === 0 ? (
-            <div className="rounded-2xl border border-[#E5E9F0] bg-white p-8 text-center text-xs text-[#64748B]">
+            <div className="rounded-2xl border border-[#E7E3DC] bg-white p-8 text-center text-xs text-[#77766F]">
               No suspension or strike appeals pending.
             </div>
           ) : (
             appeals.map((ap) => (
               <div
                 key={ap.id}
-                className="rounded-2xl border border-[#E5E9F0] bg-white p-4 space-y-2.5"
+                className="rounded-2xl border border-[#E7E3DC] bg-white p-4 space-y-2.5"
               >
                 <div className="flex items-center justify-between text-xs">
-                  <span className="font-bold text-[#0F172A]">{ap.userName}</span>
-                  <span className="text-[#64748B]">{ap.createdAt} • {ap.status}</span>
+                  <span className="font-bold text-[#20211F]">{ap.userName}</span>
+                  <span className="text-[#77766F]">{ap.createdAt} • {ap.status}</span>
                 </div>
-                <p className="text-xs text-[#475569]">{ap.reason}</p>
+                <p className="text-xs text-[#55544E]">{ap.reason}</p>
                 {ap.status === 'Pending' && (
                   <div className="flex gap-2">
                     <button
@@ -596,7 +596,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                     <button
                       type="button"
                       onClick={() => onResolveAppeal(ap.id, 'Rejected')}
-                      className="rounded-lg border border-[#E5E9F0] px-3 py-1.5 text-xs font-semibold text-rose-600"
+                      className="rounded-lg border border-[#E7E3DC] px-3 py-1.5 text-xs font-semibold text-rose-600"
                     >
                       Reject
                     </button>
@@ -614,18 +614,18 @@ export const AdminPage: React.FC<AdminPageProps> = ({
           {auditLogs.map((log) => (
             <div
               key={log.id}
-              className="rounded-2xl border border-[#E5E9F0] bg-white p-4 flex items-start justify-between gap-3"
+              className="rounded-2xl border border-[#E7E3DC] bg-white p-4 flex items-start justify-between gap-3"
             >
               <div>
-                <span className="rounded-md bg-[#EEF3FF] px-2 py-0.5 font-mono text-[10px] font-bold text-[#1B3B82]">
+                <span className="rounded-md bg-[#EDF1EE] px-2 py-0.5 font-mono text-[10px] font-bold text-[#526457]">
                   {log.action}
                 </span>
-                <p className="mt-1.5 text-xs font-medium text-[#0F172A]">{log.details}</p>
-                <p className="mt-0.5 text-[11px] text-[#64748B]">
+                <p className="mt-1.5 text-xs font-medium text-[#20211F]">{log.details}</p>
+                <p className="mt-0.5 text-[11px] text-[#77766F]">
                   Actor: {log.adminName || log.adminId} • Target: {log.targetId}
                 </p>
               </div>
-              <span className="text-[11px] text-[#64748B] shrink-0">{log.timestamp}</span>
+              <span className="text-[11px] text-[#77766F] shrink-0">{log.timestamp}</span>
             </div>
           ))}
         </div>
@@ -641,17 +641,17 @@ export const AdminPage: React.FC<AdminPageProps> = ({
             setAnnTitle('');
             setAnnBody('');
           }}
-          className="rounded-2xl border border-[#E5E9F0] bg-white p-5 space-y-3"
+          className="rounded-2xl border border-[#E7E3DC] bg-white p-5 space-y-3"
         >
-          <h2 className="font-display text-sm font-bold text-[#0F172A] flex items-center gap-2">
-            <Megaphone className="h-4 w-4 text-[#1B3B82]" /> Broadcast Campus Announcement
+          <h2 className="font-display text-sm font-bold text-[#20211F] flex items-center gap-2">
+            <Megaphone className="h-4 w-4 text-[#526457]" /> Broadcast Campus Announcement
           </h2>
           <input
             type="text"
             value={annTitle}
             onChange={(e) => setAnnTitle(e.target.value)}
             placeholder="Announcement headline..."
-            className="w-full rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] px-3.5 py-2 text-xs"
+            className="w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3.5 py-2 text-xs"
             required
           />
           <textarea
@@ -659,12 +659,12 @@ export const AdminPage: React.FC<AdminPageProps> = ({
             value={annBody}
             onChange={(e) => setAnnBody(e.target.value)}
             placeholder="Details for all SRM AP students..."
-            className="w-full rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] px-3.5 py-2 text-xs resize-none"
+            className="w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3.5 py-2 text-xs resize-none"
             required
           />
           <button
             type="submit"
-            className="rounded-xl bg-[#1B3B82] px-4 py-2 text-xs font-semibold text-white"
+            className="rounded-xl bg-[#526457] px-4 py-2 text-xs font-semibold text-white"
           >
             Broadcast to Campus Feed
           </button>
@@ -684,7 +684,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
       >
         {selectedStudent && (
           <div className="space-y-4">
-            <div className="rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] p-3.5 text-xs space-y-1">
+            <div className="rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] p-3.5 text-xs space-y-1">
               <p>
                 <strong>Current Role:</strong> {ROLE_LABELS[selectedStudent.role]}
               </p>
@@ -697,8 +697,8 @@ export const AdminPage: React.FC<AdminPageProps> = ({
 
             {isSuperAdmin ? (
               <div className="space-y-2">
-                <p className="text-xs font-semibold text-[#0F172A] flex items-center gap-1.5">
-                  <UserCheck className="h-4 w-4 text-[#1B3B82]" />
+                <p className="text-xs font-semibold text-[#20211F] flex items-center gap-1.5">
+                  <UserCheck className="h-4 w-4 text-[#526457]" />
                   Assign Role (Retains Student Account)
                 </p>
                 <div className="grid grid-cols-2 gap-2">
@@ -720,7 +720,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                           nextRole: action.role,
                         })
                       }
-                      className="rounded-xl border border-[#E5E9F0] bg-white px-3 py-2 text-xs font-semibold text-[#0F172A] hover:border-[#1B3B82] disabled:opacity-40 transition"
+                      className="rounded-xl border border-[#E7E3DC] bg-white px-3 py-2 text-xs font-semibold text-[#20211F] hover:border-[#526457] disabled:opacity-40 transition"
                     >
                       {action.label}
                     </button>
@@ -757,7 +757,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
               <button
                 type="button"
                 onClick={() => setPendingRoleChange(null)}
-                className="rounded-xl border border-[#E5E9F0] px-4 py-2 text-xs font-semibold text-[#475569]"
+                className="rounded-xl border border-[#E7E3DC] px-4 py-2 text-xs font-semibold text-[#55544E]"
               >
                 Cancel
               </button>
@@ -771,7 +771,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                   setPendingRoleChange(null);
                   setSelectedStudent(null);
                 }}
-                className="rounded-xl bg-[#1B3B82] px-4 py-2 text-xs font-semibold text-white"
+                className="rounded-xl bg-[#526457] px-4 py-2 text-xs font-semibold text-white"
               >
                 Confirm Change
               </button>

@@ -37,7 +37,7 @@ export const Modal: React.FC<ModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/40 backdrop-blur-[2px] p-0 sm:p-4"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-[#20211F]/40 backdrop-blur-[2px] p-0 sm:p-4"
       onClick={onClose}
     >
       <div
@@ -45,7 +45,7 @@ export const Modal: React.FC<ModalProps> = ({
         aria-modal="true"
         aria-label={title}
         className={cn(
-          'w-full bg-white border border-[#E5E9F0] rounded-t-3xl sm:rounded-2xl shadow-2xl overflow-hidden animate-fade-up max-h-[92vh] flex flex-col',
+          'w-full bg-white border border-[#E7E3DC] rounded-t-3xl sm:rounded-2xl shadow-2xl overflow-hidden animate-fade-up max-h-[92vh] flex flex-col',
           maxWidthClass
         )}
         onClick={(e) => e.stopPropagation()}
@@ -55,19 +55,19 @@ export const Modal: React.FC<ModalProps> = ({
           <span className="h-1 w-10 rounded-full bg-slate-200" />
         </div>
 
-        <div className="flex items-start justify-between gap-3 border-b border-[#E5E9F0] px-5 py-3.5 sm:py-4">
+        <div className="flex items-start justify-between gap-3 border-b border-[#E7E3DC] px-5 py-3.5 sm:py-4">
           <div className="min-w-0">
-            <h3 className="font-display text-base font-bold text-[#0F172A] truncate">
+            <h3 className="font-display text-base font-bold text-[#20211F] truncate">
               {title}
             </h3>
             {subtitle && (
-              <p className="text-xs text-[#64748B] mt-0.5 line-clamp-2">{subtitle}</p>
+              <p className="text-xs text-[#77766F] mt-0.5 line-clamp-2">{subtitle}</p>
             )}
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="rounded-xl p-1.5 text-[#64748B] hover:bg-slate-100 hover:text-[#0F172A] transition shrink-0"
+            className="rounded-xl p-1.5 text-[#77766F] hover:bg-[#F5F2EC] hover:text-[#20211F] transition shrink-0"
             aria-label="Close modal"
           >
             <X className="h-4 w-4" />
