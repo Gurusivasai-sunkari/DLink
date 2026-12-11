@@ -86,9 +86,21 @@ export default function VariableFontCursorProximity({
                 : null;
         if (ro && containerRef.current) ro.observe(containerRef.current);
 
+        const io =
+            typeof IntersectionObserver !== "undefined"
+                ? new IntersectionObserver(
+                      ([entry]) => {
+                          if (entry.isIntersecting) measureLetters();
+                      },
+                      { threshold: 0.05 }
+                  )
+                : null;
+        if (io && containerRef.current) io.observe(containerRef.current);
+
         return () => {
             window.removeEventListener("resize", measureLetters);
             ro?.disconnect();
+            io?.disconnect();
         };
     }, [label, fontSize, measureLetters]);
 
@@ -109,17 +121,21 @@ export default function VariableFontCursorProximity({
             if (ev.touches.length === 0) return;
             updatePosition(ev.touches[0].clientX, ev.touches[0].clientY);
         };
-        const handleMouseLeave = () => {
+        const handlePointerReset = () => {
             mousePositionRef.current = { x: -99999, y: -99999 };
         };
 
         window.addEventListener("mousemove", handleMouseMove, { passive: true });
         window.addEventListener("touchmove", handleTouchMove, { passive: true });
-        document.addEventListener("mouseleave", handleMouseLeave);
+        window.addEventListener("touchend", handlePointerReset, { passive: true });
+        window.addEventListener("touchcancel", handlePointerReset, { passive: true });
+        document.addEventListener("mouseleave", handlePointerReset);
         return () => {
             window.removeEventListener("mousemove", handleMouseMove);
             window.removeEventListener("touchmove", handleTouchMove);
-            document.removeEventListener("mouseleave", handleMouseLeave);
+            window.removeEventListener("touchend", handlePointerReset);
+            window.removeEventListener("touchcancel", handlePointerReset);
+            document.removeEventListener("mouseleave", handlePointerReset);
         };
     }, []);
 
@@ -178,6 +194,32 @@ export default function VariableFontCursorProximity({
     return (
         <div
             ref={containerRef}
+            onMouseEnter={measureLetters}
+            onTouchStart={(e) => {
+                measureLetters();
+                const el = containerRef.current;
+                if (!el || e.touches.length === 0) return;
+                const rect = el.getBoundingClientRect();
+                mousePositionRef.current = {
+                    x: e.touches[0].clientX - rect.left,
+                    y: e.touches[0].clientY - rect.top,
+                };
+            }}
+            onTouchMove={(e) => {
+                const el = containerRef.current;
+                if (!el || e.touches.length === 0) return;
+                const rect = el.getBoundingClientRect();
+                mousePositionRef.current = {
+                    x: e.touches[0].clientX - rect.left,
+                    y: e.touches[0].clientY - rect.top,
+                };
+            }}
+            onTouchEnd={() => {
+                mousePositionRef.current = { x: -99999, y: -99999 };
+            }}
+            onTouchCancel={() => {
+                mousePositionRef.current = { x: -99999, y: -99999 };
+            }}
             style={{
                 width: "100%",
                 position: "relative",
