@@ -6,14 +6,14 @@ export type UserRole =
   | 'super_admin';
 
 /**
- * V1 Primary Navigation: ONLY 4 primary tabs (home, communities, study-hub, fun-zone)
+ * V1 Primary Navigation: ONLY 4 primary tabs (home, fun-zone, study-hub, communities)
  * plus secondary views (saved, profile, notifications, search, settings, admin, admin-login).
  */
 export type NavSection =
   | 'home'
-  | 'communities'
-  | 'study-hub'
   | 'fun-zone'
+  | 'study-hub'
+  | 'communities'
   | 'saved'
   | 'profile'
   | 'notifications'
@@ -31,7 +31,20 @@ export type PostCategory =
   | 'question'
   | 'poll';
 
-export type ReactionType = 'like' | 'love' | 'laugh' | 'interesting' | 'support';
+export type ReactionType =
+  | 'love'
+  | 'laugh'
+  | 'fire'
+  | 'skull'
+  | 'cry'
+  | 'wow'
+  | 'clap'
+  | 'hundred'
+  | 'win'
+  | 'think'
+  | 'like'
+  | 'interesting'
+  | 'support';
 
 export type ModerationStatus = 'published' | 'pending_review' | 'removed';
 
@@ -282,6 +295,8 @@ export interface OpenMicEntry {
   content: string;
   imageUrl?: string;
   isAnonymous: boolean;
+  authorId?: string;
+  authorName?: string;
   author?: PublicAuthor;
   likes: number;
   likedByMe?: boolean;

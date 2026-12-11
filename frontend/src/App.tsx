@@ -62,7 +62,9 @@ import {
 import { AppLayout } from './layouts/AppLayout';
 import { CreatePostModal } from './components/CreatePostModal';
 import { ReportModal } from './components/ReportModal';
+import { ShareSheetModal } from './components/ShareSheetModal';
 import { ToastBanner, type ToastMessage } from './components/Toast';
+import { sharePost, type SharePayload } from './utils/share';
 import { HomePage } from './pages/HomePage';
 import { LandingPage } from './pages/LandingPage';
 import { CommunitiesPage } from './pages/CommunitiesPage';
@@ -150,9 +152,56 @@ const INITIAL_STUDENT_DIRECTORY: UserProfile[] = demoOnly<UserProfile>([
   })),
 ]);
 
+function insertNestedReply(
+  comments: PostComment[],
+  parentCommentId: string,
+  reply: PostComment
+): PostComment[] {
+  return comments.map((c) => {
+    if (c.id === parentCommentId) {
+      return { ...c, replies: [...(c.replies ?? []), reply] };
+    }
+    if (c.replies && c.replies.length > 0) {
+      return {
+        ...c,
+        replies: insertNestedReply(c.replies, parentCommentId, reply),
+      };
+    }
+    return c;
+  });
+}
+
+function toggleCommentLikeRecursive(
+  comments: PostComment[],
+  commentId: string,
+  override?: { liked: boolean; likes: number }
+): PostComment[] {
+  return comments.map((c) => {
+    if (c.id === commentId) {
+      return {
+        ...c,
+        likedByMe: override ? override.liked : !c.likedByMe,
+        likes: override
+          ? override.likes
+          : c.likedByMe
+            ? Math.max(0, c.likes - 1)
+            : c.likes + 1,
+      };
+    }
+    if (c.replies && c.replies.length > 0) {
+      return {
+        ...c,
+        replies: toggleCommentLikeRecursive(c.replies, commentId, override),
+      };
+    }
+    return c;
+  });
+}
+
 export function App() {
   const demoEnabled = isDemoModeEnabled();
   const [demoActive, setDemoActive] = useState(false);
+  const [shareSheetPayload, setShareSheetPayload] = useState<SharePayload | null>(null);
   const [sessionRole, setSessionRole] = useState<UserRole>(() =>
     mockAuthService.getInitialRole()
   );
@@ -733,14 +782,20 @@ export function App() {
     );
   };
 
-  const handleSharePost = (postId: string) => {
+  const handleSharePost = async (postId: string) => {
+    const target = posts.find((p) => p.id === postId);
     setPosts((prev) =>
       prev.map((p) => (p.id === postId ? { ...p, shares: p.shares + 1 } : p))
     );
-    if (navigator.clipboard?.writeText) {
-      navigator.clipboard.writeText(`${window.location.origin}/home?post=${postId}`).catch(() => {});
+    const payload: SharePayload = {
+      title: target?.title || 'DLink Campus Post',
+      text: (target?.content || '').slice(0, 140),
+      url: `${window.location.origin}/home?post=${encodeURIComponent(postId)}`,
+    };
+    const outcome = await sharePost(payload);
+    if (outcome === 'fallback') {
+      setShareSheetPayload(payload);
     }
-    showToast('Campus link copied to clipboard!');
   };
 
   const handleVotePoll = (postId: string, optionId: string) => {
@@ -889,9 +944,7 @@ export function App() {
         p.id === postId
           ? {
               ...p,
-              comments: p.comments.map((c) =>
-                c.id === parentCommentId ? { ...c, replies: [...c.replies, newReply] } : c
-              ),
+              comments: insertNestedReply(p.comments, parentCommentId, newReply),
             }
           : p
       )
@@ -921,15 +974,7 @@ export function App() {
         p.id === postId
           ? {
               ...p,
-              comments: p.comments.map((c) =>
-                c.id === commentId
-                  ? {
-                      ...c,
-                      likedByMe: !c.likedByMe,
-                      likes: c.likedByMe ? Math.max(0, c.likes - 1) : c.likes + 1,
-                    }
-                  : c
-              ),
+              comments: toggleCommentLikeRecursive(p.comments, commentId),
             }
           : p
       )
@@ -943,11 +988,10 @@ export function App() {
               p.id === postId
                 ? {
                     ...p,
-                    comments: p.comments.map((c) =>
-                      c.id === commentId
-                        ? { ...c, likedByMe: res.liked, likes: res.likes }
-                        : c
-                    ),
+                    comments: toggleCommentLikeRecursive(p.comments, commentId, {
+                      liked: res.liked,
+                      likes: res.likes,
+                    }),
                   }
                 : p
             )
@@ -2302,6 +2346,12 @@ export function App() {
         post={reportTarget}
         onClose={() => setReportTarget(null)}
         onSubmitReport={handleSubmitReport}
+      />
+
+      <ShareSheetModal
+        open={Boolean(shareSheetPayload)}
+        payload={shareSheetPayload}
+        onClose={() => setShareSheetPayload(null)}
       />
 
       <ToastBanner toast={toast} onDismiss={() => setToast(null)} />

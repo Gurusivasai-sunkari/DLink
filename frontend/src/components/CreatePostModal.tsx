@@ -6,6 +6,7 @@ import {
   Plus,
   Sparkles,
   Trash2,
+  VenetianMask,
   X,
 } from 'lucide-react';
 import type {
@@ -15,19 +16,25 @@ import type {
   UserProfile,
 } from '../types';
 import { Modal } from './Modal';
-import { IdentitySelectorPill } from '../features/anonymous-system/IdentityBadge';
 import { PostCard } from './PostCard';
 import { cn } from '../utils/cn';
 import { apiClient, isBackendConfigured } from '../services/api';
 import { authStorage } from '../features/auth/mockAuth';
 
 const CATEGORIES: { id: PostCategory; label: string }[] = [
-  { id: 'campus_voice', label: 'Campus Voice' },
   { id: 'opinion', label: 'Opinion' },
-  { id: 'question', label: 'Question' },
-  { id: 'experience', label: 'Experience' },
   { id: 'confession', label: 'Confession' },
+  { id: 'experience', label: 'Experience' },
   { id: 'poll', label: 'Poll' },
+];
+
+const QUICK_HASHTAGS = [
+  'CampusLife',
+  'HostelVibes',
+  'Canteen',
+  'Exams',
+  'Clubs',
+  'SRMAP',
 ];
 
 const SAMPLE_CAMPUS_IMAGES = [
@@ -58,7 +65,7 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
   onClose,
   user,
   communities,
-  initialCategory = 'campus_voice',
+  initialCategory = 'opinion',
   initialAnonymous,
   initialWithPoll = false,
   initialCommunityId,
@@ -218,25 +225,63 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
       maxWidthClass="max-w-xl"
     >
       <div className="space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <IdentitySelectorPill
-            displayName={user.displayName}
-            isAnonymous={isAnonymous}
-            onChange={setIsAnonymous}
-          />
-          <button
-            type="button"
-            onClick={() => setShowPreview((v) => !v)}
-            className={cn(
-              'inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition',
-              showPreview
-                ? 'border-[#526457] bg-[#EDF1EE] text-[#526457]'
-                : 'border-[#E7E3DC] bg-white text-[#55544E] hover:bg-slate-50'
-            )}
-          >
-            <Eye className="h-3.5 w-3.5" />
-            {showPreview ? 'Back to Editor' : 'Preview'}
-          </button>
+        {/* Prominent Post Anonymously Toggle + Preview Switch */}
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#E7E3DC] bg-[#F5F2EC] p-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span
+              className={cn(
+                'flex h-8 w-8 shrink-0 items-center justify-center rounded-xl transition',
+                isAnonymous
+                  ? 'bg-[#20211F] text-white'
+                  : 'bg-white text-[#526457] border border-[#E7E3DC]'
+              )}
+            >
+              <VenetianMask className="h-4 w-4" />
+            </span>
+            <div className="min-w-0">
+              <p className="text-xs font-bold text-[#20211F]">Post Anonymously</p>
+              <p className="text-[11px] text-[#55544E] truncate">
+                {isAnonymous
+                  ? 'Posting as Anonymous Student'
+                  : `Posting as ${user.displayName}`}
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              role="switch"
+              aria-checked={isAnonymous}
+              aria-label="Post Anonymously"
+              onClick={() => setIsAnonymous((v) => !v)}
+              className={cn(
+                'relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200',
+                isAnonymous ? 'bg-[#20211F]' : 'bg-[#D4CFC5]'
+              )}
+            >
+              <span
+                className={cn(
+                  'pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-xs transition duration-200',
+                  isAnonymous ? 'translate-x-5' : 'translate-x-0'
+                )}
+              />
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowPreview((v) => !v)}
+              className={cn(
+                'inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition',
+                showPreview
+                  ? 'border-[#526457] bg-[#EDF1EE] text-[#526457]'
+                  : 'border-[#E7E3DC] bg-white text-[#55544E] hover:bg-slate-50'
+              )}
+            >
+              <Eye className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">
+                {showPreview ? 'Editor' : 'Preview'}
+              </span>
+            </button>
+          </div>
         </div>
 
         {showPreview ? (
@@ -340,13 +385,47 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
               required
             />
 
-            <input
-              type="text"
-              value={tagsInput}
-              onChange={(e) => setTagsInput(e.target.value)}
-              placeholder="Tags (comma separated, e.g. HostelLife, Midsems)"
-              className="w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3.5 py-2 text-xs text-[#20211F] placeholder:text-[#77766F] focus:border-[#526457] focus:bg-white focus:outline-none"
-            />
+            <div className="space-y-2">
+              <input
+                type="text"
+                value={tagsInput}
+                onChange={(e) => setTagsInput(e.target.value)}
+                placeholder="Tags (comma separated, e.g. HostelLife, Midsems)"
+                className="w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3.5 py-2 text-xs text-[#20211F] placeholder:text-[#77766F] focus:border-[#526457] focus:bg-white focus:outline-none"
+              />
+              <div className="flex flex-wrap items-center gap-1.5">
+                {QUICK_HASHTAGS.map((tag) => {
+                  const active = cleanTags.some(
+                    (t) => t.toLowerCase() === tag.toLowerCase()
+                  );
+                  return (
+                    <button
+                      key={tag}
+                      type="button"
+                      onClick={() => {
+                        if (active) {
+                          setTagsInput(
+                            cleanTags
+                              .filter((t) => t.toLowerCase() !== tag.toLowerCase())
+                              .join(', ')
+                          );
+                        } else if (cleanTags.length < 4) {
+                          setTagsInput([...cleanTags, tag].join(', '));
+                        }
+                      }}
+                      className={cn(
+                        'rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition',
+                        active
+                          ? 'border-[#20211F] bg-[#20211F] text-white'
+                          : 'border-[#E7E3DC] bg-white text-[#55544E] hover:bg-[#F5F2EC]'
+                      )}
+                    >
+                      #{tag}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
 
             {/* Multi-Image Attachment Panel */}
             {showImagePicker && (

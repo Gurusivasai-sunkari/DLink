@@ -20,6 +20,7 @@ import type {
   CommunityPost,
   ModerationStatus,
   PostCategory,
+  PostComment,
   PublicAuthor,
   ReactionType,
 } from '../types';
@@ -27,6 +28,7 @@ import {
   AuthorIdentity,
   IdentitySelectorPill,
 } from '../features/anonymous-system/IdentityBadge';
+import { CAMPUS_REACTIONS, getReactionDef } from '../utils/reactions';
 import { cn } from '../utils/cn';
 
 const CATEGORY_META: Record<PostCategory, { label: string; style: string }> = {
@@ -56,17 +58,194 @@ const CATEGORY_META: Record<PostCategory, { label: string; style: string }> = {
   },
 };
 
-const REACTION_OPTIONS: {
-  type: ReactionType;
-  emoji: string;
-  label: string;
-}[] = [
-  { type: 'like', emoji: '👍', label: 'Like' },
-  { type: 'love', emoji: '❤️', label: 'Love' },
-  { type: 'laugh', emoji: '😂', label: 'Laugh' },
-  { type: 'interesting', emoji: '💡', label: 'Interesting' },
-  { type: 'support', emoji: '🤝', label: 'Support' },
-];
+function countCommentsRecursive(
+  comments: PostComment[],
+  isAdminView: boolean
+): number {
+  let count = 0;
+  for (const c of comments) {
+    const visible = isAdminView
+      ? c.moderationStatus !== 'removed'
+      : c.moderationStatus === 'published';
+    if (!visible) continue;
+    count += 1 + countCommentsRecursive(c.replies ?? [], isAdminView);
+  }
+  return count;
+}
+
+interface CommentNodeProps {
+  comment: PostComment;
+  postId: string;
+  depth?: number;
+  isAdminView: boolean;
+  currentUserDisplayName: string;
+  replyTarget: { parentCommentId: string; replyToAuthor: string } | null;
+  replyText: string;
+  replyAnon: boolean;
+  onSetReplyTarget: (target: { parentCommentId: string; replyToAuthor: string } | null) => void;
+  onSetReplyText: (text: string) => void;
+  onSetReplyAnon: (anon: boolean) => void;
+  onReplySubmit: (e: React.FormEvent) => void;
+  onToggleCommentLike: (postId: string, commentId: string) => void;
+  onAuthorClick?: (author: PublicAuthor) => void;
+}
+
+const CommentNode: React.FC<CommentNodeProps> = ({
+  comment,
+  postId,
+  depth = 0,
+  isAdminView,
+  currentUserDisplayName,
+  replyTarget,
+  replyText,
+  replyAnon,
+  onSetReplyTarget,
+  onSetReplyText,
+  onSetReplyAnon,
+  onReplySubmit,
+  onToggleCommentLike,
+  onAuthorClick,
+}) => {
+  const visibleReplies = (comment.replies ?? []).filter((r) =>
+    isAdminView ? r.moderationStatus !== 'removed' : r.moderationStatus === 'published'
+  );
+  const [repliesExpanded, setRepliesExpanded] = useState(visibleReplies.length <= 2);
+
+  const commentAuthorLabel =
+    comment.isAnonymous || !comment.author ? 'Anonymous Student' : comment.author.name;
+
+  const isReplyingHere = replyTarget?.parentCommentId === comment.id;
+
+  return (
+    <div
+      className={cn(
+        'rounded-xl border border-[#E7E3DC] p-3',
+        depth === 0 ? 'bg-[#F5F2EC]' : 'bg-white'
+      )}
+    >
+      <AuthorIdentity
+        isAnonymous={comment.isAnonymous}
+        author={comment.isAnonymous ? undefined : comment.author}
+        timestamp={comment.timestamp}
+        compact
+        onAuthorClick={comment.isAnonymous ? undefined : onAuthorClick}
+      />
+      <p className="mt-2 text-xs leading-relaxed text-[#1E293B]">
+        {comment.replyToAuthor && (
+          <span className="mr-1.5 inline-flex items-center rounded-md bg-[#EDF1EE] px-1.5 py-0.5 text-[10px] font-semibold text-[#526457]">
+            @{comment.replyToAuthor}
+          </span>
+        )}
+        {comment.content}
+      </p>
+
+      <div className="mt-2 flex flex-wrap items-center gap-3 text-[11px] font-medium text-[#77766F]">
+        <button
+          type="button"
+          onClick={() => onToggleCommentLike(postId, comment.id)}
+          className={cn(
+            'inline-flex items-center gap-1 hover:text-rose-600 transition',
+            comment.likedByMe && 'text-rose-600'
+          )}
+        >
+          <Heart
+            className={cn('h-3 w-3', comment.likedByMe && 'fill-rose-500 text-rose-500')}
+          />
+          {comment.likes}
+        </button>
+
+        <button
+          type="button"
+          onClick={() =>
+            onSetReplyTarget(
+              isReplyingHere
+                ? null
+                : {
+                    parentCommentId: comment.id,
+                    replyToAuthor: commentAuthorLabel,
+                  }
+            )
+          }
+          className="inline-flex items-center gap-1 hover:text-[#526457] transition"
+        >
+          <CornerDownRight className="h-3 w-3" />
+          Reply
+        </button>
+
+        {visibleReplies.length > 0 && (
+          <button
+            type="button"
+            onClick={() => setRepliesExpanded((v) => !v)}
+            className="text-[11px] font-semibold text-[#526457] hover:underline"
+          >
+            {repliesExpanded
+              ? 'Hide replies'
+              : `View ${visibleReplies.length} ${
+                  visibleReplies.length === 1 ? 'reply' : 'replies'
+                }`}
+          </button>
+        )}
+      </div>
+
+      {isReplyingHere && (
+        <form
+          onSubmit={onReplySubmit}
+          className="mt-2.5 space-y-2 border-t border-[#E7E3DC] pt-2.5 animate-fade-up"
+        >
+          <p className="text-[11px] font-semibold text-[#526457]">
+            Replying to {replyTarget.replyToAuthor}
+          </p>
+          <div className="flex gap-2">
+            <input
+              type="text"
+              value={replyText}
+              onChange={(e) => onSetReplyText(e.target.value)}
+              placeholder={`Replying to ${replyTarget.replyToAuthor}...`}
+              className="flex-1 rounded-lg border border-[#E7E3DC] bg-white px-3 py-1.5 text-xs focus:border-[#526457] focus:outline-none"
+              autoFocus
+            />
+            <button
+              type="submit"
+              disabled={!replyText.trim()}
+              className="rounded-lg bg-[#526457] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#435348] disabled:opacity-40"
+            >
+              Send
+            </button>
+          </div>
+          <IdentitySelectorPill
+            displayName={currentUserDisplayName}
+            isAnonymous={replyAnon}
+            onChange={onSetReplyAnon}
+          />
+        </form>
+      )}
+
+      {visibleReplies.length > 0 && repliesExpanded && (
+        <div className="mt-2.5 space-y-2 border-l-2 border-stone-300 pl-3">
+          {visibleReplies.map((rep) => (
+            <CommentNode
+              key={rep.id}
+              comment={rep}
+              postId={postId}
+              depth={depth + 1}
+              isAdminView={isAdminView}
+              currentUserDisplayName={currentUserDisplayName}
+              replyTarget={replyTarget}
+              replyText={replyText}
+              replyAnon={replyAnon}
+              onSetReplyTarget={onSetReplyTarget}
+              onSetReplyText={onSetReplyText}
+              onSetReplyAnon={onSetReplyAnon}
+              onReplySubmit={onReplySubmit}
+              onToggleCommentLike={onToggleCommentLike}
+              onAuthorClick={onAuthorClick}
+            />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};
 
 // Optional comma-separated hostnames, e.g. "media.example.com". Public, not a secret.
 const MEDIA_HOSTS: string[] = (import.meta.env.VITE_MEDIA_HOSTS || '')
@@ -156,6 +335,7 @@ export const PostCard: React.FC<PostCardProps> = ({
   const [replyAnon, setReplyAnon] = useState(defaultAnonymous);
   const [menuOpen, setMenuOpen] = useState(false);
   const [reactionTrayOpen, setReactionTrayOpen] = useState(false);
+  const [poppingReaction, setPoppingReaction] = useState<string | null>(null);
 
   // Inline edit state for author's own posts
   const [editing, setEditing] = useState(false);
@@ -181,10 +361,17 @@ export const PostCard: React.FC<PostCardProps> = ({
     : 0;
 
   const reactionCounts = post.reactions ?? {};
-  const totalReactions =
-    Object.values(reactionCounts).reduce((sum, v) => sum + (v ?? 0), 0) ||
-    post.likes;
-  const activeReactionObj = REACTION_OPTIONS.find((r) => r.type === post.myReaction);
+  const topReactions = Object.entries(reactionCounts)
+    .filter(([, count]) => (count ?? 0) > 0)
+    .sort((a, b) => (b[1] ?? 0) - (a[1] ?? 0))
+    .slice(0, 3);
+  if (
+    post.myReaction &&
+    !topReactions.some(([type]) => type === post.myReaction) &&
+    (reactionCounts[post.myReaction] ?? 0) > 0
+  ) {
+    topReactions.push([post.myReaction, reactionCounts[post.myReaction] ?? 1]);
+  }
 
   const handleCommentSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -222,15 +409,7 @@ export const PostCard: React.FC<PostCardProps> = ({
   const visibleComments = post.comments.filter((c) =>
     isAdminView ? c.moderationStatus !== 'removed' : c.moderationStatus === 'published'
   );
-  const totalCommentCount = visibleComments.reduce(
-    (acc, c) =>
-      acc +
-      1 +
-      c.replies.filter((r) =>
-        isAdminView ? r.moderationStatus !== 'removed' : r.moderationStatus === 'published'
-      ).length,
-    0
-  );
+  const totalCommentCount = countCommentsRecursive(visibleComments, isAdminView);
 
   return (
     <article
@@ -532,62 +711,113 @@ export const PostCard: React.FC<PostCardProps> = ({
         </div>
       )}
 
-      {/* Action Footer with 5-Reaction Picker */}
+      {/* Action Footer with 10-Emoji Campus Reaction System */}
       {!previewMode && (
-        <div className="mt-3.5 flex items-center justify-between border-t border-slate-100 pt-2.5">
-          <div className="flex items-center gap-1 sm:gap-1.5 relative">
-            {/* Reaction Trigger */}
-            <div className="relative">
+        <div className="mt-3.5 flex items-center justify-between gap-2 border-t border-slate-100 pt-2.5">
+          <div className="flex flex-wrap items-center gap-1 sm:gap-1.5 relative">
+            {/* Active / Top Reacted Emoji Pills */}
+            {topReactions.length > 0 ? (
+              topReactions.map(([type, count]) => {
+                const def = getReactionDef(type);
+                if (!def) return null;
+                const isMine = post.myReaction === type;
+                const isPopping = poppingReaction === type;
+                return (
+                  <button
+                    key={type}
+                    type="button"
+                    onClick={() => {
+                      setPoppingReaction(type);
+                      setTimeout(() => setPoppingReaction(null), 240);
+                      if (onReactPost) {
+                        onReactPost(post.id, def.type);
+                      } else {
+                        onToggleLike(post.id);
+                      }
+                    }}
+                    className={cn(
+                      'inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-bold transition-all active:scale-90',
+                      isMine
+                        ? def.activeClass
+                        : 'border-[#E7E3DC] bg-[#F5F2EC] text-[#55544E] hover:bg-[#EDE8DF]',
+                      isPopping && 'scale-110'
+                    )}
+                    title={def.label}
+                  >
+                    <span>{def.emoji}</span>
+                    <span>{count}</span>
+                  </button>
+                );
+              })
+            ) : (
               <button
                 type="button"
                 onClick={() => {
                   if (onReactPost) {
-                    setReactionTrayOpen((v) => !v);
+                    onReactPost(post.id, 'love');
                   } else {
                     onToggleLike(post.id);
                   }
                 }}
                 className={cn(
-                  'inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-medium transition active:scale-95',
-                  post.myReaction || post.likedByMe
-                    ? 'bg-[#EDF1EE] text-[#526457] font-semibold'
-                    : 'text-[#55544E] hover:bg-[#F5F2EC] hover:text-[#20211F]'
+                  'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold transition active:scale-95',
+                  post.likedByMe
+                    ? 'border-rose-300 bg-rose-50 text-rose-700'
+                    : 'border-[#E7E3DC] bg-[#F5F2EC] text-[#55544E] hover:bg-[#EDE8DF]'
                 )}
-                aria-label="React to post"
+                aria-label="Like post"
               >
-                {activeReactionObj ? (
-                  <span className="text-sm leading-none">{activeReactionObj.emoji}</span>
-                ) : (
-                  <SmilePlus className="h-4 w-4" />
-                )}
-                <span>{totalReactions}</span>
+                <span>❤️</span>
+                <span>{post.likes}</span>
               </button>
+            )}
 
-              {reactionTrayOpen && onReactPost && (
-                <div
-                  className="absolute bottom-full left-0 mb-1.5 flex items-center gap-1 rounded-full border border-[#E7E3DC] bg-white px-2 py-1.5 shadow-xl z-20 animate-fade-up"
-                  onMouseLeave={() => setReactionTrayOpen(false)}
+            {/* +😊 Reaction Picker Trigger */}
+            {onReactPost && (
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => setReactionTrayOpen((v) => !v)}
+                  className={cn(
+                    'inline-flex items-center gap-1 rounded-full border px-2 py-1 text-xs font-semibold transition active:scale-95',
+                    reactionTrayOpen
+                      ? 'border-[#20211F] bg-[#20211F] text-white'
+                      : 'border-[#E7E3DC] bg-white text-[#55544E] hover:bg-[#F5F2EC]'
+                  )}
+                  aria-label="Open 10-emoji reaction picker"
+                  title="React"
                 >
-                  {REACTION_OPTIONS.map((r) => (
-                    <button
-                      key={r.type}
-                      type="button"
-                      onClick={() => {
-                        onReactPost(post.id, r.type);
-                        setReactionTrayOpen(false);
-                      }}
-                      title={r.label}
-                      className={cn(
-                        'flex h-8 w-8 items-center justify-center rounded-full text-base transition hover:scale-125 hover:bg-[#EDE8DF]',
-                        post.myReaction === r.type && 'bg-[#EDF1EE] ring-1 ring-[#526457]'
-                      )}
-                    >
-                      {r.emoji}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
+                  <SmilePlus className="h-3.5 w-3.5" />
+                </button>
+
+                {reactionTrayOpen && (
+                  <div
+                    className="absolute bottom-full left-0 mb-2 grid grid-cols-5 gap-1 rounded-2xl border border-[#E7E3DC] bg-white p-1.5 shadow-xl z-20 w-52 animate-fade-up"
+                    onMouseLeave={() => setReactionTrayOpen(false)}
+                  >
+                    {CAMPUS_REACTIONS.map((r) => (
+                      <button
+                        key={r.type}
+                        type="button"
+                        onClick={() => {
+                          setPoppingReaction(r.type);
+                          setTimeout(() => setPoppingReaction(null), 240);
+                          onReactPost(post.id, r.type);
+                          setReactionTrayOpen(false);
+                        }}
+                        title={r.label}
+                        className={cn(
+                          'flex h-8 w-8 items-center justify-center rounded-xl text-base transition hover:scale-120 hover:bg-[#EDE8DF]',
+                          post.myReaction === r.type && 'bg-[#EDF1EE] ring-1 ring-[#526457]'
+                        )}
+                      >
+                        {r.emoji}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
 
             <button
               type="button"
@@ -618,7 +848,7 @@ export const PostCard: React.FC<PostCardProps> = ({
             type="button"
             onClick={() => onToggleBookmark(post.id)}
             className={cn(
-              'inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-medium transition active:scale-95',
+              'inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-medium transition active:scale-95 shrink-0',
               post.bookmarked
                 ? 'bg-[#EDF1EE] text-[#526457]'
                 : 'text-[#55544E] hover:bg-[#F5F2EC] hover:text-[#20211F]'
@@ -674,122 +904,24 @@ export const PostCard: React.FC<PostCardProps> = ({
             </p>
           ) : (
             <div className="space-y-2.5">
-              {visibleComments.map((comment) => {
-                const visibleReplies = comment.replies.filter((r) =>
-                  isAdminView
-                    ? r.moderationStatus !== 'removed'
-                    : r.moderationStatus === 'published'
-                );
-                const commentAuthorLabel =
-                  comment.isAnonymous || !comment.author
-                    ? 'Anonymous Student'
-                    : comment.author.name;
-
-                return (
-                  <div
-                    key={comment.id}
-                    className="rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] p-3"
-                  >
-                    <AuthorIdentity
-                      isAnonymous={comment.isAnonymous}
-                      author={comment.isAnonymous ? undefined : comment.author}
-                      timestamp={comment.timestamp}
-                      compact
-                      onAuthorClick={comment.isAnonymous ? undefined : onAuthorClick}
-                    />
-                    <p className="mt-2 text-xs leading-relaxed text-[#1E293B]">
-                      {comment.content}
-                    </p>
-                    <div className="mt-2 flex items-center gap-3 text-[11px] font-medium text-[#77766F]">
-                      <button
-                        type="button"
-                        onClick={() => onToggleCommentLike(post.id, comment.id)}
-                        className={cn(
-                          'inline-flex items-center gap-1 hover:text-rose-600 transition',
-                          comment.likedByMe && 'text-rose-600'
-                        )}
-                      >
-                        <Heart
-                          className={cn(
-                            'h-3 w-3',
-                            comment.likedByMe && 'fill-rose-500 text-rose-500'
-                          )}
-                        />
-                        {comment.likes}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setReplyTarget({
-                            parentCommentId: comment.id,
-                            replyToAuthor: commentAuthorLabel,
-                          })
-                        }
-                        className="inline-flex items-center gap-1 hover:text-[#526457] transition"
-                      >
-                        <CornerDownRight className="h-3 w-3" />
-                        Reply
-                      </button>
-                    </div>
-
-                    {visibleReplies.length > 0 && (
-                      <div className="mt-2.5 space-y-2 border-l-2 border-[#526457]/25 pl-3">
-                        {visibleReplies.map((rep) => (
-                          <div
-                            key={rep.id}
-                            className="rounded-xl bg-white p-2.5 border border-[#E7E3DC]"
-                          >
-                            <AuthorIdentity
-                              isAnonymous={rep.isAnonymous}
-                              author={rep.isAnonymous ? undefined : rep.author}
-                              timestamp={rep.timestamp}
-                              compact
-                              onAuthorClick={rep.isAnonymous ? undefined : onAuthorClick}
-                            />
-                            <p className="mt-1.5 text-xs text-[#1E293B]">
-                              {rep.replyToAuthor && (
-                                <span className="font-semibold text-[#526457] mr-1">
-                                  @{rep.replyToAuthor}
-                                </span>
-                              )}
-                              {rep.content}
-                            </p>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-
-                    {replyTarget?.parentCommentId === comment.id && (
-                      <form
-                        onSubmit={handleReplySubmit}
-                        className="mt-2.5 space-y-2 border-t border-[#E7E3DC] pt-2.5"
-                      >
-                        <div className="flex gap-2">
-                          <input
-                            type="text"
-                            value={replyText}
-                            onChange={(e) => setReplyText(e.target.value)}
-                            placeholder={`Reply to ${replyTarget.replyToAuthor}...`}
-                            className="flex-1 rounded-lg border border-[#E7E3DC] bg-white px-3 py-1.5 text-xs focus:border-[#526457] focus:outline-none"
-                          />
-                          <button
-                            type="submit"
-                            disabled={!replyText.trim()}
-                            className="rounded-lg bg-[#526457] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#435348] disabled:opacity-40"
-                          >
-                            Send
-                          </button>
-                        </div>
-                        <IdentitySelectorPill
-                          displayName={currentUserDisplayName}
-                          isAnonymous={replyAnon}
-                          onChange={setReplyAnon}
-                        />
-                      </form>
-                    )}
-                  </div>
-                );
-              })}
+              {visibleComments.map((comment) => (
+                <CommentNode
+                  key={comment.id}
+                  comment={comment}
+                  postId={post.id}
+                  isAdminView={isAdminView}
+                  currentUserDisplayName={currentUserDisplayName}
+                  replyTarget={replyTarget}
+                  replyText={replyText}
+                  replyAnon={replyAnon}
+                  onSetReplyTarget={setReplyTarget}
+                  onSetReplyText={setReplyText}
+                  onSetReplyAnon={setReplyAnon}
+                  onReplySubmit={handleReplySubmit}
+                  onToggleCommentLike={onToggleCommentLike}
+                  onAuthorClick={onAuthorClick}
+                />
+              ))}
             </div>
           )}
         </div>
