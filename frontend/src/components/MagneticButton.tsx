@@ -132,9 +132,13 @@ export default function MagneticButton({
     }
 
     window.addEventListener("pointermove", onMove);
+    node.addEventListener("pointerenter", onMove);
+    node.addEventListener("pointerleave", onLeave);
     document.addEventListener("pointerleave", onLeave);
     return () => {
       window.removeEventListener("pointermove", onMove);
+      node.removeEventListener("pointerenter", onMove);
+      node.removeEventListener("pointerleave", onLeave);
       document.removeEventListener("pointerleave", onLeave);
     };
   }, [magnet, x, y, sx, sy]);

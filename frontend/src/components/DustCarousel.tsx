@@ -801,7 +801,7 @@ interface LiveProps {
 
 export default function DustCarousel({
     images = [],
-    background = "#0A0A0A",
+    background = "transparent",
     spacing = 1.1,
     cardWidth = 340,
     cardHeight = 430,

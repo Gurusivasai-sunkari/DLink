@@ -1,8 +1,11 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
+import { motion, useScroll, useTransform } from 'framer-motion';
 import { LogIn } from 'lucide-react';
 import { CustomCursor } from '../components/CustomCursor';
 import DustCarousel from '../components/DustCarousel';
+import FlashlightText from '../components/FlashlightText';
 import { GoogleSignInButton } from '../components/GoogleSignInButton';
+import { LandingBelowFold } from '../components/LandingBelowFold';
 import MagneticButton from '../components/MagneticButton';
 import { Modal } from '../components/Modal';
 import { TermsModal } from '../components/TermsModal';
@@ -27,6 +30,18 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   const [signingIn, setSigningIn] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [termsOpen, setTermsOpen] = useState(false);
+  const stackingSectionRef = useRef<HTMLElement>(null);
+
+  const { scrollYProgress: stackingProgress } = useScroll({
+    target: stackingSectionRef,
+    offset: ['start 75%', 'end 35%'],
+  });
+
+  const pageBackground = useTransform(
+    stackingProgress,
+    [0, 0.09, 0.18, 0.82, 0.91, 1],
+    ['#0A0A0A', '#18181B', '#E4E4E7', '#E4E4E7', '#18181B', '#0A0A0A']
+  );
 
   const openAuthModal = (mode: 'get-started' | 'sign-in') => {
     setAuthMode(mode);
@@ -52,15 +67,15 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   };
 
   return (
-    <div
-      className="min-h-screen text-[#FFFFFF] flex flex-col relative overflow-x-hidden"
-      style={{
-        background: '#0A0A0A',
-      }}
-    >
+    <div className="min-h-screen text-[#FFFFFF] flex flex-col relative overflow-x-clip bg-transparent">
+      <motion.div
+        aria-hidden="true"
+        className="fixed inset-0 -z-10 pointer-events-none"
+        style={{ backgroundColor: pageBackground }}
+      />
       <CustomCursor />
       {/* Top-Left Brand Pill (Pinned to True Top-Left Corner) */}
-      <div className="fixed top-5 left-6 z-50 inline-flex items-center gap-2.5 rounded-full border border-white/[0.14] bg-white/[0.05] px-3.5 py-1.5 backdrop-blur-md">
+      <div className="fixed top-5 left-6 z-50 inline-flex items-center gap-2.5 rounded-full border border-white/[0.18] bg-[#0A0A0A]/80 px-3.5 py-1.5 backdrop-blur-md shadow-[0_8px_24px_-8px_rgba(0,0,0,0.45)]">
         <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-white/[0.1] border border-white/[0.18]">
           <svg
             width="13"
@@ -88,7 +103,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
       <button
         type="button"
         onClick={() => handleEntryAction('sign-in')}
-        className="fixed top-5 right-6 z-50 inline-flex items-center gap-1.5 rounded-full border border-white/[0.14] bg-white/[0.05] px-4 py-2 text-xs font-medium text-white backdrop-blur-md transition hover:border-white/30 hover:bg-white/[0.1] cursor-pointer"
+        className="fixed top-5 right-6 z-50 inline-flex items-center gap-1.5 rounded-full border border-white/[0.18] bg-[#0A0A0A]/80 px-4 py-2 text-xs font-medium text-white backdrop-blur-md shadow-[0_8px_24px_-8px_rgba(0,0,0,0.45)] transition hover:border-white/35 hover:bg-[#141417]/90 cursor-pointer"
       >
         <LogIn className="h-3.5 w-3.5 text-[#D4D4D8]" />
         Sign In
@@ -96,7 +111,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
 
       {/* Full-Viewport Centered Hero Section */}
       <main className="flex-1">
-        <section className="relative min-h-screen flex flex-col justify-between pt-28 pb-12 px-4 sm:px-6 text-center">
+        <section className="relative z-20 pointer-events-auto min-h-screen flex flex-col justify-between pt-28 pb-12 px-4 sm:px-6 text-center">
           {/* Subtle Monochrome Radial Depth */}
           <div
             aria-hidden="true"
@@ -109,7 +124,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
 
           <div aria-hidden="true" className="h-2" />
 
-          <div className="relative z-10 w-full max-w-5xl mx-auto">
+          <div className="relative z-20 pointer-events-auto w-full max-w-5xl mx-auto">
             {/* Screen-Filling Upright Variable-Font Headline */}
             <h1 className="sr-only">
               Where campus conversations and communities meet.
@@ -126,15 +141,20 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               transition={{ duration: 0.25 }}
             />
 
-            {/* Compressed Static Subtext */}
-            <p className="max-w-xl mx-auto text-sm md:text-base text-[#8E8E93] mt-6 leading-relaxed">
-              Ask anonymously, join hostel and department spaces, and solve academic
-              doubts—all in one calm campus network.
-            </p>
+            {/* Multi-line Spotlight Subtext */}
+            <div className="max-w-xl mx-auto mt-6">
+              <FlashlightText
+                text="Ask anonymously, join hostel and department spaces, and solve academic doubts—all in one calm campus network."
+                dimColor="#6E6E73"
+                brightColor="#FFFFFF"
+                maskSize={120}
+                intensity={25}
+              />
+            </div>
           </div>
 
           {/* Centered Magnetic CTA pushed cleanly to lower third */}
-          <div className="relative z-10 mt-14 flex justify-center">
+          <div className="relative z-20 pointer-events-auto mt-14 flex justify-center">
             <MagneticButton
               label="Get Started →"
               fill="#141414"
@@ -161,7 +181,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         {/* Dedicated Second Section — Our Features + 8-Card WebGL2 DustCarousel */}
         <section
           id="features"
-          className="min-h-screen w-full bg-[#0A0A0A] flex flex-col items-center justify-center py-16 px-4 overflow-hidden"
+          className="w-full bg-transparent flex flex-col items-center justify-center pt-16 pb-0 px-4 overflow-hidden"
         >
           <p className="text-xs font-semibold uppercase tracking-[0.2em] text-[#8E8E93] mb-3 text-center">
             OUR FEATURES
@@ -180,9 +200,17 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             </span>
           </h2>
 
-          <div className="w-full max-w-7xl h-[560px] md:h-[620px]">
+          <div
+            className="w-full max-w-7xl h-[560px] md:h-[620px]"
+            style={{
+              maskImage:
+                'linear-gradient(to right, transparent 0%, black 6%, black 94%, transparent 100%)',
+              WebkitMaskImage:
+                'linear-gradient(to right, transparent 0%, black 6%, black 94%, transparent 100%)',
+            }}
+          >
             <DustCarousel
-              background="#0A0A0A"
+              background="transparent"
               cardWidth={410}
               cardHeight={470}
               radius={18}
@@ -191,44 +219,12 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             />
           </div>
         </section>
-      </main>
 
-      {/* Footer */}
-      <footer className="border-t border-white/[0.08] bg-[#0A0A0A] py-6">
-        <div className="mx-auto flex max-w-6xl flex-col sm:flex-row items-center justify-between gap-3 px-4 sm:px-6 text-xs text-[#8E8E93]">
-          <div className="flex flex-col sm:flex-row items-center gap-2 sm:gap-4 text-center sm:text-left">
-            <span className="font-semibold text-white">DLink</span>
-            <span>
-              Student-built campus community — not officially affiliated with or endorsed by SRM University-AP.
-            </span>
-          </div>
-          <div className="flex items-center gap-5 shrink-0">
-            {demoEnabled && onEnterDemo && (
-              <button
-                type="button"
-                onClick={onEnterDemo}
-                className="text-[#D4D4D8] hover:text-white underline underline-offset-4 transition cursor-pointer"
-              >
-                Local Demo Preview
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => setTermsOpen(true)}
-              className="hover:text-white transition cursor-pointer"
-            >
-              Terms &amp; Guidelines
-            </button>
-            <button
-              type="button"
-              onClick={onAdminLoginNavigate}
-              className="hover:text-white transition cursor-pointer"
-            >
-              Staff Sign In
-            </button>
-          </div>
-        </div>
-      </footer>
+        <LandingBelowFold
+          onGetStarted={() => handleEntryAction('get-started')}
+          stackingSectionRef={stackingSectionRef}
+        />
+      </main>
 
       {/* Dedicated Get Started / Sign In Modal */}
       <Modal
