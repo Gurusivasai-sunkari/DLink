@@ -6,7 +6,6 @@ import {
   Bookmark,
   Gamepad2,
   Home,
-  LogOut,
   Settings,
   Shield,
   User,
@@ -14,8 +13,8 @@ import {
 } from 'lucide-react';
 import type { NavSection, UserProfile } from '../types';
 import { DLinkLogo } from '../components/DLinkLogo';
-import { GoogleSignInButton } from '../components/GoogleSignInButton';
 import GooeySearch from '../components/ui/GooeySearch';
+import { GlassProfileMenu } from '../components/ui/GlassProfileMenu';
 import { isAdminRole } from '../features/auth/roleAccess';
 import { cn } from '../utils/cn';
 
@@ -133,7 +132,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
                 D
               </span>
               <span className="hidden md:inline-flex items-center">
-                <DLinkLogo />
+                <DLinkLogo showCampusTag={false} />
               </span>
             </button>
 
@@ -256,94 +255,17 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
                 </span>
               </button>
 
-              {profileMenuOpen && (
-                <div
-                  role="menu"
-                  className="absolute right-0 mt-2 w-60 rounded-2xl border border-[#E7E3DC] bg-white p-1.5 shadow-xl animate-fade-up z-40"
-                >
-                  <div className="border-b border-[#EFECE6] px-3 py-2.5 mb-1">
-                    <p className="truncate text-xs font-bold text-[#20211F]">
-                      {user.displayName}
-                    </p>
-                    <p className="truncate text-[11px] text-[#77766F]">
-                      {[user.department, user.year].filter(Boolean).join(' • ') || 'DLink Member'}
-                    </p>
-                    {user.email && (
-                      <p className="truncate text-[10px] text-[#77766F] mt-0.5">
-                        {user.email}
-                      </p>
-                    )}
-                  </div>
-
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => handleNavClick('profile')}
-                    className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium text-[#20211F] hover:bg-[#F5F2EC] transition"
-                  >
-                    <User className="h-3.5 w-3.5 text-[#77766F]" />
-                    My Profile
-                  </button>
-
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => handleNavClick('saved')}
-                    className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-xs font-medium text-[#20211F] hover:bg-[#F5F2EC] transition"
-                  >
-                    <span className="flex items-center gap-2.5">
-                      <Bookmark className="h-3.5 w-3.5 text-[#77766F]" />
-                      Saved
-                    </span>
-                    {savedCount > 0 && (
-                      <span className="rounded-full bg-[#EDF1EE] px-2 py-0.5 text-[10px] font-semibold text-[#526457]">
-                        {savedCount}
-                      </span>
-                    )}
-                  </button>
-
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => handleNavClick('settings')}
-                    className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium text-[#20211F] hover:bg-[#F5F2EC] transition"
-                  >
-                    <Settings className="h-3.5 w-3.5 text-[#77766F]" />
-                    Settings & Privacy
-                  </button>
-
-                  <div className="my-1 border-t border-[#EFECE6]" />
-
-                  {!isAuthenticated && !isDemoMode && onGoogleSignIn && (
-                    <div className="px-2 py-1">
-                      <p className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-[#77766F]">
-                        Student Sign-In (Google)
-                      </p>
-                      <GoogleSignInButton
-                        onCredential={async (idToken) => {
-                          await onGoogleSignIn(idToken);
-                          setProfileMenuOpen(false);
-                        }}
-                      />
-                    </div>
-                  )}
-
-                  {onSignOut && (
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setProfileMenuOpen(false);
-                        onSignOut();
-                      }}
-                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium text-rose-600 hover:bg-rose-50 transition"
-                    >
-                      <LogOut className="h-3.5 w-3.5" />
-                      {isDemoMode ? 'Exit Preview' : 'Sign Out'}
-                    </button>
-                  )}
-                </div>
-              )}
+              <GlassProfileMenu
+                open={profileMenuOpen}
+                onClose={() => setProfileMenuOpen(false)}
+                user={user}
+                savedCount={savedCount}
+                isAuthenticated={isAuthenticated}
+                isDemoMode={isDemoMode}
+                onNavigate={handleNavClick}
+                onGoogleSignIn={onGoogleSignIn}
+                onSignOut={onSignOut}
+              />
             </div>
           </div>
         </div>

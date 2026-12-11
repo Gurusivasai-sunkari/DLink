@@ -27,7 +27,7 @@ class Settings(BaseSettings):
 
     # Google OAuth (any verified Google account)
     google_client_id: str = ""
-    allowed_email_domain: str = "srmapu.edu.in"
+    allowed_email_domain: str = "srmap.edu.in"
 
     # Super Admin Bootstrap
     super_admin_reg_no: str = "DLINK-SUPER-001"

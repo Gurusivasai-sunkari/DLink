@@ -22,6 +22,7 @@ import {
   IdentitySelectorPill,
 } from '../anonymous-system/IdentityBadge';
 import { Modal } from '../../components/Modal';
+import { GlassComposerPopover } from '../../components/ui/GlassComposerPopover';
 import { ShareSheetModal } from '../../components/ShareSheetModal';
 import { cn } from '../../utils/cn';
 import { apiClient, isBackendConfigured } from '../../services/api';
@@ -246,6 +247,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
       : []
   );
   const [memeModalOpen, setMemeModalOpen] = useState(false);
+  const [composerAnchorRect, setComposerAnchorRect] = useState<DOMRect | null>(null);
   const [memeTag, setMemeTag] = useState('SRM AP Campus Meme');
   const [memeCaption, setMemeCaption] = useState('');
   const [memeTheme, setMemeTheme] = useState<MemeTheme>('dark');
@@ -804,8 +806,11 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
           </div>
           <button
             type="button"
-            onClick={() => setDropVibeOpen(true)}
-            className="inline-flex items-center justify-center gap-1.5 self-start sm:self-center rounded-xl bg-white px-4 py-2.5 text-xs font-bold text-indigo-700 shadow-sm transition hover:bg-amber-50 active:scale-95 shrink-0"
+            onClick={(e) => {
+              setComposerAnchorRect(e.currentTarget.getBoundingClientRect());
+              setDropVibeOpen(true);
+            }}
+            className="inline-flex items-center justify-center gap-1.5 self-start sm:self-center rounded-xl bg-white px-4 py-2.5 text-xs font-bold text-indigo-700 shadow-sm transition hover:bg-amber-50 active:scale-95 shrink-0 cursor-pointer"
           >
             <Plus className="h-4 w-4 stroke-[2.5]" />
             Drop a Vibe
@@ -1034,8 +1039,11 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
             </div>
             <button
               type="button"
-              onClick={() => setMemeModalOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-full bg-gradient-to-r from-amber-500 to-rose-500 px-3.5 py-2 text-xs font-bold text-white shadow-xs transition hover:opacity-95 active:scale-95"
+              onClick={(e) => {
+                setComposerAnchorRect(e.currentTarget.getBoundingClientRect());
+                setMemeModalOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-full bg-gradient-to-r from-amber-500 to-rose-500 px-3.5 py-2 text-xs font-bold text-white shadow-xs transition hover:opacity-95 active:scale-95 cursor-pointer"
             >
               <Plus className="h-3.5 w-3.5" />
               Post Meme
@@ -1209,8 +1217,11 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
             </div>
             <button
               type="button"
-              onClick={() => setShotModalOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-full bg-gradient-to-r from-emerald-500 to-teal-500 px-3.5 py-2 text-xs font-bold text-white shadow-xs transition hover:opacity-95 active:scale-95"
+              onClick={(e) => {
+                setComposerAnchorRect(e.currentTarget.getBoundingClientRect());
+                setShotModalOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-full bg-gradient-to-r from-emerald-500 to-teal-500 px-3.5 py-2 text-xs font-bold text-white shadow-xs transition hover:opacity-95 active:scale-95 cursor-pointer"
             >
               <Plus className="h-3.5 w-3.5" />
               Share Shot
@@ -1327,8 +1338,11 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
             </div>
             <button
               type="button"
-              onClick={() => setMicModalOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-full bg-gradient-to-r from-purple-500 to-pink-500 px-3.5 py-2 text-xs font-bold text-white shadow-xs transition hover:opacity-95 active:scale-95"
+              onClick={(e) => {
+                setComposerAnchorRect(e.currentTarget.getBoundingClientRect());
+                setMicModalOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-full bg-gradient-to-r from-purple-500 to-pink-500 px-3.5 py-2 text-xs font-bold text-white shadow-xs transition hover:opacity-95 active:scale-95 cursor-pointer"
             >
               <Plus className="h-3.5 w-3.5" />
               Share
@@ -1440,13 +1454,13 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
         </section>
       )}
 
-      {/* Drop a Vibe Quick Launcher Modal */}
-      <Modal
+      {/* Drop a Vibe Quick Launcher Liquid-Glass Composer */}
+      <GlassComposerPopover
         open={dropVibeOpen}
         onClose={() => setDropVibeOpen(false)}
         title="Drop a Vibe"
         subtitle="Pick what you want to share with campus right now."
-        maxWidthClass="max-w-md"
+        anchorRect={composerAnchorRect}
       >
         <div className="grid grid-cols-1 gap-2.5">
           <button
@@ -1512,14 +1526,15 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
             </div>
           </button>
         </div>
-      </Modal>
+      </GlassComposerPopover>
 
-      {/* Post Meme Modal */}
-      <Modal
+      {/* Post Meme Liquid-Glass Composer */}
+      <GlassComposerPopover
         open={memeModalOpen}
         onClose={() => setMemeModalOpen(false)}
         title="Post a Campus Meme"
         subtitle="Drop a bold quote-card or upload a meme image."
+        anchorRect={composerAnchorRect}
       >
         <form onSubmit={handleAddMeme} className="space-y-3.5">
           <div className="space-y-1.5">
@@ -1619,14 +1634,15 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
             </button>
           </div>
         </form>
-      </Modal>
+      </GlassComposerPopover>
 
-      {/* Share Campus Shot Modal */}
-      <Modal
+      {/* Share Campus Shot Liquid-Glass Composer */}
+      <GlassComposerPopover
         open={shotModalOpen}
         onClose={() => setShotModalOpen(false)}
         title="Share a Campus Shot"
         subtitle="Post your favorite sunset, monsoon view, or campus corner."
+        anchorRect={composerAnchorRect}
       >
         <form onSubmit={handleAddShot} className="space-y-3.5">
           <div className="space-y-1.5">
@@ -1698,14 +1714,15 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
             </button>
           </div>
         </form>
-      </Modal>
+      </GlassComposerPopover>
 
-      {/* Creative Corner Modal */}
-      <Modal
+      {/* Creative Corner Liquid-Glass Composer */}
+      <GlassComposerPopover
         open={micModalOpen}
         onClose={() => setMicModalOpen(false)}
         title="Share in Creative Corner"
         subtitle="Poetry, short stories, sketches & creative writing."
+        anchorRect={composerAnchorRect}
       >
         <form onSubmit={handleMicSubmit} className="space-y-3">
           <select
@@ -1749,7 +1766,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
             </button>
           </div>
         </form>
-      </Modal>
+      </GlassComposerPopover>
 
       {/* Suggest a Battle Modal */}
       <Modal

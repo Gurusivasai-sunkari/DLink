@@ -1,11 +1,15 @@
+import logging
 from collections.abc import Generator
-from typing import Literal
+from typing import Any, Literal
+from urllib.parse import parse_qs, urlparse
 
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from app.core.config import get_settings
+
+logger = logging.getLogger(__name__)
 
 
 class Base(DeclarativeBase):
@@ -19,6 +23,23 @@ def normalize_postgres_url(url: str) -> str:
     if url.startswith("postgres://"):
         return url.replace("postgres://", "postgresql+psycopg://", 1)
     return url
+
+
+def build_postgres_connect_args(url: str) -> dict[str, Any]:
+    """Build safe psycopg v3 connection arguments for Neon/PostgreSQL."""
+    connect_args: dict[str, Any] = {"connect_timeout": 10}
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    query_params = parse_qs(parsed.query)
+
+    if host and host not in {"localhost", "127.0.0.1", "::1"} and "sslmode" not in query_params:
+        connect_args["sslmode"] = "require"
+
+    # Neon's -pooler endpoint uses PgBouncer transaction pooling; disable client auto-prepare.
+    if "-pooler" in host:
+        connect_args["prepare_threshold"] = None
+
+    return connect_args
 
 
 _engine: Engine | None = None
@@ -42,6 +63,7 @@ def get_engine() -> Engine | None:
         else:
             _engine = create_engine(
                 normalized,
+                connect_args=build_postgres_connect_args(normalized),
                 pool_size=settings.db_pool_size,
                 max_overflow=settings.db_max_overflow,
                 pool_recycle=300,
@@ -88,5 +110,6 @@ def check_database_readiness() -> Literal["connected", "not_configured", "unreac
         with engine.connect() as conn:
             conn.execute(text("SELECT 1"))
         return "connected"
-    except Exception:
+    except Exception as exc:
+        logger.warning("Database readiness check failed (%s)", type(exc).__name__)
         return "unreachable"

@@ -23,8 +23,9 @@ import {
   AuthorIdentity,
   IdentitySelectorPill,
 } from '../anonymous-system/IdentityBadge';
-import { Modal } from '../../components/Modal';
 import { ShareSheetModal } from '../../components/ShareSheetModal';
+import BouncingDotTabs from '../../components/ui/BouncingDotTabs';
+import { GlassComposerPopover } from '../../components/ui/GlassComposerPopover';
 import { useLocalStorage } from '../../hooks/useLocalStorage';
 import { sharePost, type SharePayload } from '../../utils/share';
 import { cn } from '../../utils/cn';
@@ -170,6 +171,7 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
   const [doubtAnon, setDoubtAnon] = useState(user.defaultAnonymous);
 
   const [sharePayload, setSharePayload] = useState<SharePayload | null>(null);
+  const [composerAnchorRect, setComposerAnchorRect] = useState<DOMRect | null>(null);
 
   const handleTriggerShare = async (payload: SharePayload) => {
     const outcome = await sharePost(payload);
@@ -357,26 +359,41 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
       {activeTab === 'experiences' && (
         <div className="space-y-3.5 animate-fade-up">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
-              {(['All', ...EXPERIENCE_CATEGORIES] as const).map((cat) => (
-                <button
-                  key={cat}
-                  type="button"
-                  onClick={() => setExpFilter(cat)}
-                  className={cn(
-                    'shrink-0 rounded-full border px-3 py-1 text-xs font-semibold transition',
-                    expFilter === cat
-                      ? 'border-[#20211F] bg-[#20211F] text-white'
-                      : 'border-[#E7E3DC] bg-white text-[#55544E] hover:bg-[#F5F2EC]'
+            <div className="min-w-0 flex-1 overflow-x-auto no-scrollbar">
+              <div className="min-w-[300px]">
+                <BouncingDotTabs
+                  labels={['All', ...EXPERIENCE_CATEGORIES]}
+                  activeIndex={Math.max(
+                    0,
+                    (['All', ...EXPERIENCE_CATEGORIES] as const).indexOf(expFilter)
                   )}
-                >
-                  {cat}
-                </button>
-              ))}
+                  onChange={(idx) => {
+                    const cats = ['All', ...EXPERIENCE_CATEGORIES] as const;
+                    const chosen = cats[idx];
+                    if (chosen) setExpFilter(chosen);
+                  }}
+                  background="transparent"
+                  activeColor="#18181B"
+                  inactiveColor="#71717A"
+                  dotColor="#3F4E42"
+                  size={8}
+                  arc={32}
+                  font={{
+                    fontFamily: '"Inter", system-ui, sans-serif',
+                    fontWeight: 600,
+                    fontSize: 13.5,
+                    letterSpacing: '-0.01em',
+                    lineHeight: '1.2em',
+                  }}
+                />
+              </div>
             </div>
             <button
               type="button"
-              onClick={() => setExpModalOpen(true)}
+              onClick={(e) => {
+                setComposerAnchorRect(e.currentTarget.getBoundingClientRect());
+                setExpModalOpen(true);
+              }}
               className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[#3F4E42] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#324035] transition cursor-pointer"
             >
               <Plus className="h-3.5 w-3.5" />
@@ -504,27 +521,42 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
         <div className="space-y-3.5 animate-fade-up">
           <div className="flex flex-wrap items-center justify-between gap-2">
             {/* 3 Simple Status Filter Chips: All | Unanswered | Solved */}
-            <div className="flex items-center gap-1.5">
-              {(['All', 'Unanswered', 'Solved'] as const).map((status) => (
-                <button
-                  key={status}
-                  type="button"
-                  onClick={() => setDoubtStatus(status)}
-                  className={cn(
-                    'rounded-full border px-3 py-1 text-xs font-semibold transition',
-                    doubtStatus === status
-                      ? 'border-[#20211F] bg-[#20211F] text-white'
-                      : 'border-[#E7E3DC] bg-white text-[#55544E] hover:bg-[#F5F2EC]'
+            <div className="min-w-0 flex-1 overflow-x-auto no-scrollbar">
+              <div className="min-w-[260px]">
+                <BouncingDotTabs
+                  labels={['All', 'Unanswered', 'Solved']}
+                  activeIndex={Math.max(
+                    0,
+                    (['All', 'Unanswered', 'Solved'] as const).indexOf(doubtStatus)
                   )}
-                >
-                  {status}
-                </button>
-              ))}
+                  onChange={(idx) => {
+                    const statuses = ['All', 'Unanswered', 'Solved'] as const;
+                    const chosen = statuses[idx];
+                    if (chosen) setDoubtStatus(chosen);
+                  }}
+                  background="transparent"
+                  activeColor="#18181B"
+                  inactiveColor="#71717A"
+                  dotColor="#3F4E42"
+                  size={8}
+                  arc={32}
+                  font={{
+                    fontFamily: '"Inter", system-ui, sans-serif',
+                    fontWeight: 600,
+                    fontSize: 13.5,
+                    letterSpacing: '-0.01em',
+                    lineHeight: '1.2em',
+                  }}
+                />
+              </div>
             </div>
 
             <button
               type="button"
-              onClick={() => setAskModalOpen(true)}
+              onClick={(e) => {
+                setComposerAnchorRect(e.currentTarget.getBoundingClientRect());
+                setAskModalOpen(true);
+              }}
               className="inline-flex items-center gap-1.5 rounded-full bg-[#3F4E42] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#324035] transition cursor-pointer"
             >
               <Plus className="h-3.5 w-3.5" />
@@ -826,12 +858,13 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
         </div>
       )}
 
-      {/* Share Experience Modal */}
-      <Modal
+      {/* Share Experience Liquid-Glass Composer */}
+      <GlassComposerPopover
         open={expModalOpen}
         onClose={() => setExpModalOpen(false)}
         title="Share Study Experience"
         subtitle="Help fellow students with exam prep, viva tips, or placement insights."
+        anchorRect={composerAnchorRect}
       >
         <form onSubmit={handleShareExperienceSubmit} className="space-y-3">
           <div className="flex flex-wrap gap-1.5">
@@ -888,14 +921,15 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
             </button>
           </div>
         </form>
-      </Modal>
+      </GlassComposerPopover>
 
-      {/* Ask Doubt Modal */}
-      <Modal
+      {/* Ask Doubt Liquid-Glass Composer */}
+      <GlassComposerPopover
         open={askModalOpen}
         onClose={() => setAskModalOpen(false)}
         title="Ask a Study Doubt"
         subtitle="Get clear explanations from SRM AP peers and seniors."
+        anchorRect={composerAnchorRect}
       >
         <form onSubmit={handleAskSubmit} className="space-y-3">
           <input
@@ -936,7 +970,7 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
             </button>
           </div>
         </form>
-      </Modal>
+      </GlassComposerPopover>
 
       <ShareSheetModal
         open={Boolean(sharePayload)}

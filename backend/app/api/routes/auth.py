@@ -6,6 +6,7 @@ from datetime import date, datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
@@ -200,8 +201,18 @@ def google_sign_in(body: GoogleSignInRequest, db: Session = Depends(get_db)):
             onboardingCompleted=False,
         )
         db.add(user)
-        db.commit()
-        db.refresh(user)
+        try:
+            db.commit()
+            db.refresh(user)
+        except IntegrityError:
+            db.rollback()
+            existing = db.query(User).filter(User.googleId == identity.google_id).first()
+            if existing is None:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Account conflict while completing Google Sign-In. Please retry.",
+                )
+            user = existing
     elif not user.googleId:
         user.googleId = identity.google_id
         db.commit()
@@ -366,3 +377,8 @@ def get_me(auth: AuthPayload = Depends(get_current_user_allow_suspended), db: Se
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found.")
 
     return {"user": _serialize_self_user(user)}
+
+
+@router.post("/logout")
+def logout(_auth: AuthPayload = Depends(get_current_user_allow_suspended)):
+    return {"ok": True}

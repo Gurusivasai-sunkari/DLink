@@ -104,7 +104,7 @@ def test_any_verified_google_account_and_onboarding_gate(p45_db, monkeypatch: py
         client.post(
             "/api/auth/college-email/request-code",
             headers=h1,
-            json={"collegeEmail": "student1@srmapu.edu.in"},
+            json={"collegeEmail": "student1@srmap.edu.in"},
         ).status_code
         == 404
     )
@@ -112,7 +112,7 @@ def test_any_verified_google_account_and_onboarding_gate(p45_db, monkeypatch: py
         client.post(
             "/api/auth/college-email/verify",
             headers=h1,
-            json={"collegeEmail": "student1@srmapu.edu.in", "code": "123456"},
+            json={"collegeEmail": "student1@srmap.edu.in", "code": "123456"},
         ).status_code
         == 404
     )
@@ -138,7 +138,7 @@ def test_any_verified_google_account_and_onboarding_gate(p45_db, monkeypatch: py
             "/api/auth/onboarding",
             headers=h1,
             json={
-                "collegeEmail": "student1@srmapu.edu.in",
+                "collegeEmail": "student1@srmap.edu.in",
                 "registrationNumber": "AP23110010101",
                 "officialName": "Student One Official",
                 "displayName": "StuOne",
@@ -153,7 +153,7 @@ def test_any_verified_google_account_and_onboarding_gate(p45_db, monkeypatch: py
             "/api/auth/onboarding",
             headers=h1,
             json={
-                "collegeEmail": "student1@srmapu.edu.in",
+                "collegeEmail": "student1@srmap.edu.in",
                 "registrationNumber": "AP23110010101",
                 "officialName": "Student One Official",
                 "displayName": "StuOne",
@@ -169,7 +169,7 @@ def test_any_verified_google_account_and_onboarding_gate(p45_db, monkeypatch: py
         "/api/auth/onboarding",
         headers=h1,
         json={
-            "collegeEmail": "student1@srmapu.edu.in",
+            "collegeEmail": "student1@srmap.edu.in",
             "registrationNumber": "AP23110010101",
             "officialName": "Student One Official",
             "displayName": "StuOne",
@@ -217,7 +217,7 @@ def test_any_verified_google_account_and_onboarding_gate(p45_db, monkeypatch: py
             "/api/auth/onboarding",
             headers=h2,
             json={
-                "collegeEmail": "student1@srmapu.edu.in",
+                "collegeEmail": "student1@srmap.edu.in",
                 "registrationNumber": "AP23110010102",
                 "officialName": "Student Two Official",
                 "displayName": "StuTwo",
@@ -232,7 +232,7 @@ def test_any_verified_google_account_and_onboarding_gate(p45_db, monkeypatch: py
             "/api/auth/onboarding",
             headers=h2,
             json={
-                "collegeEmail": "student2@srmapu.edu.in",
+                "collegeEmail": "student2@srmap.edu.in",
                 "registrationNumber": "AP23110010101",
                 "officialName": "Student Two Official",
                 "displayName": "StuTwo",
@@ -255,7 +255,7 @@ def test_admin_login_preserved_alongside_student_onboarding(p45_db):
         onboardingCompleted=True,
     )
     cmod = User(
-        email="cmod@srmapu.edu.in",
+        email="cmod@srmap.edu.in",
         displayName="Community Mod",
         handle="@cmod",
         role=UserRole.COMMUNITY_MODERATOR,

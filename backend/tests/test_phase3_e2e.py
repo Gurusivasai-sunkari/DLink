@@ -59,8 +59,8 @@ def e2e_db():
 
 def test_suspended_user_expired_invalid_and_role_enforcement(e2e_db):
     client = TestClient(fastapi_app)
-    active = User(email="act@srmapu.edu.in", displayName="Active", handle="@act", role=UserRole.STUDENT, onboardingCompleted=True)
-    admin = User(email="adm@srmapu.edu.in", displayName="Admin", handle="@adm", role=UserRole.ADMIN)
+    active = User(email="act@srmap.edu.in", displayName="Active", handle="@act", role=UserRole.STUDENT, onboardingCompleted=True)
+    admin = User(email="adm@srmap.edu.in", displayName="Admin", handle="@adm", role=UserRole.ADMIN)
     e2e_db.add_all([active, admin])
     e2e_db.commit()
     e2e_db.refresh(active)
@@ -115,7 +115,7 @@ def test_suspended_user_expired_invalid_and_role_enforcement(e2e_db):
 
 def test_media_complete_runs_image_processing_and_rejects_corrupt_images(e2e_db):
     client = TestClient(fastapi_app)
-    student = User(email="img@srmapu.edu.in", displayName="Img Student", handle="@img", role=UserRole.STUDENT, onboardingCompleted=True)
+    student = User(email="img@srmap.edu.in", displayName="Img Student", handle="@img", role=UserRole.STUDENT, onboardingCompleted=True)
     e2e_db.add(student)
     e2e_db.commit()
     e2e_db.refresh(student)
@@ -169,13 +169,13 @@ def test_full_student_anonymous_and_admin_e2e_workflows(e2e_db, monkeypatch: pyt
     client = TestClient(fastapi_app)
     monkeypatch.setattr(
         "app.integrations.authentication.google_oauth.get_settings",
-        lambda: SimpleNamespace(google_client_id="mock-google-client-id", allowed_email_domain="srmapu.edu.in"),
+        lambda: SimpleNamespace(google_client_id="mock-google-client-id", allowed_email_domain="srmap.edu.in"),
     )
     monkeypatch.setattr(
         "app.integrations.authentication.google_oauth.id_token.verify_oauth2_token",
         lambda token, _req, _aud: {
             "sub": "google-e2e-1",
-            "email": "e2e.student@srmapu.edu.in",
+            "email": "e2e.student@srmap.edu.in",
             "email_verified": True,
             "name": "E2E Student",
         },
@@ -198,7 +198,7 @@ def test_full_student_anonymous_and_admin_e2e_workflows(e2e_db, monkeypatch: pyt
     student_id = g_res.json()["user"]["id"]
     s_headers = {"Authorization": f"Bearer {g_res.json()['token']}"}
     assert client.post("/api/auth/onboarding", headers=s_headers, json={
-        "collegeEmail": "e2e.student@srmapu.edu.in",
+        "collegeEmail": "e2e.student@srmap.edu.in",
         "registrationNumber": "AP23110010999",
         "officialName": "E2E Official Name",
         "displayName": "E2E Student",

@@ -137,7 +137,7 @@ def _seed_users(db: Session) -> dict[str, User]:
         role=UserRole.ADMIN,
     )
     student1 = User(
-        email="aarav.s@srmapu.edu.in",
+        email="aarav.s@srmap.edu.in",
         googleId="google-aarav-1",
         displayName="Aarav Sharma",
         handle="@aarav.s",
@@ -147,7 +147,7 @@ def _seed_users(db: Session) -> dict[str, User]:
         onboardingCompleted=True,
     )
     student2 = User(
-        email="diya.k@srmapu.edu.in",
+        email="diya.k@srmap.edu.in",
         googleId="google-diya-2",
         displayName="Diya Krishnan",
         handle="@diya.k",
@@ -192,14 +192,14 @@ def test_unauthenticated_requests_rejected(client: TestClient):
 def test_google_auth_domain_and_verification(client: TestClient, db_session: Session, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(
         "app.integrations.authentication.google_oauth.get_settings",
-        lambda: SimpleNamespace(google_client_id="mock-google-client-id", allowed_email_domain="srmapu.edu.in"),
+        lambda: SimpleNamespace(google_client_id="mock-google-client-id", allowed_email_domain="srmap.edu.in"),
     )
 
     def fake_verify(token: str, _req, _audience: str):
         if token == "valid-srmap-token-123":
             return {
                 "sub": "sub-srmap-99",
-                "email": "student.new@srmapu.edu.in",
+                "email": "student.new@srmap.edu.in",
                 "email_verified": True,
                 "name": "New Student",
             }
@@ -212,7 +212,7 @@ def test_google_auth_domain_and_verification(client: TestClient, db_session: Ses
             }
         return {
             "sub": "sub-unverified-1",
-            "email": "unverified@srmapu.edu.in",
+            "email": "unverified@srmap.edu.in",
             "email_verified": False,
             "name": "Unverified",
         }
@@ -221,7 +221,7 @@ def test_google_auth_domain_and_verification(client: TestClient, db_session: Ses
 
     ok_res = client.post("/api/auth/google", json={"idToken": "valid-srmap-token-123"})
     assert ok_res.status_code == 200
-    assert ok_res.json()["user"]["email"] == "student.new@srmapu.edu.in"
+    assert ok_res.json()["user"]["email"] == "student.new@srmap.edu.in"
     assert ok_res.json()["user"]["role"] == "student"
     assert ok_res.json()["onboardingCompleted"] is False
 

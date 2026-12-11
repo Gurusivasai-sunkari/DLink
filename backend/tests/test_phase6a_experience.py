@@ -97,7 +97,7 @@ def test_any_verified_google_account_and_onboarding_gate(p6a_db, monkeypatch: py
         "/api/auth/onboarding",
         headers=headers,
         json={
-            "collegeEmail": "student.one@srmapu.edu.in",
+            "collegeEmail": "student.one@srmap.edu.in",
             "registrationNumber": "AP23110010991",
             "officialName": "Student Official One",
             "displayName": "CampusOne",
@@ -127,7 +127,7 @@ def test_account_switching_and_profile_privacy(p6a_db, monkeypatch: pytest.Monke
         "/api/auth/onboarding",
         headers=hdr_a,
         json={
-            "collegeEmail": "alpha@srmapu.edu.in",
+            "collegeEmail": "alpha@srmap.edu.in",
             "registrationNumber": "AP23110010992",
             "officialName": "Alpha Secret Official",
             "displayName": "AlphaPublic",
@@ -157,7 +157,7 @@ def test_account_switching_and_profile_privacy(p6a_db, monkeypatch: pytest.Monke
         "/api/auth/onboarding",
         headers=hdr_b,
         json={
-            "collegeEmail": "beta@srmapu.edu.in",
+            "collegeEmail": "beta@srmap.edu.in",
             "registrationNumber": "AP23110010993",
             "officialName": "Beta Secret Official",
             "displayName": "BetaPublic",
@@ -175,6 +175,6 @@ def test_account_switching_and_profile_privacy(p6a_db, monkeypatch: pytest.Monke
     feed_text = str(feed)
     assert "AlphaPublic" in feed_text
     assert "Alpha Secret Official" not in feed_text
-    assert "alpha@srmapu.edu.in" not in feed_text
+    assert "alpha@srmap.edu.in" not in feed_text
     assert "AP23110010992" not in feed_text
     assert "2004-08-21" not in feed_text

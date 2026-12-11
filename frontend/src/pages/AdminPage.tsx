@@ -338,7 +338,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
               type="search"
               value={studentQuery}
               onChange={(e) => setStudentQuery(e.target.value)}
-              placeholder="Search student by name, @srmapu.edu.in email, or registration number..."
+              placeholder="Search student by name, @srmap.edu.in email, or registration number..."
               className="w-full rounded-xl border border-[#E7E3DC] bg-white py-2.5 pl-10 pr-4 text-xs focus:border-[#526457] focus:outline-none"
             />
           </div>

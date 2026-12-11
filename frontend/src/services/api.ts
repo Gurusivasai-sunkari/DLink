@@ -94,9 +94,17 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     }
     // FastAPI validation errors return `detail` as an array.
     const detail = Array.isArray(data.detail)
-      ? data.detail.map((d: { msg?: string }) => d.msg).filter(Boolean).join(', ')
+      ? data.detail
+          .map((d: { msg?: string }) =>
+            typeof d.msg === 'string' ? d.msg.replace(/^Value error,\s*/i, '') : ''
+          )
+          .filter(Boolean)
+          .join('; ')
       : data.detail;
-    const message = data.error || detail;
+    const message =
+      data.error && data.error !== 'Invalid request payload.'
+        ? data.error
+        : detail || data.error;
     throw new ApiError(
       typeof message === 'string' && message ? message : `Request failed (${res.status})`,
       res.status
@@ -164,6 +172,9 @@ export const apiClient = {
   },
   getMe() {
     return request<{ user: UserProfile }>('/api/auth/me');
+  },
+  logout() {
+    return request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' });
   },
 
   // Users, Notifications & Appeals

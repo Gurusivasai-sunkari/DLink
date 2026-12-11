@@ -114,9 +114,16 @@ def create_fastapi_app() -> FastAPI:
             {"loc": list(err.get("loc", [])), "msg": err.get("msg"), "type": err.get("type")}
             for err in exc.errors()
         ]
+        parts: list[str] = []
+        for err in safe_errors:
+            loc = [str(x) for x in err["loc"] if x != "body"]
+            field = ".".join(loc)
+            msg = str(err.get("msg") or "Invalid value").removeprefix("Value error, ")
+            parts.append(f"{field}: {msg}" if field else msg)
+        summary = "; ".join(parts) if parts else "Invalid request payload."
         return JSONResponse(
             status_code=status.HTTP_400_BAD_REQUEST,
-            content={"error": "Invalid request payload.", "detail": safe_errors},
+            content={"error": summary, "detail": safe_errors},
         )
 
     @app.exception_handler(IntegrityError)
@@ -135,9 +142,13 @@ def create_fastapi_app() -> FastAPI:
 
     @app.get("/api/health", tags=["System"])
     def health_check():
-        if is_prod:
-            return {"ok": True, "service": "dlink-fastapi-backend"}
         database = check_database_readiness()
+        if is_prod:
+            return {
+                "ok": True,
+                "service": "dlink-fastapi-backend",
+                "database": database,
+            }
         storage = get_media_storage()
         return {
             "ok": True,

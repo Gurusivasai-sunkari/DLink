@@ -1,19 +1,26 @@
-import React, { useState } from 'react';
-import { ShieldCheck } from 'lucide-react';
+import React, { useRef, useState } from 'react';
+import { ArrowLeft } from 'lucide-react';
 import type { UserProfile } from '../types';
 import { apiClient } from '../services/api';
-import { DLinkLogo } from '../components/DLinkLogo';
 import { TermsModal } from '../components/TermsModal';
-import { Badge } from '../components/ui/Badge';
-import { Button } from '../components/ui/Button';
-import { Card } from '../components/ui/Card';
-import { Input } from '../components/ui/Input';
+import LabelInput from '../components/ui/LabelInput';
+import { GlassDateReel } from '../components/ui/GlassDateReel';
+import { LiquidCheckbox } from '../components/ui/LiquidCheckbox';
+import { GlassActionButton } from '../components/ui/GlassActionButton';
 
 interface OnboardingPageProps {
   user: UserProfile;
   onCompleted: (updatedUser: UserProfile) => void;
   onSignOut: () => void;
 }
+
+const INPUT_COLORS = {
+  text: '#18181B',
+  label: '#71717A',
+  line: 'rgba(24,24,27,0.16)',
+  focus: '#3F4E42',
+  error: '#DC2626',
+};
 
 export const OnboardingPage: React.FC<OnboardingPageProps> = ({
   user,
@@ -24,21 +31,28 @@ export const OnboardingPage: React.FC<OnboardingPageProps> = ({
   const [registrationNumber, setRegistrationNumber] = useState(
     user.registrationNumber || ''
   );
-  const [officialName, setOfficialName] = useState(user.officialName || '');
-  const [displayName, setDisplayName] = useState(user.displayName || '');
   const [dateOfBirth, setDateOfBirth] = useState(user.dateOfBirth || '');
+  const [officialName, setOfficialName] = useState(user.officialName || '');
+  const [displayName, setDisplayName] = useState('');
   const [termsAccepted, setTermsAccepted] = useState(false);
   const [termsOpen, setTermsOpen] = useState(false);
 
-  const [loading, setLoading] = useState(false);
+  const [submitStatus, setSubmitStatus] = useState<'idle' | 'loading' | 'success'>('idle');
   const [error, setError] = useState<string | null>(null);
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const regNoRef = useRef<HTMLInputElement | null>(null);
+  const dobRef = useRef<HTMLDivElement | null>(null);
+  const officialNameRef = useRef<HTMLInputElement | null>(null);
+  const displayNameRef = useRef<HTMLInputElement | null>(null);
+  const termsBtnRef = useRef<HTMLButtonElement | null>(null);
+
+  const submitRegistration = async () => {
+    if (submitStatus !== 'idle') return;
     setError(null);
 
+    const normalizedCollegeEmail = collegeEmail.trim().toLowerCase();
     if (
-      !collegeEmail.trim() ||
+      !normalizedCollegeEmail ||
       !registrationNumber.trim() ||
       !officialName.trim() ||
       !displayName.trim() ||
@@ -47,15 +61,19 @@ export const OnboardingPage: React.FC<OnboardingPageProps> = ({
       setError('All registration fields are mandatory.');
       return;
     }
+    if (!normalizedCollegeEmail.endsWith('@srmap.edu.in')) {
+      setError('College email must be an @srmap.edu.in address.');
+      return;
+    }
     if (!termsAccepted) {
       setError('You must accept the DLink Terms & Conditions and Community Guidelines.');
       return;
     }
 
-    setLoading(true);
+    setSubmitStatus('loading');
     try {
       const res = await apiClient.completeOnboarding({
-        collegeEmail: collegeEmail.trim(),
+        collegeEmail: normalizedCollegeEmail,
         registrationNumber: registrationNumber.trim(),
         officialName: officialName.trim(),
         displayName: displayName.trim(),
@@ -63,121 +81,163 @@ export const OnboardingPage: React.FC<OnboardingPageProps> = ({
         termsAccepted: true,
         termsVersion: 'v1.0',
       });
-      onCompleted(res.user);
+      setSubmitStatus('success');
+      window.setTimeout(() => {
+        onCompleted(res.user);
+      }, 550);
     } catch (err) {
+      setSubmitStatus('idle');
       setError(err instanceof Error ? err.message : 'Registration failed.');
-    } finally {
-      setLoading(false);
     }
   };
 
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    void submitRegistration();
+  };
+
   return (
-    <div className="min-h-screen bg-[#F5F2EC] flex items-center justify-center p-4 sm:p-6">
-      <Card padding="lg" className="w-full max-w-lg space-y-5">
-        <div className="flex items-center justify-between">
-          <DLinkLogo />
-          <Button variant="ghost" size="sm" onClick={onSignOut}>
-            Sign Out
-          </Button>
+    <div className="min-h-[100dvh] bg-[#F5F2EB] flex items-center justify-center px-3 py-5 sm:px-6">
+      <div className="w-full max-w-[440px] bg-white rounded-[28px] border border-black/[0.07] shadow-[0_12px_40px_rgba(24,24,27,0.06)] px-5 py-6 sm:px-8 sm:py-8 space-y-5">
+        {/* Top Header Bar */}
+        <div className="relative flex items-center justify-between h-9">
+          <button
+            type="button"
+            onClick={onSignOut}
+            aria-label="Go back"
+            className="w-9 h-9 rounded-full hover:bg-black/5 flex items-center justify-center text-[#18181B] transition cursor-pointer"
+          >
+            <ArrowLeft className="h-4 w-4" />
+          </button>
+
+          <span className="absolute left-1/2 -translate-x-1/2 text-[19px] font-extrabold tracking-tight text-[#18181B] select-none">
+            DLink
+          </span>
+
+          <div className="w-9" aria-hidden="true" />
         </div>
 
-        <div className="space-y-1.5">
-          <Badge variant="sage">
-            <ShieldCheck className="h-3.5 w-3.5" /> First-Time Student Registration
-          </Badge>
-          <h1 className="font-editorial text-2xl font-semibold text-[#20211F]">
-            Complete your DLink profile
+        {/* Title & Signed-in Pill */}
+        <div className="flex flex-col items-center text-center">
+          <h1 className="text-[22px] sm:text-[25px] font-bold tracking-tight text-[#18181B] leading-tight">
+            Complete your registration
           </h1>
-          <p className="text-xs text-[#77766F] leading-relaxed">
-            Signed in as <span className="font-semibold text-[#20211F]">{user.email}</span>.
-            Your official name, registration number, college email, and date of birth are kept private.
+          <p className="text-[13px] font-medium text-[#71717A] mt-1">
+            to enter in
           </p>
+          <div className="mt-3 inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#F5F2EB] text-[12px] text-[#52525B] max-w-full">
+            <span className="truncate">
+              Signed in as <span className="font-semibold text-[#18181B]">{user.email}</span>
+            </span>
+          </div>
         </div>
 
         {error && (
-          <div className="rounded-xl border border-[#E6C7BE] bg-[#FDF5F3] px-3.5 py-2.5 text-xs text-[#9E4735]">
+          <div
+            role="alert"
+            className="rounded-2xl border border-[#E6C7BE] bg-[#FDF5F3] px-3.5 py-2.5 text-xs text-[#9E4735]"
+          >
             {error}
           </div>
         )}
 
-        <form onSubmit={handleSubmit} className="space-y-4">
-          <Input
-            id="onboarding-college-email"
-            label="College Email"
-            type="email"
-            required
+        <form onSubmit={handleSubmit} className="space-y-2.5">
+          <LabelInput
+            label="College Email (Mandatory) · name@srmap.edu.in"
+            kind="email"
             value={collegeEmail}
-            onChange={(e) => setCollegeEmail(e.target.value)}
-            placeholder="name@srmapu.edu.in"
-            hint="Used for institutional contact only; no OTP verification required."
+            onChange={setCollegeEmail}
+            corner={14}
+            colors={INPUT_COLORS}
+            enterKeyHint="next"
+            onEnterPress={() => regNoRef.current?.focus()}
+            required
           />
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-            <Input
-              id="onboarding-reg-no"
-              label="Registration Number"
-              type="text"
-              required
-              value={registrationNumber}
-              onChange={(e) => setRegistrationNumber(e.target.value)}
-              placeholder="AP23110010..."
-            />
+          <LabelInput
+            inputRef={regNoRef}
+            label="Registration Number · e.g. AP25110010..."
+            kind="text"
+            value={registrationNumber}
+            onChange={setRegistrationNumber}
+            corner={14}
+            colors={INPUT_COLORS}
+            enterKeyHint="next"
+            onEnterPress={() => dobRef.current?.focus()}
+            required
+          />
 
-            <Input
-              id="onboarding-dob"
-              label="Date of Birth"
-              type="date"
-              required
+          <div className="pt-1">
+            <GlassDateReel
+              containerRef={dobRef}
               value={dateOfBirth}
-              onChange={(e) => setDateOfBirth(e.target.value)}
+              onChange={setDateOfBirth}
+              onEnterPress={() => officialNameRef.current?.focus()}
             />
           </div>
 
-          <Input
-            id="onboarding-official-name"
+          <LabelInput
+            inputRef={officialNameRef}
             label="Official Name (as in college portal)"
-            type="text"
-            required
+            kind="text"
             value={officialName}
-            onChange={(e) => setOfficialName(e.target.value)}
-            placeholder="Full portal name (kept private)"
-          />
-
-          <Input
-            id="onboarding-display-name"
-            label="Custom Display Name (public identity)"
-            type="text"
+            onChange={setOfficialName}
+            corner={14}
+            colors={INPUT_COLORS}
+            enterKeyHint="next"
+            onEnterPress={() => displayNameRef.current?.focus()}
             required
-            value={displayName}
-            onChange={(e) => setDisplayName(e.target.value)}
-            placeholder="How peers see you on DLink"
           />
 
-          <label className="flex items-start gap-2.5 rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] p-3.5 text-xs text-[#55544E] cursor-pointer">
-            <input
-              type="checkbox"
+          <LabelInput
+            inputRef={displayNameRef}
+            label="Custom Display Name (public identity)"
+            kind="text"
+            value={displayName}
+            onChange={setDisplayName}
+            corner={14}
+            colors={INPUT_COLORS}
+            enterKeyHint="done"
+            onEnterPress={() => {
+              if (termsAccepted) {
+                void submitRegistration();
+              } else {
+                termsBtnRef.current?.focus();
+              }
+            }}
+            required
+          />
+
+          <div className="pt-1.5">
+            <LiquidCheckbox
+              buttonRef={termsBtnRef}
               checked={termsAccepted}
-              onChange={(e) => setTermsAccepted(e.target.checked)}
-              className="mt-0.5 h-4 w-4 rounded border-[#D4CFC5] accent-[#526457]"
-            />
-            <span>
+              onChange={setTermsAccepted}
+              onEnterPress={() => {
+                if (termsAccepted) {
+                  void submitRegistration();
+                } else {
+                  setTermsAccepted(true);
+                }
+              }}
+            >
               I have read and agree to the{' '}
               <button
                 type="button"
                 onClick={() => setTermsOpen(true)}
-                className="font-semibold text-[#526457] underline cursor-pointer"
+                className="font-semibold text-[#3F4E42] underline cursor-pointer"
               >
                 DLink Terms &amp; Conditions and Community Guidelines
               </button>
               .
-            </span>
-          </label>
+            </LiquidCheckbox>
+          </div>
 
-          <Button type="submit" variant="primary" size="lg" loading={loading} className="w-full">
-            {loading ? 'Submitting Registration...' : 'Complete Registration'}
-          </Button>
+          <div className="pt-2">
+            <GlassActionButton status={submitStatus} type="submit" />
+          </div>
         </form>
-      </Card>
+      </div>
 
       <TermsModal open={termsOpen} onClose={() => setTermsOpen(false)} />
     </div>

@@ -11,6 +11,7 @@ export const GoogleSignInButton: React.FC<GoogleSignInButtonProps> = ({
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const [statusError, setStatusError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
   const [unconfiguredNotice, setUnconfiguredNotice] = useState(false);
 
   useEffect(() => {
@@ -22,11 +23,21 @@ export const GoogleSignInButton: React.FC<GoogleSignInButtonProps> = ({
       try {
         gsi.initialize({
           client_id: GOOGLE_CLIENT_ID,
-          callback: (resp: { credential?: string }) => {
-            if (resp?.credential) {
-              onCredential(resp.credential);
-            } else {
-              setStatusError('Google Sign-In did not return an ID token.');
+          callback: async (resp: { credential?: string }) => {
+            if (!resp?.credential) {
+              setStatusError('Google Sign-In was cancelled or did not return an ID token.');
+              return;
+            }
+            setStatusError(null);
+            setSubmitting(true);
+            try {
+              await onCredential(resp.credential);
+            } catch (err) {
+              setStatusError(
+                err instanceof Error ? err.message : 'Google Sign-In failed.'
+              );
+            } finally {
+              setSubmitting(false);
             }
           },
         });
@@ -111,8 +122,15 @@ export const GoogleSignInButton: React.FC<GoogleSignInButtonProps> = ({
   return (
     <div className="px-1 py-1">
       <div ref={containerRef} className="min-h-[36px] flex justify-center" />
+      {submitting && (
+        <p className="mt-1.5 text-[11px] text-[#77766F] text-center">
+          Signing in with Google...
+        </p>
+      )}
       {statusError && (
-        <p className="mt-1 text-[10px] text-rose-600 text-center">{statusError}</p>
+        <p role="alert" className="mt-1.5 text-[11px] text-rose-600 text-center">
+          {statusError}
+        </p>
       )}
     </div>
   );

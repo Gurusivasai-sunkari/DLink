@@ -1,10 +1,10 @@
 from logging.config import fileConfig
 
 from alembic import context
-from sqlalchemy import engine_from_config, pool
+from sqlalchemy import engine_from_config, pool, text
 
 from app.core.config import get_settings
-from app.database.session import Base, normalize_postgres_url
+from app.database.session import Base, build_postgres_connect_args, normalize_postgres_url
 import app.models  # noqa: F401 - register all SQLAlchemy models
 
 config = context.config
@@ -35,16 +35,34 @@ def run_migrations_offline() -> None:
 
 
 def run_migrations_online() -> None:
+    migration_url = get_migration_url()
     section = config.get_section(config.config_ini_section, {})
-    section["sqlalchemy.url"] = get_migration_url()
+    section["sqlalchemy.url"] = migration_url
+    connect_args = (
+        {}
+        if migration_url.startswith("sqlite")
+        else build_postgres_connect_args(migration_url)
+    )
     connectable = engine_from_config(
         section,
         prefix="sqlalchemy.",
         poolclass=pool.NullPool,
+        connect_args=connect_args,
     )
     with connectable.connect() as connection:
         context.configure(connection=connection, target_metadata=target_metadata)
         with context.begin_transaction():
+            if connection.dialect.name == "postgresql":
+                connection.execute(
+                    text(
+                        "CREATE TABLE IF NOT EXISTS alembic_version ("
+                        "version_num VARCHAR(64) NOT NULL, "
+                        "CONSTRAINT alembic_version_pkc PRIMARY KEY (version_num))"
+                    )
+                )
+                connection.execute(
+                    text("ALTER TABLE alembic_version ALTER COLUMN version_num TYPE VARCHAR(64)")
+                )
             context.run_migrations()
 
 

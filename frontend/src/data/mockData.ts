@@ -16,7 +16,7 @@ import type {
 
 export const CURRENT_USER: UserProfile = {
   id: 'u-me',
-  email: 'aarav.mehta@srmapu.edu.in',
+  email: 'aarav.mehta@srmap.edu.in',
   registrationNumber: 'AP23110010412',
   displayName: 'Aarav Mehta',
   role: 'student',
