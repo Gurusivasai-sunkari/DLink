@@ -27,13 +27,13 @@ interface PrimaryNavItem {
 
 /**
  * V1 Primary Navigation: Strictly 4 items.
- * Home, Communities, Study, Fun Zone.
+ * Home, Fun Zone, Study, Communities.
  */
 const PRIMARY_NAV: PrimaryNavItem[] = [
   { id: 'home', label: 'Home', icon: Home },
-  { id: 'communities', label: 'Communities', icon: Users },
-  { id: 'study-hub', label: 'Study', icon: BookOpen },
   { id: 'fun-zone', label: 'Fun Zone', icon: Gamepad2 },
+  { id: 'study-hub', label: 'Study', icon: BookOpen },
+  { id: 'communities', label: 'Communities', icon: Users },
 ];
 
 interface AppLayoutProps {
@@ -283,6 +283,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
             {PRIMARY_NAV.map((item) => {
               const Icon = item.icon;
               const active = activeSection === item.id;
+              const isFunZone = item.id === 'fun-zone';
               return (
                 <button
                   key={item.id}
@@ -291,25 +292,42 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
                   className={cn(
                     'relative flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium transition',
                     active
-                      ? 'text-[#20211F] font-semibold'
+                      ? isFunZone
+                        ? 'text-rose-700 font-semibold'
+                        : 'text-[#20211F] font-semibold'
                       : 'text-[#55544E] hover:bg-white hover:text-[#20211F]'
                   )}
                 >
                   {active && (
                     <motion.span
                       layoutId="desktop-nav-active"
-                      className="absolute inset-0 rounded-xl bg-white border border-[#E7E3DC] shadow-xs"
+                      className={cn(
+                        'absolute inset-0 rounded-xl border shadow-xs',
+                        isFunZone
+                          ? 'bg-gradient-to-r from-amber-50/95 via-rose-50/90 to-violet-50/95 border-rose-200/80'
+                          : 'bg-white border-[#E7E3DC]'
+                      )}
                       transition={{ type: 'spring', stiffness: 380, damping: 30 }}
                     />
                   )}
                   <Icon
                     className={cn(
                       'relative z-10 h-[18px] w-[18px] shrink-0',
-                      active ? 'text-[#526457]' : 'text-[#77766F]'
+                      active
+                        ? isFunZone
+                          ? 'text-rose-500'
+                          : 'text-[#526457]'
+                        : 'text-[#77766F]'
                     )}
                     strokeWidth={active ? 2.2 : 1.9}
                   />
                   <span className="relative z-10 truncate">{item.label}</span>
+                  {active && isFunZone && (
+                    <span
+                      className="relative z-10 ml-auto h-2 w-2 rounded-full bg-gradient-to-tr from-amber-500 via-rose-500 to-violet-500 shadow-xs"
+                      aria-hidden="true"
+                    />
+                  )}
                 </button>
               );
             })}
@@ -365,6 +383,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
           {PRIMARY_NAV.map((item) => {
             const Icon = item.icon;
             const active = activeSection === item.id;
+            const isFunZone = item.id === 'fun-zone';
             return (
               <button
                 key={item.id}
@@ -372,20 +391,37 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
                 onClick={() => handleNavClick(item.id)}
                 className={cn(
                   'relative flex flex-col items-center justify-center gap-1 rounded-xl text-[11px] font-medium transition active:scale-95',
-                  active ? 'text-[#20211F] font-semibold' : 'text-[#77766F]'
+                  active
+                    ? isFunZone
+                      ? 'text-rose-600 font-semibold'
+                      : 'text-[#20211F] font-semibold'
+                    : 'text-[#77766F]'
                 )}
               >
                 {active && (
                   <motion.span
                     layoutId="mobile-nav-pill"
-                    className="absolute top-1 h-1 w-8 rounded-full bg-[#526457]"
+                    className={cn(
+                      'absolute top-1 h-1 w-8 rounded-full',
+                      isFunZone
+                        ? 'bg-gradient-to-r from-amber-500 via-rose-500 to-violet-500'
+                        : 'bg-[#526457]'
+                    )}
                     transition={{ type: 'spring', stiffness: 420, damping: 32 }}
                   />
                 )}
-                <Icon
-                  className="h-5 w-5"
-                  strokeWidth={active ? 2.3 : 1.85}
-                />
+                <span className="relative inline-flex items-center justify-center">
+                  <Icon
+                    className={cn('h-5 w-5', active && isFunZone && 'text-rose-500')}
+                    strokeWidth={active ? 2.3 : 1.85}
+                  />
+                  {active && isFunZone && (
+                    <span
+                      className="absolute -right-1.5 -top-0.5 h-2 w-2 rounded-full bg-gradient-to-tr from-amber-500 via-rose-500 to-violet-500 ring-2 ring-white"
+                      aria-hidden="true"
+                    />
+                  )}
+                </span>
                 <span className="leading-none">{item.label}</span>
               </button>
             );

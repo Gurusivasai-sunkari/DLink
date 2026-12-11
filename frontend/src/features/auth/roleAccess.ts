@@ -23,9 +23,9 @@ const STAFF_ROLES: UserRole[] = [
 
 export const ROLE_ROUTES: RoleRoutePolicy[] = [
   { section: 'home', path: '/home', allowedRoles: ALL_ROLES },
-  { section: 'communities', path: '/communities', allowedRoles: ALL_ROLES },
-  { section: 'study-hub', path: '/study-hub', allowedRoles: ALL_ROLES },
   { section: 'fun-zone', path: '/fun-zone', allowedRoles: ALL_ROLES },
+  { section: 'study-hub', path: '/study-hub', allowedRoles: ALL_ROLES },
+  { section: 'communities', path: '/communities', allowedRoles: ALL_ROLES },
   { section: 'saved', path: '/saved', allowedRoles: ALL_ROLES },
   { section: 'profile', path: '/profile', allowedRoles: ALL_ROLES },
   { section: 'notifications', path: '/notifications', allowedRoles: ALL_ROLES },

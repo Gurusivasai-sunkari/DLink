@@ -11,6 +11,7 @@ import {
   HelpCircle,
   Plus,
   Search,
+  Share2,
 } from 'lucide-react';
 import type {
   StudyCategory,
@@ -23,6 +24,8 @@ import {
   IdentitySelectorPill,
 } from '../anonymous-system/IdentityBadge';
 import { Modal } from '../../components/Modal';
+import { ShareSheetModal } from '../../components/ShareSheetModal';
+import { sharePost, type SharePayload } from '../../utils/share';
 import { cn } from '../../utils/cn';
 
 type StudyTab = 'doubts' | 'notes';
@@ -100,6 +103,14 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
   const [doubtAnon, setDoubtAnon] = useState(user.defaultAnonymous);
 
   const [previewNote, setPreviewNote] = useState<StudyNote | null>(null);
+  const [sharePayload, setSharePayload] = useState<SharePayload | null>(null);
+
+  const handleTriggerShare = async (payload: SharePayload) => {
+    const outcome = await sharePost(payload);
+    if (outcome === 'fallback') {
+      setSharePayload(payload);
+    }
+  };
   const [shareNoteOpen, setShareNoteOpen] = useState(false);
   const [noteTitle, setNoteTitle] = useState('');
   const [noteSubjInput, setNoteSubjInput] = useState('Data Structures');
@@ -361,13 +372,30 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
                     <span className="text-[#77766F] font-medium">
                       {doubt.answers.length} {doubt.answers.length === 1 ? 'answer' : 'answers'}
                     </span>
-                    <button
-                      type="button"
-                      onClick={() => setExpandedDoubtId(expanded ? null : doubt.id)}
-                      className="font-semibold text-[#526457] hover:underline"
-                    >
-                      {expanded ? 'Hide Thread' : 'View / Answer'}
-                    </button>
+                    <div className="flex items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleTriggerShare({
+                            title: `${doubt.subject}: ${doubt.title}`,
+                            text: doubt.details.slice(0, 140),
+                            url: `${window.location.origin}/study-hub?doubt=${encodeURIComponent(doubt.id)}`,
+                          })
+                        }
+                        className="inline-flex items-center gap-1 text-[#77766F] hover:text-[#20211F] transition"
+                        aria-label="Share doubt"
+                      >
+                        <Share2 className="h-3.5 w-3.5" />
+                        <span>Share</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setExpandedDoubtId(expanded ? null : doubt.id)}
+                        className="font-semibold text-[#526457] hover:underline"
+                      >
+                        {expanded ? 'Hide Thread' : 'View / Answer'}
+                      </button>
+                    </div>
                   </div>
 
                   {expanded && (
@@ -582,6 +610,21 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
                       className="inline-flex items-center gap-1 rounded-xl bg-[#526457] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#435348]"
                     >
                       <Download className="h-3.5 w-3.5" /> Get
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleTriggerShare({
+                          title: `${note.subject}: ${note.title}`,
+                          text: note.description.slice(0, 140),
+                          url: `${window.location.origin}/study-hub?note=${encodeURIComponent(note.id)}`,
+                        })
+                      }
+                      className="rounded-xl border border-[#E7E3DC] p-1.5 text-[#77766F] hover:text-[#20211F] hover:bg-[#F5F2EC]"
+                      title="Share note"
+                      aria-label="Share note"
+                    >
+                      <Share2 className="h-3.5 w-3.5" />
                     </button>
                     <button
                       type="button"
@@ -806,6 +849,12 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
           </div>
         </form>
       </Modal>
+
+      <ShareSheetModal
+        open={Boolean(sharePayload)}
+        payload={sharePayload}
+        onClose={() => setSharePayload(null)}
+      />
     </div>
   );
 };
