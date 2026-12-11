@@ -4,7 +4,6 @@ import {
   useReducedMotion,
   useScroll,
   useTransform,
-  type MotionValue,
 } from 'framer-motion';
 import {
   CheckCircle2,
@@ -673,7 +672,7 @@ const STACKING_CARDS: StackingCardConfig[] = [
     description:
       'Share honest opinions, run live hostel polls, and join threaded campus discussions—filtered by Trending, Latest, and Opinions without noisy algorithms.',
     pills: ['Trending', 'Latest', 'Opinions', 'Anonymous'],
-    stickyTop: 96,
+    stickyTop: 28,
     background: '#EBEBED',
     textColor: '#0A0A0A',
     hairlineColor: 'rgba(0,0,0,0.12)',
@@ -689,7 +688,7 @@ const STACKING_CARDS: StackingCardConfig[] = [
     description:
       'Dedicated spaces for Vedavati, Ganga, Brahmaputra, CSE, and student clubs—complete with sub-channels for General, Announcements, Lost & Found, Food & Mess, and Events.',
     pills: ['Vedavati', 'Ganga', 'Brahmaputra', 'CSE & Clubs'],
-    stickyTop: 112,
+    stickyTop: 44,
     background: '#DCDCE0',
     textColor: '#0A0A0A',
     hairlineColor: 'rgba(0,0,0,0.12)',
@@ -705,7 +704,7 @@ const STACKING_CARDS: StackingCardConfig[] = [
     description:
       'Unwind between classes with daily Campus Memes, head-to-head Poll Battles, and Guess the Campus Spot challenges built for student culture.',
     pills: ['Meme of the Day', 'Poll Battles', 'Guess the Campus Spot'],
-    stickyTop: 128,
+    stickyTop: 60,
     background: '#161619',
     textColor: '#FFFFFF',
     hairlineColor: 'rgba(255,255,255,0.14)',
@@ -721,7 +720,7 @@ const STACKING_CARDS: StackingCardConfig[] = [
     description:
       'Your college email and registration details stay strictly private behind a custom display name, backed by fair 3-Slip student moderation and transparent appeals.',
     pills: ['Private Reg Details', 'Custom Display Name', '3-Slip Moderation'],
-    stickyTop: 144,
+    stickyTop: 76,
     background: '#0A0A0A',
     textColor: '#FFFFFF',
     hairlineColor: 'rgba(255,255,255,0.14)',
@@ -736,7 +735,8 @@ interface StickyCardProps {
   card: StackingCardConfig;
   index: number;
   total: number;
-  scrollYProgress: MotionValue<number>;
+  wrapperRef: React.RefObject<HTMLDivElement | null>;
+  nextWrapperRef?: React.RefObject<HTMLDivElement | null>;
   prefersReducedMotion: boolean | null;
   onGetStarted?: () => void;
 }
@@ -745,30 +745,38 @@ const StickyCard: React.FC<StickyCardProps> = ({
   card,
   index,
   total,
-  scrollYProgress,
+  wrapperRef,
+  nextWrapperRef,
   prefersReducedMotion,
   onGetStarted,
 }) => {
   const isLast = index === total - 1;
-  const start = index * 0.25 + 0.04;
-  const end = Math.min(1, start + 0.24);
+
+  const { scrollYProgress: coverProgress } = useScroll({
+    target: isLast ? wrapperRef : nextWrapperRef,
+    offset: isLast ? ['end 95%', 'end 25%'] : ['start 95%', 'start 15%'],
+  });
 
   const scale = useTransform(
-    scrollYProgress,
-    [start, end],
-    prefersReducedMotion || isLast ? [1, 1] : [1, 0.94]
+    coverProgress,
+    [0, 1],
+    prefersReducedMotion ? [1, 1] : [1, 0.95]
   );
 
-  const filter = useTransform(
-    scrollYProgress,
-    [start, end],
-    prefersReducedMotion || isLast
-      ? ['brightness(1) blur(0px)', 'brightness(1) blur(0px)']
-      : ['brightness(1) blur(0px)', 'brightness(0.88) blur(2px)']
+  const dimOpacity = useTransform(
+    coverProgress,
+    [0, 1],
+    prefersReducedMotion || isLast ? [0, 0] : [0, 0.18]
+  );
+
+  const cardOpacity = useTransform(
+    coverProgress,
+    [0, 1],
+    prefersReducedMotion || !isLast ? [1, 1] : [1, 0]
   );
 
   return (
-    <div className={isLast ? 'min-h-[82vh]' : 'min-h-[88vh]'}>
+    <div ref={wrapperRef} className="min-h-[135vh]">
       <div
         className="sticky"
         style={{
@@ -779,18 +787,24 @@ const StickyCard: React.FC<StickyCardProps> = ({
         <motion.article
           style={{
             scale,
-            filter,
+            opacity: cardOpacity,
             backgroundColor: card.background,
             color: card.textColor,
             border: card.borderColor,
             transformOrigin: 'top center',
-            willChange: 'transform, filter',
+            willChange: 'transform, opacity',
           }}
-          className="mx-auto flex min-h-[82vh] w-full max-w-7xl flex-col justify-between rounded-[32px] p-6 shadow-[0_28px_80px_-24px_rgba(0,0,0,0.42)] sm:p-10 lg:p-12"
+          className="relative mx-auto flex min-h-[82vh] w-full max-w-7xl flex-col justify-between overflow-hidden rounded-[32px] p-6 shadow-[0_28px_80px_-24px_rgba(0,0,0,0.42)] sm:p-10 lg:p-12"
         >
+          <motion.div
+            aria-hidden="true"
+            style={{ opacity: dimOpacity }}
+            className="pointer-events-none absolute inset-0 z-30 rounded-[32px] bg-black"
+          />
+
           {/* Top Bar */}
           <div
-            className="flex items-center justify-between gap-4 pb-5"
+            className="relative z-10 flex items-center justify-between gap-4 pb-5"
             style={{ borderBottom: `1px solid ${card.hairlineColor}` }}
           >
             <span className="font-mono text-[11px] font-medium uppercase tracking-[0.2em] opacity-75">
@@ -805,7 +819,7 @@ const StickyCard: React.FC<StickyCardProps> = ({
           </div>
 
           {/* 2-Column Content-Rich Layout */}
-          <div className="my-auto grid grid-cols-1 items-center gap-8 py-6 lg:grid-cols-12 lg:gap-12">
+          <div className="relative z-10 my-auto grid grid-cols-1 items-center gap-8 py-6 lg:grid-cols-12 lg:gap-12">
             {/* Left: Number + Editorial Copy + Pills */}
             <div className="flex flex-col justify-between lg:col-span-5">
               <span className="block text-6xl font-semibold leading-none tracking-tighter sm:text-7xl lg:text-8xl">
@@ -851,17 +865,21 @@ export const StickyStackingShowcase: React.FC<StickyStackingShowcaseProps> = ({
   sectionRef,
   onGetStarted,
 }) => {
-  const stackRef = useRef<HTMLDivElement>(null);
+  const wrapperRef0 = useRef<HTMLDivElement>(null);
+  const wrapperRef1 = useRef<HTMLDivElement>(null);
+  const wrapperRef2 = useRef<HTMLDivElement>(null);
+  const wrapperRef3 = useRef<HTMLDivElement>(null);
+  const wrapperRefs = [wrapperRef0, wrapperRef1, wrapperRef2, wrapperRef3];
   const prefersReducedMotion = useReducedMotion();
 
   const { scrollYProgress: sectionProgress } = useScroll({
     target: sectionRef,
-    offset: ['start 75%', 'end 35%'],
+    offset: ['start 85%', 'end 20%'],
   });
 
   const headerTextColor = useTransform(
     sectionProgress,
-    [0, 0.09, 0.18, 0.82, 0.91, 1],
+    [0, 0.04, 0.09, 0.86, 0.94, 1],
     prefersReducedMotion
       ? ['#0A0A0A', '#0A0A0A', '#0A0A0A', '#0A0A0A', '#0A0A0A', '#0A0A0A']
       : ['#FFFFFF', '#A1A1AA', '#0A0A0A', '#0A0A0A', '#A1A1AA', '#FFFFFF']
@@ -869,22 +887,17 @@ export const StickyStackingShowcase: React.FC<StickyStackingShowcaseProps> = ({
 
   const headerSubColor = useTransform(
     sectionProgress,
-    [0, 0.09, 0.18, 0.82, 0.91, 1],
+    [0, 0.04, 0.09, 0.86, 0.94, 1],
     prefersReducedMotion
       ? ['#52525B', '#52525B', '#52525B', '#52525B', '#52525B', '#52525B']
       : ['#A1A1AA', '#71717A', '#52525B', '#52525B', '#71717A', '#A1A1AA']
   );
 
-  const { scrollYProgress: stackProgress } = useScroll({
-    target: stackRef,
-    offset: ['start 120px', 'end end'],
-  });
-
   return (
     <section
       ref={sectionRef}
       id="how-dlink-works"
-      className="relative w-full bg-transparent overflow-x-clip px-4 pt-10 pb-4 sm:px-6 md:pt-14 md:pb-6"
+      className="relative w-full bg-transparent overflow-x-clip px-4 pt-10 pb-0 sm:px-6 md:pt-14 md:pb-0"
     >
       <div className="mx-auto max-w-7xl">
         {/* Eyebrow Row */}
@@ -904,7 +917,15 @@ export const StickyStackingShowcase: React.FC<StickyStackingShowcaseProps> = ({
               className="text-4xl font-bold leading-[1.04] tracking-tight sm:text-5xl md:text-6xl"
             >
               A calm space for{' '}
-              <span className="font-serif italic font-normal text-[#71717A]">
+              <span
+                style={{
+                  background:
+                    'linear-gradient(135deg, #F87171 0%, #DC2626 55%, #7F1D1D 100%)',
+                  WebkitBackgroundClip: 'text',
+                  WebkitTextFillColor: 'transparent',
+                  fontStyle: 'normal',
+                }}
+              >
                 real
               </span>{' '}
               campus life.
@@ -921,18 +942,16 @@ export const StickyStackingShowcase: React.FC<StickyStackingShowcaseProps> = ({
           </div>
         </div>
 
-        {/* 4 Full-Viewport Content-Rich Sticky Stacking Cards */}
-        <div
-          ref={stackRef}
-          className="relative mt-12 min-h-[340vh] pb-0 sm:mt-14 md:pb-0"
-        >
+        {/* 4 Full-Viewport Content-Rich Sticky Stacking Cards (~540vh runway) */}
+        <div className="relative mt-12 min-h-[540vh] pb-0 sm:mt-14 md:pb-0">
           {STACKING_CARDS.map((card, index) => (
             <StickyCard
               key={card.number}
               card={card}
               index={index}
               total={STACKING_CARDS.length}
-              scrollYProgress={stackProgress}
+              wrapperRef={wrapperRefs[index]}
+              nextWrapperRef={wrapperRefs[index + 1]}
               prefersReducedMotion={prefersReducedMotion}
               onGetStarted={onGetStarted}
             />

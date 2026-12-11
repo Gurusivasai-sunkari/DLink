@@ -7,7 +7,6 @@ import {
   Gamepad2,
   Home,
   LogOut,
-  Search,
   Settings,
   Shield,
   User,
@@ -16,6 +15,7 @@ import {
 import type { NavSection, UserProfile } from '../types';
 import { DLinkLogo } from '../components/DLinkLogo';
 import { GoogleSignInButton } from '../components/GoogleSignInButton';
+import GooeySearch from '../components/ui/GooeySearch';
 import { isAdminRole } from '../features/auth/roleAccess';
 import { cn } from '../utils/cn';
 
@@ -27,13 +27,13 @@ interface PrimaryNavItem {
 
 /**
  * V1 Primary Navigation: Strictly 4 items.
- * Home, Fun Zone, Study, Communities.
+ * Home, Communities, Study, Fun Zone.
  */
 const PRIMARY_NAV: PrimaryNavItem[] = [
   { id: 'home', label: 'Home', icon: Home },
-  { id: 'fun-zone', label: 'Fun Zone', icon: Gamepad2 },
-  { id: 'study-hub', label: 'Study', icon: BookOpen },
   { id: 'communities', label: 'Communities', icon: Users },
+  { id: 'study-hub', label: 'Study', icon: BookOpen },
+  { id: 'fun-zone', label: 'Fun Zone', icon: Gamepad2 },
 ];
 
 interface AppLayoutProps {
@@ -42,6 +42,8 @@ interface AppLayoutProps {
   user: UserProfile;
   unreadNotifications: number;
   savedCount: number;
+  searchQuery?: string;
+  onSearchChange?: (query: string) => void;
   isAuthenticated?: boolean;
   isDemoMode?: boolean;
   onGoogleSignIn?: (idToken: string) => Promise<void> | void;
@@ -55,6 +57,8 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
   user,
   unreadNotifications,
   savedCount,
+  searchQuery = '',
+  onSearchChange,
   isAuthenticated = false,
   isDemoMode = false,
   onGoogleSignIn,
@@ -62,7 +66,20 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
   children,
 }) => {
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const [searchExpanded, setSearchExpanded] = useState(false);
+  const [isDesktop, setIsDesktop] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 768 : false
+  );
   const profileMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const mq = window.matchMedia?.('(min-width: 768px)');
+    if (!mq) return;
+    const sync = () => setIsDesktop(mq.matches);
+    sync();
+    mq.addEventListener('change', sync);
+    return () => mq.removeEventListener('change', sync);
+  }, []);
 
   const isStaff = isAdminRole(user.role);
 
@@ -85,36 +102,93 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
     setProfileMenuOpen(false);
   };
 
+  const searchPlaceholder =
+    activeSection === 'communities'
+      ? 'Search communities...'
+      : activeSection === 'study-hub'
+        ? 'Search doubts & notes...'
+        : 'Search DLink';
+
+  const centerTitle =
+    activeSection === 'communities'
+      ? 'Communities'
+      : activeSection === 'study-hub'
+        ? 'Study Hub'
+        : null;
+
   return (
     <div className="min-h-screen bg-[#F5F2EC] text-[#20211F] flex flex-col">
       {/* Sticky Top Header */}
-      <header className="sticky top-0 z-30 border-b border-[#E7E3DC] bg-[#F5F2EC]/90 backdrop-blur-md">
-        <div className="mx-auto flex h-14 max-w-5xl items-center justify-between px-4">
-          <button
-            type="button"
-            onClick={() => handleNavClick('home')}
-            className="text-left focus:outline-none"
-            aria-label="Go to DLink Home"
-          >
-            <DLinkLogo />
-          </button>
-
-          {/* Secondary Header Actions */}
-          <div className="flex items-center gap-1.5">
+      <header className="sticky top-0 z-30 border-b border-[#E7E3DC] bg-[#F5F2EC]/95 backdrop-blur-md">
+        <div className="relative mx-auto flex h-14 max-w-5xl items-center justify-between gap-2 px-4">
+          {/* Left: Circular 'D' logo (mobile) / DLinkLogo (md+) + Contextual GooeySearch */}
+          <div className="z-10 flex min-w-0 items-center gap-2">
             <button
               type="button"
-              onClick={() => handleNavClick('search')}
-              className={cn(
-                'flex h-9 w-9 items-center justify-center rounded-xl transition',
-                activeSection === 'search'
-                  ? 'bg-[#EDF1EE] text-[#526457]'
-                  : 'text-[#77766F] hover:bg-white hover:text-[#20211F]'
-              )}
-              aria-label="Search"
-              title="Search"
+              onClick={() => handleNavClick('home')}
+              className="inline-flex shrink-0 items-center justify-center text-left focus:outline-none"
+              aria-label="Go to DLink Home"
             >
-              <Search className="h-[18px] w-[18px]" strokeWidth={2} />
+              <span className="flex md:hidden h-9 w-9 items-center justify-center rounded-full bg-[#20211F] font-display text-base font-bold leading-none text-white">
+                D
+              </span>
+              <span className="hidden md:inline-flex items-center">
+                <DLinkLogo />
+              </span>
             </button>
+
+            <div className="flex min-w-0 items-center overflow-visible">
+              <GooeySearch
+                placeholder={searchPlaceholder}
+                background="transparent"
+                fill="#FFFFFF"
+                borderColor="rgba(24, 24, 27, 0.12)"
+                iconColor="#27272A"
+                textColor="#18181B"
+                placeholderColor="rgba(24, 24, 27, 0.45)"
+                barHeight={36}
+                width={isDesktop ? 260 : 210}
+                gap={8}
+                value={searchQuery}
+                onOpenChange={setSearchExpanded}
+                onValueChange={(val) => {
+                  onSearchChange?.(val);
+                  if (
+                    activeSection !== 'search' &&
+                    activeSection !== 'communities' &&
+                    activeSection !== 'study-hub' &&
+                    val.trim().length > 0
+                  ) {
+                    onNavigate('search');
+                  }
+                }}
+                onSubmit={(val) => {
+                  onSearchChange?.(val);
+                  if (
+                    activeSection !== 'communities' &&
+                    activeSection !== 'study-hub'
+                  ) {
+                    handleNavClick('search');
+                  }
+                }}
+              />
+            </div>
+          </div>
+
+          {/* Center Tab Title (Communities / Study Hub) */}
+          {centerTitle && (
+            <h1
+              className={cn(
+                'pointer-events-none absolute left-1/2 -translate-x-1/2 text-[17px] font-bold tracking-tight text-[#18181B] transition-opacity duration-150',
+                searchExpanded ? 'max-[420px]:opacity-0' : 'opacity-100'
+              )}
+            >
+              {centerTitle}
+            </h1>
+          )}
+
+          {/* Right Group */}
+          <div className="z-10 flex shrink-0 items-center gap-2.5">
 
             <button
               type="button"
@@ -155,7 +229,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
             )}
 
             {/* User Profile Avatar Pill + Dropdown */}
-            <div className="relative pl-1" ref={profileMenuRef}>
+            <div className="relative flex items-center" ref={profileMenuRef}>
               <button
                 type="button"
                 onClick={() => setProfileMenuOpen((v) => !v)}
@@ -163,7 +237,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
                 aria-haspopup="menu"
                 aria-label="Open profile menu"
                 className={cn(
-                  'flex items-center gap-2 rounded-full border p-0.5 sm:pr-2.5 transition',
+                  'inline-flex h-9 items-center gap-2 rounded-full border p-0 sm:p-0.5 sm:pr-2.5 transition',
                   profileMenuOpen
                     ? 'border-[#526457] bg-[#EDF1EE]'
                     : 'border-[#E7E3DC] bg-white hover:border-[#D4CFC5]'
@@ -171,7 +245,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
               >
                 <span
                   className={cn(
-                    'flex h-8 w-8 items-center justify-center rounded-full font-display text-xs font-bold',
+                    'flex h-9 w-9 sm:h-8 sm:w-8 items-center justify-center rounded-full font-display text-xs font-bold leading-none',
                     user.avatarColor
                   )}
                 >

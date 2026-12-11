@@ -40,6 +40,7 @@ import {
   canAccessSection,
   getPathForSection,
   isAdminRole,
+  parsePostIdFromLocation,
   parseSectionFromLocation,
 } from './features/auth/roleAccess';
 import { checkContentModeration } from './utils/moderationEngine';
@@ -83,6 +84,9 @@ const OnboardingPage = lazy(() =>
 );
 const ProfilePage = lazy(() =>
   import('./pages/ProfilePage').then((m) => ({ default: m.ProfilePage }))
+);
+const PostDetailPage = lazy(() =>
+  import('./pages/PostDetailPage').then((m) => ({ default: m.PostDetailPage }))
 );
 const SearchPage = lazy(() => import('./pages/SearchPage').then((m) => ({ default: m.SearchPage })));
 const NotificationsPage = lazy(() =>
@@ -195,6 +199,24 @@ function insertNestedReply(
   });
 }
 
+function replaceCommentIdRecursive(
+  comments: PostComment[],
+  tempId: string,
+  realId: string,
+  moderationStatus: ModerationStatus
+): PostComment[] {
+  return comments.map((c) => {
+    const nextReplies =
+      c.replies && c.replies.length > 0
+        ? replaceCommentIdRecursive(c.replies, tempId, realId, moderationStatus)
+        : c.replies;
+    if (c.id === tempId) {
+      return { ...c, id: realId, moderationStatus, replies: nextReplies };
+    }
+    return nextReplies !== c.replies ? { ...c, replies: nextReplies } : c;
+  });
+}
+
 function toggleCommentLikeRecursive(
   comments: PostComment[],
   commentId: string,
@@ -226,6 +248,12 @@ export function App() {
   const demoEnabled = isDemoModeEnabled();
   const [demoActive, setDemoActive] = useState(false);
   const [shareSheetPayload, setShareSheetPayload] = useState<SharePayload | null>(null);
+  const [activePostId, setActivePostId] = useState<string | null>(() =>
+    parsePostIdFromLocation()
+  );
+  const feedScrollYRef = useRef<number>(0);
+  const previousFeedSectionRef = useRef<NavSection>('home');
+  const activeSectionRef = useRef<NavSection>('home');
   const [sessionRole, setSessionRole] = useState<UserRole>(() =>
     mockAuthService.getInitialRole()
   );
@@ -607,8 +635,13 @@ export function App() {
         ? section
         : 'access-denied';
 
+      const prevSection = activeSectionRef.current;
+      activeSectionRef.current = targetSection;
       setActiveSection(targetSection);
       setSubTabHint(targetSection === 'access-denied' ? undefined : subTab);
+      if (targetSection !== prevSection && targetSection !== 'search') {
+        setSearchQuery('');
+      }
       if (targetSection !== 'profile') {
         setViewingStudent(null);
       }
@@ -616,7 +649,9 @@ export function App() {
       const targetPath =
         targetSection === 'access-denied'
           ? '/access-denied'
-          : getPathForSection(targetSection);
+          : targetSection === 'post-detail' && activePostId
+            ? `/posts/${encodeURIComponent(activePostId)}`
+            : getPathForSection(targetSection);
       if (window.location.pathname !== targetPath) {
         if (replaceHistory) {
           window.history.replaceState(null, '', targetPath);
@@ -626,15 +661,68 @@ export function App() {
       }
       window.scrollTo({ top: 0, behavior: 'smooth' });
     },
+    [activePostId]
+  );
+
+  const openPostDetail = useCallback(
+    (postId: string) => {
+      if (activeSectionRef.current !== 'post-detail') {
+        feedScrollYRef.current = window.scrollY;
+        previousFeedSectionRef.current = activeSectionRef.current;
+      }
+      activeSectionRef.current = 'post-detail';
+      setActivePostId(postId);
+      setActiveSection('post-detail');
+      const targetPath = `/posts/${encodeURIComponent(postId)}`;
+      if (window.location.pathname !== targetPath) {
+        window.history.pushState({ fromSection: previousFeedSectionRef.current }, '', targetPath);
+      }
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    },
     []
   );
 
+  const handleBackFromPostDetail = useCallback(() => {
+    const targetSection = previousFeedSectionRef.current || 'home';
+    const savedY = feedScrollYRef.current;
+    activeSectionRef.current = targetSection;
+    setActiveSection(targetSection);
+    const targetPath = getPathForSection(targetSection);
+    if (window.location.pathname !== targetPath) {
+      window.history.pushState(null, '', targetPath);
+    }
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        window.scrollTo({ top: savedY, behavior: 'auto' });
+      });
+    });
+  }, []);
+
+  useEffect(() => {
+    activeSectionRef.current = activeSection;
+  }, [activeSection]);
+
   useEffect(() => {
     const syncFromUrl = () => {
+      const wasPostDetail = activeSectionRef.current === 'post-detail';
       const requested = parseSectionFromLocation();
+      if (requested === 'post-detail') {
+        const pid = parsePostIdFromLocation();
+        if (pid) setActivePostId(pid);
+      }
       if (canAccessSection(requested, authSession.role)) {
+        activeSectionRef.current = requested;
         setActiveSection(requested);
+        if (wasPostDetail && requested !== 'post-detail') {
+          const savedY = feedScrollYRef.current;
+          requestAnimationFrame(() => {
+            requestAnimationFrame(() => {
+              window.scrollTo({ top: savedY, behavior: 'auto' });
+            });
+          });
+        }
       } else {
+        activeSectionRef.current = 'access-denied';
         setActiveSection('access-denied');
       }
     };
@@ -823,7 +911,7 @@ export function App() {
     const payload: SharePayload = {
       title: target?.title || 'DLink Campus Post',
       text: (target?.content || '').slice(0, 140),
-      url: `${window.location.origin}/home?post=${encodeURIComponent(postId)}`,
+      url: `${window.location.origin}/posts/${encodeURIComponent(postId)}`,
     };
     const outcome = await sharePost(payload);
     if (outcome === 'fallback') {
@@ -1018,23 +1106,13 @@ export function App() {
               p.id === postId
                 ? {
                     ...p,
-                    comments: p.comments.map((c) =>
-                      c.id === parentCommentId
-                        ? {
-                            ...c,
-                            replies: c.replies.map((r) =>
-                              r.id === tempReplyId
-                                ? {
-                                    ...r,
-                                    id: res.comment.id,
-                                    moderationStatus: (res.heldForReview
-                                      ? 'pending_review'
-                                      : 'published') as ModerationStatus,
-                                  }
-                                : r
-                            ),
-                          }
-                        : c
+                    comments: replaceCommentIdRecursive(
+                      p.comments,
+                      tempReplyId,
+                      res.comment.id,
+                      (res.heldForReview
+                        ? 'pending_review'
+                        : 'published') as ModerationStatus
                     ),
                   }
                 : p
@@ -1650,6 +1728,8 @@ export function App() {
       user={user}
       unreadNotifications={unreadNotifications}
       savedCount={savedCount}
+      searchQuery={searchQuery}
+      onSearchChange={setSearchQuery}
       isAuthenticated={hasBackendAuth()}
       isDemoMode={demoActive && !hasBackendAuth()}
       onGoogleSignIn={handleGoogleSignIn}
@@ -1719,12 +1799,14 @@ export function App() {
             setViewingStudent(author);
             navigate('profile');
           }}
+          onOpenPostDetail={openPostDetail}
         />
       )}
 
         {activeSection === 'communities' && (
           <CommunitiesPage
             user={user}
+            searchQuery={searchQuery}
             posts={visiblePosts}
             communities={communities}
             messages={communityMessages}
@@ -1788,6 +1870,7 @@ export function App() {
         {activeSection === 'study-hub' && (
           <StudyHubPage
             user={user}
+            searchQuery={searchQuery}
             initialTab={subTabHint}
             doubts={doubts}
             notes={notes}
@@ -2080,6 +2163,42 @@ export function App() {
             }
           }}
           onNotify={(m) => showToast(m)}
+        />
+      )}
+
+      {activeSection === 'post-detail' && (
+        <PostDetailPage
+          postId={activePostId}
+          cachedPost={posts.find((p) => p.id === activePostId)}
+          user={user}
+          hasBackendAuth={hasBackendAuth()}
+          onBack={handleBackFromPostDetail}
+          onSyncPost={(synced) => {
+            setPosts((prev) => {
+              const exists = prev.some((p) => p.id === synced.id);
+              return exists
+                ? prev.map((p) => (p.id === synced.id ? synced : p))
+                : [synced, ...prev];
+            });
+          }}
+          onToggleLike={handleToggleLike}
+          onReactPost={handleReactPost}
+          onToggleBookmark={handleToggleBookmark}
+          onShare={handleSharePost}
+          onVotePoll={handleVotePoll}
+          onAddComment={handleAddComment}
+          onAddReply={handleAddReply}
+          onToggleCommentLike={handleToggleCommentLike}
+          onEditPost={handleEditPost}
+          onDeletePost={handleDeletePost}
+          onReportPost={setReportTarget}
+          onBlockAuthor={handleBlockAuthor}
+          onAuthorClick={(author) => {
+            setViewingStudent(author);
+            navigate('profile');
+          }}
+          isAdminView={isAdminRole(user.role)}
+          onAdminModeratePost={handleAdminModeratePost}
         />
       )}
 

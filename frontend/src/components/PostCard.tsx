@@ -3,6 +3,7 @@ import {
   Bookmark,
   Check,
   CheckCircle2,
+  ChevronDown,
   CornerDownRight,
   Edit3,
   Heart,
@@ -79,6 +80,8 @@ interface CommentNodeProps {
   depth?: number;
   isAdminView: boolean;
   currentUserDisplayName: string;
+  expandedIds: Record<string, boolean>;
+  onToggleExpand: (commentId: string) => void;
   replyTarget: { parentCommentId: string; replyToAuthor: string } | null;
   replyText: string;
   replyAnon: boolean;
@@ -96,6 +99,8 @@ const CommentNode: React.FC<CommentNodeProps> = ({
   depth = 0,
   isAdminView,
   currentUserDisplayName,
+  expandedIds,
+  onToggleExpand,
   replyTarget,
   replyText,
   replyAnon,
@@ -109,7 +114,7 @@ const CommentNode: React.FC<CommentNodeProps> = ({
   const visibleReplies = (comment.replies ?? []).filter((r) =>
     isAdminView ? r.moderationStatus !== 'removed' : r.moderationStatus === 'published'
   );
-  const [repliesExpanded, setRepliesExpanded] = useState(visibleReplies.length <= 2);
+  const repliesExpanded = Boolean(expandedIds[comment.id]);
 
   const commentAuthorLabel =
     comment.isAnonymous || !comment.author ? 'Anonymous Student' : comment.author.name;
@@ -119,7 +124,7 @@ const CommentNode: React.FC<CommentNodeProps> = ({
   return (
     <div
       className={cn(
-        'rounded-xl border border-[#E7E3DC] p-3',
+        'min-w-0 rounded-xl border border-[#E7E3DC] p-2.5 sm:p-3',
         depth === 0 ? 'bg-[#F5F2EC]' : 'bg-white'
       )}
     >
@@ -130,7 +135,7 @@ const CommentNode: React.FC<CommentNodeProps> = ({
         compact
         onAuthorClick={comment.isAnonymous ? undefined : onAuthorClick}
       />
-      <p className="mt-2 text-xs leading-relaxed text-[#1E293B]">
+      <p className="mt-2 break-words text-xs leading-relaxed text-[#1E293B]">
         {comment.replyToAuthor && (
           <span className="mr-1.5 inline-flex items-center rounded-md bg-[#EDF1EE] px-1.5 py-0.5 text-[10px] font-semibold text-[#526457]">
             @{comment.replyToAuthor}
@@ -139,19 +144,20 @@ const CommentNode: React.FC<CommentNodeProps> = ({
         {comment.content}
       </p>
 
-      <div className="mt-2 flex flex-wrap items-center gap-3 text-[11px] font-medium text-[#77766F]">
+      <div className="mt-2 flex flex-wrap items-center gap-2.5 text-[11px] font-medium text-[#77766F]">
         <button
           type="button"
           onClick={() => onToggleCommentLike(postId, comment.id)}
           className={cn(
-            'inline-flex items-center gap-1 hover:text-rose-600 transition',
+            'inline-flex items-center gap-1 py-0.5 hover:text-rose-600 transition',
             comment.likedByMe && 'text-rose-600'
           )}
+          aria-label={`Like comment: ${comment.likes}`}
         >
           <Heart
             className={cn('h-3 w-3', comment.likedByMe && 'fill-rose-500 text-rose-500')}
           />
-          {comment.likes}
+          <span className="tabular-nums">{comment.likes}</span>
         </button>
 
         <button
@@ -166,7 +172,7 @@ const CommentNode: React.FC<CommentNodeProps> = ({
                   }
             )
           }
-          className="inline-flex items-center gap-1 hover:text-[#526457] transition"
+          className="inline-flex items-center gap-1 py-0.5 hover:text-[#526457] transition"
         >
           <CornerDownRight className="h-3 w-3" />
           Reply
@@ -175,14 +181,28 @@ const CommentNode: React.FC<CommentNodeProps> = ({
         {visibleReplies.length > 0 && (
           <button
             type="button"
-            onClick={() => setRepliesExpanded((v) => !v)}
-            className="text-[11px] font-semibold text-[#526457] hover:underline"
+            onClick={() => onToggleExpand(comment.id)}
+            aria-expanded={repliesExpanded}
+            aria-label={
+              repliesExpanded
+                ? `Hide ${visibleReplies.length} ${visibleReplies.length === 1 ? 'reply' : 'replies'}`
+                : `View ${visibleReplies.length} ${visibleReplies.length === 1 ? 'reply' : 'replies'}`
+            }
+            className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold text-[#526457] hover:bg-[#EDF1EE]/80 transition cursor-pointer"
           >
-            {repliesExpanded
-              ? 'Hide replies'
-              : `View ${visibleReplies.length} ${
-                  visibleReplies.length === 1 ? 'reply' : 'replies'
-                }`}
+            <span>
+              {repliesExpanded
+                ? 'Hide replies'
+                : `View ${visibleReplies.length} ${
+                    visibleReplies.length === 1 ? 'reply' : 'replies'
+                  }`}
+            </span>
+            <ChevronDown
+              className={cn(
+                'h-3.5 w-3.5 transition-transform duration-150',
+                repliesExpanded && 'rotate-180'
+              )}
+            />
           </button>
         )}
       </div>
@@ -195,19 +215,19 @@ const CommentNode: React.FC<CommentNodeProps> = ({
           <p className="text-[11px] font-semibold text-[#526457]">
             Replying to {replyTarget.replyToAuthor}
           </p>
-          <div className="flex gap-2">
+          <div className="flex min-w-0 gap-2">
             <input
               type="text"
               value={replyText}
               onChange={(e) => onSetReplyText(e.target.value)}
               placeholder={`Replying to ${replyTarget.replyToAuthor}...`}
-              className="flex-1 rounded-lg border border-[#E7E3DC] bg-white px-3 py-1.5 text-xs focus:border-[#526457] focus:outline-none"
+              className="min-w-0 flex-1 rounded-lg border border-[#E7E3DC] bg-white px-3 py-1.5 text-xs focus:border-[#526457] focus:outline-none"
               autoFocus
             />
             <button
               type="submit"
               disabled={!replyText.trim()}
-              className="rounded-lg bg-[#526457] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#435348] disabled:opacity-40"
+              className="shrink-0 rounded-lg bg-[#526457] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#435348] disabled:opacity-40"
             >
               Send
             </button>
@@ -221,7 +241,12 @@ const CommentNode: React.FC<CommentNodeProps> = ({
       )}
 
       {visibleReplies.length > 0 && repliesExpanded && (
-        <div className="mt-2.5 space-y-2 border-l-2 border-stone-300 pl-3">
+        <div
+          className={cn(
+            'mt-2.5 space-y-2 border-l border-stone-300/90 animate-fade-up',
+            depth < 2 ? 'pl-2.5 sm:pl-3' : 'pl-2'
+          )}
+        >
           {visibleReplies.map((rep) => (
             <CommentNode
               key={rep.id}
@@ -230,6 +255,8 @@ const CommentNode: React.FC<CommentNodeProps> = ({
               depth={depth + 1}
               isAdminView={isAdminView}
               currentUserDisplayName={currentUserDisplayName}
+              expandedIds={expandedIds}
+              onToggleExpand={onToggleExpand}
               replyTarget={replyTarget}
               replyText={replyText}
               replyAnon={replyAnon}
@@ -299,6 +326,9 @@ interface PostCardProps {
   onReportPost: (post: CommunityPost) => void;
   onBlockAuthor?: (author: PublicAuthor) => void;
   onAuthorClick?: (author: PublicAuthor) => void;
+  onOpenDetail?: (postId: string) => void;
+  isFeedPreview?: boolean;
+  defaultCommentsOpen?: boolean;
   previewMode?: boolean;
 }
 
@@ -322,9 +352,13 @@ export const PostCard: React.FC<PostCardProps> = ({
   onReportPost,
   onBlockAuthor,
   onAuthorClick,
+  onOpenDetail,
+  isFeedPreview = false,
+  defaultCommentsOpen = false,
   previewMode = false,
 }) => {
-  const [showComments, setShowComments] = useState(false);
+  const [showComments, setShowComments] = useState(defaultCommentsOpen);
+  const [expandedCommentIds, setExpandedCommentIds] = useState<Record<string, boolean>>({});
   const [commentText, setCommentText] = useState('');
   const [commentAnon, setCommentAnon] = useState(defaultAnonymous);
   const [replyTarget, setReplyTarget] = useState<{
@@ -382,6 +416,10 @@ export const PostCard: React.FC<PostCardProps> = ({
     setShowComments(true);
   };
 
+  const handleToggleExpand = (commentId: string) => {
+    setExpandedCommentIds((prev) => ({ ...prev, [commentId]: !prev[commentId] }));
+  };
+
   const handleReplySubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!replyTarget) return;
@@ -394,6 +432,10 @@ export const PostCard: React.FC<PostCardProps> = ({
       replyAnon,
       replyTarget.replyToAuthor
     );
+    setExpandedCommentIds((prev) => ({
+      ...prev,
+      [replyTarget.parentCommentId]: true,
+    }));
     setReplyText('');
     setReplyTarget(null);
   };
@@ -564,14 +606,47 @@ export const PostCard: React.FC<PostCardProps> = ({
         </form>
       ) : (
         <div className="mt-3 space-y-2.5">
-          {post.title && (
-            <h3 className="font-display text-[15px] sm:text-base font-bold leading-snug text-[#20211F]">
-              {post.title}
-            </h3>
-          )}
-          <p className="text-[13.5px] sm:text-sm leading-relaxed text-[#1E293B] whitespace-pre-line">
-            {post.content}
-          </p>
+          {(() => {
+            const isLongPost =
+              isFeedPreview &&
+              !previewMode &&
+              (post.content.length > 240 ||
+                (post.content.match(/\n/g)?.length ?? 0) >= 4);
+            const canOpenDetail = Boolean(isFeedPreview && !previewMode && onOpenDetail);
+
+            return (
+              <div
+                onClick={canOpenDetail ? () => onOpenDetail!(post.id) : undefined}
+                className={canOpenDetail ? 'cursor-pointer space-y-2' : 'space-y-2'}
+              >
+                {post.title && (
+                  <h3 className="font-display text-[15px] sm:text-base font-bold leading-snug text-[#20211F]">
+                    {post.title}
+                  </h3>
+                )}
+                <p
+                  className={cn(
+                    'text-[13.5px] sm:text-sm leading-relaxed text-[#1E293B] whitespace-pre-line break-words',
+                    isLongPost && 'line-clamp-5'
+                  )}
+                >
+                  {post.content}
+                </p>
+                {isLongPost && onOpenDetail && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onOpenDetail(post.id);
+                    }}
+                    className="inline-flex items-center text-xs font-semibold text-[#526457] hover:underline cursor-pointer"
+                  >
+                    Read more
+                  </button>
+                )}
+              </div>
+            );
+          })()}
 
           {/* Single or Multiple Images */}
           {images.length === 1 && (
@@ -579,7 +654,10 @@ export const PostCard: React.FC<PostCardProps> = ({
               <img
                 src={images[0]}
                 alt={post.title || 'Campus post attachment'}
-                className="max-h-80 w-full object-cover"
+                className={cn(
+                  'w-full',
+                  isFeedPreview ? 'max-h-80 object-cover' : 'max-h-[540px] object-contain bg-[#F5F2EC]'
+                )}
                 loading="lazy"
                 referrerPolicy="no-referrer"
               />
@@ -711,11 +789,11 @@ export const PostCard: React.FC<PostCardProps> = ({
         </div>
       )}
 
-      {/* Action Footer with 10-Emoji Campus Reaction System */}
+      {/* Compact Single-Row Action Footer */}
       {!previewMode && (
-        <div className="mt-3.5 flex items-center justify-between gap-2 border-t border-slate-100 pt-2.5">
-          <div className="flex flex-wrap items-center gap-1 sm:gap-1.5 relative">
-            {/* Active / Top Reacted Emoji Pills */}
+        <div className="relative mt-3 flex flex-nowrap items-center justify-between gap-1.5 border-t border-slate-100 pt-2">
+          {/* Scrollable Reaction Pills (never wraps or overflows card) */}
+          <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
             {topReactions.length > 0 ? (
               topReactions.map(([type, count]) => {
                 const def = getReactionDef(type);
@@ -736,16 +814,17 @@ export const PostCard: React.FC<PostCardProps> = ({
                       }
                     }}
                     className={cn(
-                      'inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-bold transition-all active:scale-90',
+                      'inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-bold transition-transform active:scale-90',
                       isMine
                         ? def.activeClass
                         : 'border-[#E7E3DC] bg-[#F5F2EC] text-[#55544E] hover:bg-[#EDE8DF]',
                       isPopping && 'scale-110'
                     )}
                     title={def.label}
+                    aria-label={`${def.label}: ${count}`}
                   >
-                    <span>{def.emoji}</span>
-                    <span>{count}</span>
+                    <span className="leading-none">{def.emoji}</span>
+                    <span className="tabular-nums">{count}</span>
                   </button>
                 );
               })
@@ -760,31 +839,34 @@ export const PostCard: React.FC<PostCardProps> = ({
                   }
                 }}
                 className={cn(
-                  'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold transition active:scale-95',
+                  'inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold transition active:scale-95',
                   post.likedByMe
                     ? 'border-rose-300 bg-rose-50 text-rose-700'
                     : 'border-[#E7E3DC] bg-[#F5F2EC] text-[#55544E] hover:bg-[#EDE8DF]'
                 )}
-                aria-label="Like post"
+                aria-label={`Like post: ${post.likes}`}
+                title="Like"
               >
-                <span>❤️</span>
-                <span>{post.likes}</span>
+                <span className="leading-none">❤️</span>
+                <span className="tabular-nums">{post.likes}</span>
               </button>
             )}
+          </div>
 
-            {/* +😊 Reaction Picker Trigger */}
+          {/* Fixed Right Action Cluster: Picker + Comment + Share + Bookmark */}
+          <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
             {onReactPost && (
               <div className="relative">
                 <button
                   type="button"
                   onClick={() => setReactionTrayOpen((v) => !v)}
                   className={cn(
-                    'inline-flex items-center gap-1 rounded-full border px-2 py-1 text-xs font-semibold transition active:scale-95',
+                    'flex h-7 w-7 items-center justify-center rounded-full border transition active:scale-95',
                     reactionTrayOpen
                       ? 'border-[#20211F] bg-[#20211F] text-white'
                       : 'border-[#E7E3DC] bg-white text-[#55544E] hover:bg-[#F5F2EC]'
                   )}
-                  aria-label="Open 10-emoji reaction picker"
+                  aria-label="React to post"
                   title="React"
                 >
                   <SmilePlus className="h-3.5 w-3.5" />
@@ -792,7 +874,7 @@ export const PostCard: React.FC<PostCardProps> = ({
 
                 {reactionTrayOpen && (
                   <div
-                    className="absolute bottom-full left-0 mb-2 grid grid-cols-5 gap-1 rounded-2xl border border-[#E7E3DC] bg-white p-1.5 shadow-xl z-20 w-52 animate-fade-up"
+                    className="absolute bottom-full right-0 mb-2 grid grid-cols-5 gap-1 rounded-2xl border border-[#E7E3DC] bg-white p-1.5 shadow-xl z-20 w-52 animate-fade-up"
                     onMouseLeave={() => setReactionTrayOpen(false)}
                   >
                     {CAMPUS_REACTIONS.map((r) => (
@@ -822,47 +904,64 @@ export const PostCard: React.FC<PostCardProps> = ({
             <button
               type="button"
               onClick={() => setShowComments((v) => !v)}
+              aria-expanded={showComments}
               className={cn(
-                'inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-medium transition active:scale-95',
+                'inline-flex h-7 items-center gap-1 rounded-lg px-1.5 text-[11px] font-semibold transition active:scale-95',
                 showComments
                   ? 'bg-[#EDF1EE] text-[#526457]'
                   : 'text-[#55544E] hover:bg-[#F5F2EC] hover:text-[#20211F]'
               )}
+              aria-label={
+                showComments
+                  ? `Hide comments (${totalCommentCount})`
+                  : `View comments (${totalCommentCount})`
+              }
+              title={showComments ? 'Hide comments' : 'Comments'}
             >
-              <MessageCircle className="h-4 w-4" />
-              <span>{totalCommentCount}</span>
+              <MessageCircle className="h-3.5 w-3.5" />
+              <span className="tabular-nums">{totalCommentCount}</span>
+              {totalCommentCount > 0 && (
+                <ChevronDown
+                  className={cn(
+                    'h-3 w-3 opacity-70 transition-transform duration-150',
+                    showComments && 'rotate-180'
+                  )}
+                />
+              )}
             </button>
 
             <button
               type="button"
               onClick={() => onShare(post.id)}
-              className="inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-medium text-[#55544E] hover:bg-[#F5F2EC] hover:text-[#20211F] transition active:scale-95"
+              className="inline-flex h-7 items-center gap-1 rounded-lg px-1.5 text-[11px] font-medium text-[#55544E] hover:bg-[#F5F2EC] hover:text-[#20211F] transition active:scale-95"
               aria-label="Share post"
+              title="Share"
             >
-              <Share2 className="h-4 w-4" />
-              <span className="hidden sm:inline">{post.shares}</span>
+              <Share2 className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline tabular-nums">{post.shares}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onToggleBookmark(post.id)}
+              className={cn(
+                'inline-flex h-7 items-center gap-1 rounded-lg px-1.5 text-[11px] font-medium transition active:scale-95',
+                post.bookmarked
+                  ? 'bg-[#EDF1EE] text-[#526457]'
+                  : 'text-[#55544E] hover:bg-[#F5F2EC] hover:text-[#20211F]'
+              )}
+              aria-label={post.bookmarked ? 'Remove bookmark' : 'Save post'}
+              title={post.bookmarked ? 'Saved' : 'Save'}
+            >
+              <Bookmark
+                className={cn(
+                  'h-3.5 w-3.5',
+                  post.bookmarked && 'fill-[#526457] text-[#526457]'
+                )}
+              />
+              <span className="hidden sm:inline">{post.bookmarked ? 'Saved' : 'Save'}</span>
             </button>
           </div>
-
-          <button
-            type="button"
-            onClick={() => onToggleBookmark(post.id)}
-            className={cn(
-              'inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-medium transition active:scale-95 shrink-0',
-              post.bookmarked
-                ? 'bg-[#EDF1EE] text-[#526457]'
-                : 'text-[#55544E] hover:bg-[#F5F2EC] hover:text-[#20211F]'
-            )}
-            aria-label="Save post"
-          >
-            <Bookmark
-              className={cn(
-                'h-4 w-4',
-                post.bookmarked && 'fill-[#526457] text-[#526457]'
-              )}
-            />
-            <span className="hidden sm:inline">{post.bookmarked ? 'Saved' : 'Save'}</span>
-          </button>
         </div>
       )}
 
@@ -911,6 +1010,8 @@ export const PostCard: React.FC<PostCardProps> = ({
                   postId={post.id}
                   isAdminView={isAdminView}
                   currentUserDisplayName={currentUserDisplayName}
+                  expandedIds={expandedCommentIds}
+                  onToggleExpand={handleToggleExpand}
                   replyTarget={replyTarget}
                   replyText={replyText}
                   replyAnon={replyAnon}

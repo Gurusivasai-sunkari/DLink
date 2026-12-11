@@ -235,6 +235,74 @@ def _public_author(u: User | None) -> dict[str, Any] | None:
     }
 
 
+def _post_load_options():
+    return (
+        selectinload(Post.author),
+        selectinload(Post.community),
+        selectinload(Post.reactions),
+        selectinload(Post.bookmarks),
+        selectinload(Post.pollVotes),
+        selectinload(Post.comments).selectinload(Comment.author),
+        selectinload(Post.comments).selectinload(Comment.likes),
+        selectinload(Post.comments).selectinload(Comment.replies).selectinload(Comment.author),
+        selectinload(Post.comments).selectinload(Comment.replies).selectinload(Comment.likes),
+    )
+
+
+def _serialize_post(p: Post, current_user_id: str) -> dict[str, Any]:
+    top_comments = [
+        c
+        for c in p.comments
+        if c.parentId is None and c.moderationStatus == ModerationStatus.PUBLISHED
+    ]
+    return {
+        "id": p.id,
+        "communityId": p.communityId,
+        "communityName": p.community.name if p.community else None,
+        "category": p.category,
+        "isAnonymous": p.isAnonymous,
+        "isAnnouncement": p.isAnnouncement,
+        "moderationStatus": p.moderationStatus.value,
+        "isOwnPost": p.authorId == current_user_id,
+        "bookmarked": any(b.userId == current_user_id for b in p.bookmarks),
+        "author": None if p.isAnonymous else _public_author(p.author),
+        "title": p.title,
+        "content": p.content,
+        "imageUrls": p.imageUrls,
+        "tags": p.tags,
+        "poll": _build_poll_payload(p, current_user_id),
+        "createdAt": p.createdAt.isoformat(),
+        "reactions": [{"userId": r.userId, "type": r.type} for r in p.reactions],
+        "comments": [
+            {
+                "id": c.id,
+                "postId": c.postId,
+                "isAnonymous": c.isAnonymous,
+                "author": None if c.isAnonymous else _public_author(c.author),
+                "content": c.content,
+                "likes": len(c.likes),
+                "likedByMe": any(lk.userId == current_user_id for lk in c.likes),
+                "createdAt": c.createdAt.isoformat(),
+                "replies": [
+                    {
+                        "id": r.id,
+                        "postId": r.postId,
+                        "isAnonymous": r.isAnonymous,
+                        "author": None if r.isAnonymous else _public_author(r.author),
+                        "content": r.content,
+                        "likes": len(r.likes),
+                        "likedByMe": any(lk.userId == current_user_id for lk in r.likes),
+                        "createdAt": r.createdAt.isoformat(),
+                    }
+                    for r in c.replies
+                    if r.moderationStatus == ModerationStatus.PUBLISHED
+                ],
+            }
+            for c in top_comments
+        ],
+    }
+
+
 @router.get("")
 def list_posts(
     page: int = Query(default=1, ge=1),
@@ -345,77 +413,13 @@ def list_posts(
     hydrated = (
         db.query(Post)
         .filter(Post.id.in_(page_ids))
-        .options(
-            selectinload(Post.author),
-            selectinload(Post.community),
-            selectinload(Post.reactions),
-            selectinload(Post.bookmarks),
-            selectinload(Post.pollVotes),
-            selectinload(Post.comments).selectinload(Comment.author),
-            selectinload(Post.comments).selectinload(Comment.likes),
-            selectinload(Post.comments).selectinload(Comment.replies).selectinload(Comment.author),
-            selectinload(Post.comments).selectinload(Comment.replies).selectinload(Comment.likes),
-        )
+        .options(*_post_load_options())
         .all()
     )
     order_map = {pid: idx for idx, pid in enumerate(page_ids)}
     sliced = sorted(hydrated, key=lambda p: order_map[p.id])
 
-    sanitized = []
-    for p in sliced:
-        top_comments = [
-            c
-            for c in p.comments
-            if c.parentId is None and c.moderationStatus == ModerationStatus.PUBLISHED
-        ]
-        sanitized.append(
-            {
-                "id": p.id,
-                "communityId": p.communityId,
-                "communityName": p.community.name if p.community else None,
-                "category": p.category,
-                "isAnonymous": p.isAnonymous,
-                "isAnnouncement": p.isAnnouncement,
-                "moderationStatus": p.moderationStatus.value,
-                "isOwnPost": p.authorId == auth.user_id,
-                "bookmarked": any(b.userId == auth.user_id for b in p.bookmarks),
-                "author": None if p.isAnonymous else _public_author(p.author),
-                "title": p.title,
-                "content": p.content,
-                "imageUrls": p.imageUrls,
-                "tags": p.tags,
-                "poll": _build_poll_payload(p, auth.user_id),
-                "createdAt": p.createdAt.isoformat(),
-                "reactions": [{"userId": r.userId, "type": r.type} for r in p.reactions],
-                "comments": [
-                    {
-                        "id": c.id,
-                        "postId": c.postId,
-                        "isAnonymous": c.isAnonymous,
-                        "author": None if c.isAnonymous else _public_author(c.author),
-                        "content": c.content,
-                        "likes": len(c.likes),
-                        "likedByMe": any(lk.userId == auth.user_id for lk in c.likes),
-                        "createdAt": c.createdAt.isoformat(),
-                        "replies": [
-                            {
-                                "id": r.id,
-                                "postId": r.postId,
-                                "isAnonymous": r.isAnonymous,
-                                "author": None if r.isAnonymous else _public_author(r.author),
-                                "content": r.content,
-                                "likes": len(r.likes),
-                                "likedByMe": any(lk.userId == auth.user_id for lk in r.likes),
-                                "createdAt": r.createdAt.isoformat(),
-                            }
-                            for r in c.replies
-                            if r.moderationStatus == ModerationStatus.PUBLISHED
-                        ],
-                    }
-                    for c in top_comments
-                ],
-            }
-        )
+    sanitized = [_serialize_post(p, auth.user_id) for p in sliced]
 
     return {"posts": sanitized, "page": page, "limit": limit}
 
@@ -447,6 +451,37 @@ def list_my_bookmarks(
             if b.post.moderationStatus == ModerationStatus.PUBLISHED
         ]
     }
+
+
+@router.get("/{post_id}")
+def get_post_detail(
+    post_id: str,
+    auth: AuthPayload = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    post = (
+        db.query(Post)
+        .filter(Post.id == post_id)
+        .options(*_post_load_options())
+        .first()
+    )
+    if post is None or post.moderationStatus == ModerationStatus.REMOVED:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Post not found.")
+
+    is_staff = auth.role.upper() in (
+        "SUPER_ADMIN",
+        "ADMIN",
+        "MODERATOR",
+        "COMMUNITY_MODERATOR",
+    )
+    if post.moderationStatus == ModerationStatus.PENDING_REVIEW:
+        if post.authorId != auth.user_id and not is_staff:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="You do not have permission to view this post.",
+            )
+
+    return {"post": _serialize_post(post, auth.user_id)}
 
 
 @router.post("/{post_id}/bookmark")

@@ -12,6 +12,8 @@ import { isAdminRole } from '../features/auth/roleAccess';
 import { PostCard } from '../components/PostCard';
 import { ShareSheetModal } from '../components/ShareSheetModal';
 import { useLocalStorage } from '../hooks/useLocalStorage';
+import { apiClient, isBackendConfigured } from '../services/api';
+import { authStorage } from '../features/auth/mockAuth';
 import { CAMPUS_REACTIONS, getReactionDef } from '../utils/reactions';
 import { sharePost, type SharePayload } from '../utils/share';
 import { cn } from '../utils/cn';
@@ -70,6 +72,7 @@ interface HomePageProps {
   onReportPost: (post: CommunityPost) => void;
   onBlockAuthor: (author: PublicAuthor) => void;
   onAuthorClick: (author: PublicAuthor) => void;
+  onOpenPostDetail?: (postId: string) => void;
 }
 
 export const HomePage: React.FC<HomePageProps> = ({
@@ -97,6 +100,7 @@ export const HomePage: React.FC<HomePageProps> = ({
   onReportPost,
   onBlockAuthor,
   onAuthorClick,
+  onOpenPostDetail,
 }) => {
   const [feedFilter, setFeedFilter] = useState<FeedFilter>('for_you');
   const [funZoneMemes, setFunZoneMemes] = useLocalStorage<FunZoneMemeFeedItem[]>(
@@ -170,6 +174,13 @@ export const HomePage: React.FC<HomePageProps> = ({
       })
     );
     setOpenMemeTrayId(null);
+    if (
+      isBackendConfigured() &&
+      authStorage.getToken() &&
+      (type === 'laugh' || type === 'fire' || type === 'skull')
+    ) {
+      apiClient.reactMeme(memeId, type).catch(() => {});
+    }
   };
 
   const handleShareMemeFromFeed = async (meme: FunZoneMemeFeedItem) => {
@@ -306,6 +317,8 @@ export const HomePage: React.FC<HomePageProps> = ({
                     onReportPost={onReportPost}
                     onBlockAuthor={onBlockAuthor}
                     onAuthorClick={onAuthorClick}
+                    onOpenDetail={onOpenPostDetail}
+                    isFeedPreview={true}
                   />
 
                   {memeToInsert && (
@@ -375,8 +388,13 @@ export const HomePage: React.FC<HomePageProps> = ({
                             </button>
 
                             {openMemeTrayId === memeToInsert.id && (
-                              <div className="absolute bottom-full left-0 mb-1.5 grid grid-cols-5 gap-1 rounded-2xl border border-[#E7E3DC] bg-white p-1.5 shadow-xl z-20 w-52 animate-fade-up">
-                                {CAMPUS_REACTIONS.map((r) => (
+                              <div className="absolute bottom-full left-0 mb-1.5 grid grid-cols-3 gap-1 rounded-2xl border border-[#E7E3DC] bg-white p-1.5 shadow-xl z-20 w-32 animate-fade-up">
+                                {CAMPUS_REACTIONS.filter(
+                                  (r) =>
+                                    r.type === 'laugh' ||
+                                    r.type === 'fire' ||
+                                    r.type === 'skull'
+                                ).map((r) => (
                                   <button
                                     key={r.type}
                                     type="button"

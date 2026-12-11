@@ -22,7 +22,9 @@ import { apiClient, isBackendConfigured } from '../services/api';
 import { authStorage } from '../features/auth/mockAuth';
 
 const CATEGORIES: { id: PostCategory; label: string }[] = [
+  { id: 'campus_voice', label: 'Campus Voice' },
   { id: 'opinion', label: 'Opinion' },
+  { id: 'question', label: 'Question' },
   { id: 'confession', label: 'Confession' },
   { id: 'experience', label: 'Experience' },
   { id: 'poll', label: 'Poll' },

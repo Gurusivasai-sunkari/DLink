@@ -6,19 +6,20 @@ export type UserRole =
   | 'super_admin';
 
 /**
- * V1 Primary Navigation: ONLY 4 primary tabs (home, fun-zone, study-hub, communities)
+ * V1 Primary Navigation: ONLY 4 primary tabs (home, communities, study-hub, fun-zone)
  * plus secondary views (saved, profile, notifications, search, settings, admin, admin-login).
  */
 export type NavSection =
   | 'home'
-  | 'fun-zone'
-  | 'study-hub'
   | 'communities'
+  | 'study-hub'
+  | 'fun-zone'
   | 'saved'
   | 'profile'
   | 'notifications'
   | 'search'
   | 'settings'
+  | 'post-detail'
   | 'admin'
   | 'admin-login'
   | 'access-denied';

@@ -202,6 +202,9 @@ export const apiClient = {
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
     return request<{ posts: any[]; page: number; limit: number }>(`/api/posts${suffix}`);
   },
+  getPost(postId: string) {
+    return request<{ post: any }>(`/api/posts/${encodeURIComponent(postId)}`);
+  },
   createPost(payload: {
     communityId?: string;
     category: string;

@@ -23,14 +23,15 @@ const STAFF_ROLES: UserRole[] = [
 
 export const ROLE_ROUTES: RoleRoutePolicy[] = [
   { section: 'home', path: '/home', allowedRoles: ALL_ROLES },
-  { section: 'fun-zone', path: '/fun-zone', allowedRoles: ALL_ROLES },
-  { section: 'study-hub', path: '/study-hub', allowedRoles: ALL_ROLES },
   { section: 'communities', path: '/communities', allowedRoles: ALL_ROLES },
+  { section: 'study-hub', path: '/study-hub', allowedRoles: ALL_ROLES },
+  { section: 'fun-zone', path: '/fun-zone', allowedRoles: ALL_ROLES },
   { section: 'saved', path: '/saved', allowedRoles: ALL_ROLES },
   { section: 'profile', path: '/profile', allowedRoles: ALL_ROLES },
   { section: 'notifications', path: '/notifications', allowedRoles: ALL_ROLES },
   { section: 'search', path: '/search', allowedRoles: ALL_ROLES },
   { section: 'settings', path: '/settings', allowedRoles: ALL_ROLES },
+  { section: 'post-detail', path: '/posts', allowedRoles: ALL_ROLES },
   { section: 'admin', path: '/admin', allowedRoles: STAFF_ROLES },
   { section: 'admin-login', path: '/admin/login', allowedRoles: ALL_ROLES },
   { section: 'access-denied', path: '/access-denied', allowedRoles: ALL_ROLES },
@@ -86,6 +87,26 @@ export function parseSectionFromLocation(
     return 'fun-zone';
   }
 
+  if (normalizedPath === '/posts' || normalizedPath.startsWith('/posts/')) {
+    return 'post-detail';
+  }
   const matched = ROLE_ROUTES.find((r) => r.path === normalizedPath);
   return matched ? matched.section : 'home';
+}
+
+export function parsePostIdFromLocation(
+  pathname: string = window.location.pathname,
+  search: string = window.location.search
+): string | null {
+  const match = pathname.match(/^\/posts\/([^/]+)\/?$/i);
+  if (match && match[1]) {
+    try {
+      return decodeURIComponent(match[1]);
+    } catch {
+      return match[1];
+    }
+  }
+  const params = new URLSearchParams(search);
+  const queryPostId = params.get('post');
+  return queryPostId && queryPostId.trim() ? queryPostId.trim() : null;
 }

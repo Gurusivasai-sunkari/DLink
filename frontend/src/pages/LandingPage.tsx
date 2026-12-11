@@ -34,12 +34,12 @@ export const LandingPage: React.FC<LandingPageProps> = ({
 
   const { scrollYProgress: stackingProgress } = useScroll({
     target: stackingSectionRef,
-    offset: ['start 75%', 'end 35%'],
+    offset: ['start 85%', 'end 20%'],
   });
 
   const pageBackground = useTransform(
     stackingProgress,
-    [0, 0.09, 0.18, 0.82, 0.91, 1],
+    [0, 0.04, 0.09, 0.86, 0.94, 1],
     ['#0A0A0A', '#18181B', '#E4E4E7', '#E4E4E7', '#18181B', '#0A0A0A']
   );
 

@@ -11,7 +11,6 @@ import {
   MoreVertical,
   Paperclip,
   Plus,
-  Search,
   Send,
   ShieldCheck,
   Users,
@@ -32,6 +31,7 @@ import { apiClient, isBackendConfigured } from '../services/api';
 import { authStorage } from '../features/auth/mockAuth';
 import { IdentitySelectorPill } from '../features/anonymous-system/IdentityBadge';
 import { Modal } from '../components/Modal';
+import BouncingDotTabs from '../components/ui/BouncingDotTabs';
 import { cn } from '../utils/cn';
 
 type DirectoryFilter = 'all' | Community['category'];
@@ -56,6 +56,7 @@ const QUICK_EMOJIS = ['👍', '🔥', '❤️', '😂'];
 
 interface CommunitiesPageProps {
   user: UserProfile;
+  searchQuery?: string;
   posts: CommunityPost[];
   communities: Community[];
   messages: CommunityMessage[];
@@ -103,6 +104,7 @@ interface CommunitiesPageProps {
 
 export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
   user,
+  searchQuery = '',
   posts,
   communities,
   messages,
@@ -129,7 +131,6 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
   onAuthorClick,
 }) => {
   const [dirFilter, setDirFilter] = useState<DirectoryFilter>('all');
-  const [searchQuery, setSearchQuery] = useState('');
   const [activeCommunityId, setActiveCommunityId] = useState<string | null>(null);
   const [detailTab, setDetailTab] = useState<DetailTab>('posts');
 
@@ -164,7 +165,8 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
       return (
         c.name.toLowerCase().includes(q) ||
         c.description.toLowerCase().includes(q) ||
-        c.category.toLowerCase().includes(q)
+        c.category.toLowerCase().includes(q) ||
+        CATEGORY_TAG_LABEL[c.category].toLowerCase().includes(q)
       );
     });
 
@@ -866,56 +868,56 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
   // Community Directory View
   return (
     <div className="space-y-4">
-      <section className="rounded-2xl border border-[#E7E3DC] bg-white p-4 sm:p-5 space-y-3.5">
-        <div className="flex items-center justify-between gap-3">
-          <div>
-            <h1 className="font-display text-lg sm:text-xl font-bold text-[#20211F]">
-              SRM AP Communities
-            </h1>
-            <p className="text-xs text-[#77766F] mt-0.5">
-              Departments, hostels, clubs, and peer circles with live group chat.
-            </p>
-          </div>
-          {isStaff && (
-            <button
-              type="button"
-              onClick={() => setCreateCommOpen(true)}
-              className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#526457] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#435348]"
-            >
-              <Plus className="h-3.5 w-3.5" /> Create
-            </button>
-          )}
-        </div>
-
-        <div className="relative">
-          <Search className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-[#77766F]" />
-          <input
-            type="search"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search CSE, ECE, hostels, clubs..."
-            className="w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] py-2 pl-10 pr-3.5 text-xs text-[#20211F] placeholder:text-[#77766F] focus:border-[#526457] focus:bg-white focus:outline-none"
-          />
-        </div>
-
-        <div className="flex gap-1.5 overflow-x-auto no-scrollbar">
-          {DIRECTORY_PILLS.map((pill) => (
-            <button
-              key={pill.id}
-              type="button"
-              onClick={() => setDirFilter(pill.id)}
-              className={cn(
-                'shrink-0 rounded-full border px-3 py-1 text-xs font-medium transition',
-                dirFilter === pill.id
-                  ? 'border-[#526457] bg-[#526457] text-white'
-                  : 'border-[#E7E3DC] bg-[#F5F2EC] text-[#55544E] hover:text-[#20211F]'
+      <div className="flex items-center justify-between gap-2 px-4 pt-1 pb-2">
+        <div className="min-w-0 flex-1 overflow-x-auto no-scrollbar">
+          <div className="min-w-[360px]">
+            <BouncingDotTabs
+              labels={DIRECTORY_PILLS.map((p) => p.label)}
+              activeIndex={Math.max(
+                0,
+                DIRECTORY_PILLS.findIndex((p) => p.id === dirFilter)
               )}
-            >
-              {pill.label}
-            </button>
-          ))}
+              onChange={(idx) => {
+                const chosen = DIRECTORY_PILLS[idx];
+                if (chosen) setDirFilter(chosen.id);
+              }}
+              background="transparent"
+              activeColor="#18181B"
+              inactiveColor="#71717A"
+              dotColor="#3F4E42"
+              size={8}
+              arc={32}
+              font={{
+                fontFamily: '"Inter", system-ui, sans-serif',
+                fontWeight: 600,
+                fontSize: 13.5,
+                letterSpacing: '-0.01em',
+                lineHeight: '1.2em',
+              }}
+              advanced={{
+                wordGap: 18,
+                dotGap: 6,
+                dotLead: 4,
+                dotYOffset: 0,
+                rowY: 50,
+                minArc: 14,
+                stretch: 28,
+                takeoffSquash: 15,
+                landSquash: 20,
+              }}
+            />
+          </div>
         </div>
-      </section>
+        {isStaff && (
+          <button
+            type="button"
+            onClick={() => setCreateCommOpen(true)}
+            className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#3F4E42] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#324035] transition cursor-pointer"
+          >
+            <Plus className="h-3.5 w-3.5" /> Create
+          </button>
+        )}
+      </div>
 
       {joinedList.length > 0 && (
         <section className="space-y-2.5">

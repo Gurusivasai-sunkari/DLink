@@ -430,8 +430,11 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
         sum + Object.values(m.reactions || {}).reduce((a, b) => a + (b || 0), 0),
       0
     );
+    if (hasBackend) {
+      return battleVotes + memeReactions + qotdResponses.length + openMic.length;
+    }
     return Math.max(420, 420 + battleVotes + memeReactions + qotdResponses.length + openMic.length);
-  }, [battles, memes, qotdResponses.length, openMic.length]);
+  }, [hasBackend, battles, memes, qotdResponses.length, openMic.length]);
 
   // Top Meme ID for "🏆 Top Campus Vibe" badge
   const topMemeId = useMemo(() => {
@@ -495,13 +498,30 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
     return base.filter((e) => e.kind === 'Artwork');
   }, [openMic, creativeFilter]);
 
-  const handleImageFileUpload = (
+  const handleImageFileUpload = async (
     file: File | undefined,
     setter: (val: string) => void
   ) => {
     if (!file) return;
-    if (file.size > 4 * 1024 * 1024) {
-      onNotify('Image should be under 4 MB.');
+    if (file.size > 8 * 1024 * 1024) {
+      const msg = 'Image should be under 8 MB.';
+      setFunZoneError(msg);
+      onNotify(msg);
+      return;
+    }
+    setFunZoneError(null);
+    if (hasBackend) {
+      try {
+        const res = await apiClient.uploadFileDirectToR2(file, 'post_image');
+        setter(res.media.variants?.feedUrl || res.media.publicUrl || '');
+      } catch (err) {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'Image upload failed. Please wait a moment and try again.';
+        setFunZoneError(msg);
+        onNotify(msg);
+      }
       return;
     }
     const reader = new FileReader();

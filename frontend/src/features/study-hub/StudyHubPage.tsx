@@ -7,10 +7,8 @@ import {
   Eye,
   FileText,
   Flag,
-  GraduationCap,
   HelpCircle,
   Plus,
-  Search,
   Share2,
 } from 'lucide-react';
 import type {
@@ -45,6 +43,7 @@ const STUDY_CATEGORIES: StudyCategory[] = [
 
 interface StudyHubPageProps {
   user: UserProfile;
+  searchQuery?: string;
   initialTab?: string;
   doubts: StudyDoubt[];
   notes: StudyNote[];
@@ -61,6 +60,7 @@ interface StudyHubPageProps {
 
 export const StudyHubPage: React.FC<StudyHubPageProps> = ({
   user,
+  searchQuery = '',
   initialTab,
   doubts,
   notes,
@@ -87,7 +87,6 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
   const [answerAnon, setAnswerAnon] = useState(user.defaultAnonymous);
 
   // Notes Library filters
-  const [noteQuery, setNoteQuery] = useState('');
   const [noteSubject, setNoteSubject] = useState('All');
   const [noteSem, setNoteSem] = useState('All');
   const [noteType, setNoteType] = useState<'All' | StudyNote['fileType']>('All');
@@ -126,14 +125,21 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
     if (doubtDept !== 'All' && d.department !== doubtDept) return false;
     if (doubtSem !== 'All' && d.semester !== doubtSem) return false;
     if (doubtSubject !== 'All' && d.subject !== doubtSubject) return false;
-    return true;
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      d.title.toLowerCase().includes(q) ||
+      d.subject.toLowerCase().includes(q) ||
+      d.category.toLowerCase().includes(q) ||
+      d.details.toLowerCase().includes(q)
+    );
   });
 
   const filteredNotes = notes.filter((n) => {
     if (noteSubject !== 'All' && n.subject !== noteSubject) return false;
     if (noteSem !== 'All' && n.semester !== noteSem) return false;
     if (noteType !== 'All' && n.fileType !== noteType) return false;
-    const q = noteQuery.trim().toLowerCase();
+    const q = searchQuery.trim().toLowerCase();
     if (!q) return true;
     return (
       n.title.toLowerCase().includes(q) ||
@@ -203,63 +209,49 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
 
   return (
     <div className="space-y-4">
-      {/* Header + 2-Tab Switcher */}
-      <section className="rounded-2xl border border-[#E7E3DC] bg-white p-4 sm:p-5">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div>
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-[#EDF1EE] px-2.5 py-0.5 text-[11px] font-semibold text-[#526457]">
-              <GraduationCap className="h-3.5 w-3.5" /> SRM AP Academic Workspace
-            </span>
-            <h1 className="mt-1.5 font-display text-lg sm:text-xl font-bold text-[#20211F]">
-              Study Hub
-            </h1>
-            <p className="text-xs text-[#77766F] mt-0.5">
-              Ask course doubts (publicly or anonymously) and browse peer-shared notes.
-            </p>
-          </div>
-          <div className="flex gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => setAskModalOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-full bg-[#526457] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#435348] transition"
-            >
-              <HelpCircle className="h-3.5 w-3.5" /> Ask Doubt
-            </button>
-            <button
-              type="button"
-              onClick={() => setShareNoteOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-full border border-[#E7E3DC] bg-[#F5F2EC] px-3.5 py-2 text-xs font-semibold text-[#20211F] hover:bg-slate-100 transition"
-            >
-              <Plus className="h-3.5 w-3.5" /> Upload Note
-            </button>
-          </div>
-        </div>
+      {/* Centered Action Buttons Row */}
+      <div className="flex items-center justify-center gap-3 px-4 pt-2 pb-1">
+        <button
+          type="button"
+          onClick={() => setAskModalOpen(true)}
+          className="inline-flex items-center gap-1.5 rounded-full bg-[#3F4E42] px-4 py-2 text-xs font-semibold text-white hover:bg-[#324035] transition cursor-pointer"
+        >
+          <HelpCircle className="h-3.5 w-3.5" /> Ask Doubt
+        </button>
+        <button
+          type="button"
+          onClick={() => setShareNoteOpen(true)}
+          className="inline-flex items-center gap-1.5 rounded-full border border-black/10 bg-white px-4 py-2 text-xs font-semibold text-[#20211F] hover:bg-[#F5F2EC] transition cursor-pointer"
+        >
+          <Plus className="h-3.5 w-3.5" /> Upload Note
+        </button>
+      </div>
 
-        <div className="mt-4 grid grid-cols-2 gap-1.5 rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] p-1">
-          {[
-            { id: 'doubts' as const, label: `Doubt Hub (${doubts.length})`, icon: HelpCircle },
-            { id: 'notes' as const, label: `Notes Library (${notes.length})`, icon: FileText },
-          ].map((tab) => {
-            const Icon = tab.icon;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setActiveTab(tab.id)}
-                className={cn(
-                  'inline-flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-semibold transition',
-                  activeTab === tab.id
-                    ? 'bg-white text-[#526457] shadow-xs'
-                    : 'text-[#77766F] hover:text-[#20211F]'
-                )}
-              >
-                <Icon className="h-3.5 w-3.5" />
-                {tab.label}
-              </button>
-            );
-          })}
-        </div>
-      </section>
+      {/* 2-Tab Segmented Switcher */}
+      <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-[#E7E3DC] bg-[#EBE6DC]/70 p-1">
+        {[
+          { id: 'doubts' as const, label: `Doubt Hub (${doubts.length})`, icon: HelpCircle },
+          { id: 'notes' as const, label: `Notes Library (${notes.length})`, icon: FileText },
+        ].map((tab) => {
+          const Icon = tab.icon;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setActiveTab(tab.id)}
+              className={cn(
+                'inline-flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-semibold transition cursor-pointer',
+                activeTab === tab.id
+                  ? 'bg-white text-[#3F4E42] shadow-xs'
+                  : 'text-[#77766F] hover:text-[#20211F]'
+              )}
+            >
+              <Icon className="h-3.5 w-3.5" />
+              {tab.label}
+            </button>
+          );
+        })}
+      </div>
 
       {/* DOUBT HUB */}
       {activeTab === 'doubts' && (
@@ -500,17 +492,7 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
       {/* NOTES LIBRARY */}
       {activeTab === 'notes' && (
         <div className="space-y-3.5">
-          <div className="rounded-2xl border border-[#E7E3DC] bg-white p-3.5 space-y-2.5">
-            <div className="relative">
-              <Search className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-[#77766F]" />
-              <input
-                type="search"
-                value={noteQuery}
-                onChange={(e) => setNoteQuery(e.target.value)}
-                placeholder="Search notes, cheat sheets, PYQs..."
-                className="w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] py-2 pl-10 pr-3 text-xs focus:border-[#526457] focus:bg-white focus:outline-none"
-              />
-            </div>
+          <div className="rounded-2xl border border-[#E7E3DC] bg-white p-3.5">
             <div className="grid grid-cols-3 gap-2">
               <select
                 value={noteSubject}
