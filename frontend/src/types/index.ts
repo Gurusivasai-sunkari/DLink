@@ -97,6 +97,7 @@ export interface CommunityPost {
   communityName?: string;
   category: PostCategory;
   isAnonymous: boolean;
+  isArchived?: boolean;
   /** Only populated for authorized admin moderation or author's own edit check */
   realAuthorId?: string;
   isOwnPost?: boolean;
@@ -226,6 +227,26 @@ export type StudyCategory =
   | 'Assignments'
   | 'Exam Preparation';
 
+export type StudyExperienceCategory =
+  | 'Exam Prep'
+  | 'Lab Viva'
+  | 'Placements'
+  | 'Certifications';
+
+export interface StudyExperience {
+  id: string;
+  category: StudyExperienceCategory;
+  title: string;
+  content: string;
+  courseOrTopic?: string;
+  isAnonymous: boolean;
+  authorId?: string;
+  author?: PublicAuthor;
+  timestamp: string;
+  likes: number;
+  likedByMe?: boolean;
+}
+
 export interface StudyDoubt {
   id: string;
   subject: string;
@@ -234,12 +255,21 @@ export interface StudyDoubt {
   category: StudyCategory;
   title: string;
   details: string;
+  tags?: string[];
   isAnonymous: boolean;
+  isArchived?: boolean;
+  authorId?: string;
   author?: PublicAuthor;
   timestamp: string;
   solved: boolean;
   answers: DoubtAnswer[];
 }
+
+export type NoteResourceType =
+  | 'Handwritten Notes'
+  | 'PYQs'
+  | 'Lab Manual'
+  | 'Slides';
 
 export interface StudyNote {
   id: string;
@@ -250,6 +280,7 @@ export interface StudyNote {
   description: string;
   authorName: string;
   fileType: 'PDF' | 'MD' | 'Deck';
+  resourceType?: NoteResourceType;
   fileUrl?: string;
   pages: number;
   downloads: number;

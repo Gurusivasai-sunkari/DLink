@@ -10,6 +10,7 @@ import type {
 } from '../types';
 import { isAdminRole } from '../features/auth/roleAccess';
 import { PostCard } from '../components/PostCard';
+import { QotdCard } from '../components/QotdCard';
 import { ShareSheetModal } from '../components/ShareSheetModal';
 import { useLocalStorage } from '../hooks/useLocalStorage';
 import { apiClient, isBackendConfigured } from '../services/api';
@@ -70,6 +71,12 @@ interface HomePageProps {
   ) => void;
   onToggleCommentLike: (postId: string, commentId: string) => void;
   onReportPost: (post: CommunityPost) => void;
+  onReportQotdContent?: (payload: {
+    targetType: 'Comment';
+    targetId: string;
+    targetSnippet: string;
+    isAnonymousTarget: boolean;
+  }) => void;
   onBlockAuthor: (author: PublicAuthor) => void;
   onAuthorClick: (author: PublicAuthor) => void;
   onOpenPostDetail?: (postId: string) => void;
@@ -98,6 +105,7 @@ export const HomePage: React.FC<HomePageProps> = ({
   onAddReply,
   onToggleCommentLike,
   onReportPost,
+  onReportQotdContent,
   onBlockAuthor,
   onAuthorClick,
   onOpenPostDetail,
@@ -115,6 +123,7 @@ export const HomePage: React.FC<HomePageProps> = ({
   const visiblePosts = useMemo(() => {
     return posts
       .filter((post) => {
+        if (post.isArchived) return false;
         if (!isAdmin && post.moderationStatus !== 'published') return false;
         if (isAdmin && post.moderationStatus === 'removed') return false;
         // Strictly exclude Study Hub / academic Q&A discussions from Home social feeds
@@ -226,6 +235,13 @@ export const HomePage: React.FC<HomePageProps> = ({
           })}
         </div>
       </nav>
+
+      {/* Collapsible Question of the Day Card */}
+      <QotdCard
+        user={user}
+        onAuthorClick={onAuthorClick}
+        onReportQotdContent={onReportQotdContent}
+      />
 
       {/* Campus Feed */}
       <div className="space-y-3.5">

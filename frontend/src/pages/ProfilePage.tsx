@@ -1,10 +1,14 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Archive,
+  ArchiveRestore,
   Award,
   Bookmark,
   Edit3,
   Eye,
   EyeOff,
+  Lock,
+  Trash2,
   VenetianMask,
 } from 'lucide-react';
 import type { CommunityPost, PublicAuthor, UserProfile } from '../types';
@@ -20,6 +24,8 @@ interface ProfilePageProps {
   onUpdateProfile: (next: UserProfile) => void;
   onToggleLike: (postId: string) => void;
   onToggleBookmark: (postId: string) => void;
+  onToggleArchivePost?: (postId: string) => void;
+  onDeletePost?: (postId: string) => void;
   onShare: (postId: string) => void;
   onVotePoll: (postId: string, optionId: string) => void;
   onAddComment: (postId: string, content: string, isAnonymous: boolean) => void;
@@ -42,6 +48,8 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
   onUpdateProfile,
   onToggleLike,
   onToggleBookmark,
+  onToggleArchivePost,
+  onDeletePost,
   onShare,
   onVotePoll,
   onAddComment,
@@ -49,7 +57,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
   onToggleCommentLike,
   onReportPost,
 }) => {
-  const [tab, setTab] = useState<'posts' | 'saved' | 'achievements'>('posts');
+  const [tab, setTab] = useState<'posts' | 'archived' | 'saved' | 'achievements'>('posts');
   const [editOpen, setEditOpen] = useState(false);
 
   const [nameInput, setNameInput] = useState(user.displayName);
@@ -70,13 +78,22 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
 
   const isOwnProfile = !viewingStudent || viewingStudent.id === user.id;
 
-  // Strictly show ONLY public (non-anonymous) posts on a profile page!
-  const publicPosts = posts.filter((p) => {
-    if (p.isAnonymous || !p.author) return false;
-    return isOwnProfile ? p.author.id === user.id : p.author.id === viewingStudent?.id;
-  });
+  const ownAllPosts = posts.filter(
+    (p) =>
+      p.realAuthorId === user.id || p.author?.id === user.id || Boolean(p.isOwnPost)
+  );
 
-  const savedPosts = posts.filter((p) => p.bookmarked);
+  // Own profile shows both normal & anonymous non-archived posts.
+  // Other student's profile strictly filters out ALL anonymous & archived posts.
+  const activeProfilePosts = isOwnProfile
+    ? ownAllPosts.filter((p) => !p.isArchived)
+    : posts.filter(
+        (p) => !p.isAnonymous && !p.isArchived && p.author?.id === viewingStudent?.id
+      );
+
+  const archivedPosts = isOwnProfile ? ownAllPosts.filter((p) => Boolean(p.isArchived)) : [];
+
+  const savedPosts = posts.filter((p) => p.bookmarked && !p.isArchived);
 
   const handleSaveProfile = (e: React.FormEvent) => {
     e.preventDefault();
@@ -275,7 +292,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
       </section>
 
       {/* Profile Content Tabs */}
-      <div className="flex gap-2">
+      <div className="flex flex-wrap gap-2">
         <button
           type="button"
           onClick={() => setTab('posts')}
@@ -286,10 +303,23 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
               : 'border-[#E7E3DC] bg-white text-[#55544E]'
           )}
         >
-          Public Posts ({publicPosts.length})
+          {isOwnProfile ? `My Posts (${activeProfilePosts.length})` : `Public Posts (${activeProfilePosts.length})`}
         </button>
         {isOwnProfile && (
           <>
+            <button
+              type="button"
+              onClick={() => setTab('archived')}
+              className={cn(
+                'inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-semibold transition',
+                tab === 'archived'
+                  ? 'border-[#20211F] bg-[#20211F] text-white'
+                  : 'border-[#E7E3DC] bg-white text-[#55544E]'
+              )}
+            >
+              <Archive className="h-3.5 w-3.5" />
+              Archived ({archivedPosts.length})
+            </button>
             <button
               type="button"
               onClick={() => setTab('saved')}
@@ -322,31 +352,138 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
 
       {tab === 'posts' && (
         <div className="space-y-4">
-          {publicPosts.length === 0 ? (
+          {activeProfilePosts.length === 0 ? (
             <div className="rounded-2xl border border-[#E7E3DC] bg-white p-8 text-center">
               <p className="text-sm font-semibold text-[#20211F]">
-                No public posts displayed here.
+                {isOwnProfile ? 'No posts yet.' : 'No public posts displayed here.'}
               </p>
               <p className="mt-1 text-xs text-[#77766F]">
-                Anonymous posts are never linked to public profiles to protect student privacy.
+                {isOwnProfile
+                  ? 'Your public and anonymous posts will appear here.'
+                  : 'Anonymous posts are never linked to public profiles to protect student privacy.'}
               </p>
             </div>
           ) : (
-            publicPosts.map((post) => (
-              <PostCard
-                key={post.id}
-                post={post}
-                currentUserDisplayName={user.displayName}
-                defaultAnonymous={user.defaultAnonymous}
-                onToggleLike={onToggleLike}
-                onToggleBookmark={onToggleBookmark}
-                onShare={onShare}
-                onVotePoll={onVotePoll}
-                onAddComment={onAddComment}
-                onAddReply={onAddReply}
-                onToggleCommentLike={onToggleCommentLike}
-                onReportPost={onReportPost}
-              />
+            activeProfilePosts.map((post) => (
+              <div key={post.id} className="space-y-1.5">
+                {isOwnProfile && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+                    {post.isAnonymous ? (
+                      <span className="inline-flex items-center gap-1.5 rounded-full border border-[#E7E3DC] bg-[#F5F2EC] px-2.5 py-0.5 text-[11px] font-semibold text-[#55544E]">
+                        <Lock className="h-3 w-3 text-[#526457]" />
+                        Anonymous • Only visible to you
+                      </span>
+                    ) : (
+                      <span className="text-[11px] font-medium text-[#77766F]">
+                        Public Post
+                      </span>
+                    )}
+
+                    <div className="flex items-center gap-1.5">
+                      {onToggleArchivePost && (
+                        <button
+                          type="button"
+                          onClick={() => onToggleArchivePost(post.id)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-[#E7E3DC] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#55544E] hover:bg-[#F5F2EC] transition"
+                        >
+                          <Archive className="h-3 w-3" />
+                          Archive
+                        </button>
+                      )}
+                      {!post.isAnonymous && onDeletePost && (
+                        <button
+                          type="button"
+                          onClick={() => onDeletePost(post.id)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-100 transition"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                          Delete
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+                <PostCard
+                  post={post}
+                  currentUserId={user.id}
+                  currentUserDisplayName={user.displayName}
+                  defaultAnonymous={user.defaultAnonymous}
+                  onToggleLike={onToggleLike}
+                  onDeletePost={!post.isAnonymous ? onDeletePost : undefined}
+                  onToggleBookmark={onToggleBookmark}
+                  onShare={onShare}
+                  onVotePoll={onVotePoll}
+                  onAddComment={onAddComment}
+                  onAddReply={onAddReply}
+                  onToggleCommentLike={onToggleCommentLike}
+                  onReportPost={onReportPost}
+                />
+              </div>
+            ))
+          )}
+        </div>
+      )}
+
+      {tab === 'archived' && isOwnProfile && (
+        <div className="space-y-4">
+          {archivedPosts.length === 0 ? (
+            <div className="rounded-2xl border border-[#E7E3DC] bg-white p-8 text-center text-xs text-[#77766F]">
+              Archived posts appear here and are hidden from the public campus feed.
+            </div>
+          ) : (
+            archivedPosts.map((post) => (
+              <div key={post.id} className="space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+                  {post.isAnonymous ? (
+                    <span className="inline-flex items-center gap-1.5 rounded-full border border-[#E7E3DC] bg-[#F5F2EC] px-2.5 py-0.5 text-[11px] font-semibold text-[#55544E]">
+                      <Lock className="h-3 w-3 text-[#526457]" />
+                      Anonymous • Only visible to you
+                    </span>
+                  ) : (
+                    <span className="text-[11px] font-medium text-[#77766F]">
+                      Archived Public Post
+                    </span>
+                  )}
+
+                  <div className="flex items-center gap-1.5">
+                    {onToggleArchivePost && (
+                      <button
+                        type="button"
+                        onClick={() => onToggleArchivePost(post.id)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-[#E7E3DC] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#526457] hover:bg-[#EDF1EE] transition"
+                      >
+                        <ArchiveRestore className="h-3 w-3" />
+                        Unarchive
+                      </button>
+                    )}
+                    {!post.isAnonymous && onDeletePost && (
+                      <button
+                        type="button"
+                        onClick={() => onDeletePost(post.id)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-100 transition"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                        Delete
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <PostCard
+                  post={post}
+                  currentUserId={user.id}
+                  currentUserDisplayName={user.displayName}
+                  defaultAnonymous={user.defaultAnonymous}
+                  onToggleLike={onToggleLike}
+                  onDeletePost={!post.isAnonymous ? onDeletePost : undefined}
+                  onToggleBookmark={onToggleBookmark}
+                  onShare={onShare}
+                  onVotePoll={onVotePoll}
+                  onAddComment={onAddComment}
+                  onAddReply={onAddReply}
+                  onToggleCommentLike={onToggleCommentLike}
+                  onReportPost={onReportPost}
+                />
+              </div>
             ))
           )}
         </div>

@@ -183,6 +183,8 @@ export function mapBackendDoubt(raw: any): StudyDoubt {
     title: raw.title,
     details: raw.details,
     isAnonymous: Boolean(raw.isAnonymous),
+    isArchived: Boolean(raw.isArchived),
+    authorId: raw.authorId || raw.author?.id || undefined,
     author: raw.isAnonymous ? undefined : mapAuthor(raw.author),
     timestamp: formatTimeLabel(raw.createdAt),
     solved: Boolean(raw.solved),

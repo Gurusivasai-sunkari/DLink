@@ -878,6 +878,22 @@ export function App() {
     showToast('Post deleted (demo mode)', 'info');
   };
 
+  const handleToggleArchivePost = (postId: string) => {
+    setPosts((prev) =>
+      prev.map((p) => {
+        if (p.id !== postId) return p;
+        const nextArchived = !p.isArchived;
+        showToast(
+          nextArchived
+            ? 'Post archived — hidden from public feeds'
+            : 'Post unarchived',
+          'info'
+        );
+        return { ...p, isArchived: nextArchived };
+      })
+    );
+  };
+
   const handleToggleBookmark = (postId: string) => {
     if (hasBackendAuth()) {
       apiClient
@@ -1794,6 +1810,22 @@ export function App() {
           onAddReply={handleAddReply}
           onToggleCommentLike={handleToggleCommentLike}
           onReportPost={setReportTarget}
+          onReportQotdContent={(payload) => {
+            setReports((prev) => [
+              {
+                id: `rep-qotd-${Date.now()}`,
+                targetType: payload.targetType,
+                targetId: payload.targetId,
+                targetSnippet: payload.targetSnippet,
+                reason: 'Reported Question of the Day response',
+                reportedAt: 'Just now',
+                status: 'Pending',
+                isAnonymousTarget: payload.isAnonymousTarget,
+              },
+              ...prev,
+            ]);
+            showToast('Response reported to moderation queue', 'warning');
+          }}
           onBlockAuthor={handleBlockAuthor}
           onAuthorClick={(author) => {
             setViewingStudent(author);
@@ -2078,6 +2110,22 @@ export function App() {
             }
             showToast('Resource reported to moderation queue', 'warning');
           }}
+          onReportContent={(payload) => {
+            setReports((prev) => [
+              {
+                id: `rep-study-${Date.now()}`,
+                targetType: payload.targetType,
+                targetId: payload.targetId,
+                targetSnippet: payload.targetSnippet,
+                reason: 'Reported Study Hub content',
+                reportedAt: 'Just now',
+                status: 'Pending',
+                isAnonymousTarget: payload.isAnonymousTarget,
+              },
+              ...prev,
+            ]);
+            showToast('Content reported to moderation queue', 'warning');
+          }}
           onAddNote={(note) => {
             if (hasBackendAuth()) {
               apiClient
@@ -2261,6 +2309,8 @@ export function App() {
           }}
           onToggleLike={handleToggleLike}
           onToggleBookmark={handleToggleBookmark}
+          onToggleArchivePost={handleToggleArchivePost}
+          onDeletePost={handleDeletePost}
           onShare={handleSharePost}
           onVotePoll={handleVotePoll}
           onAddComment={handleAddComment}

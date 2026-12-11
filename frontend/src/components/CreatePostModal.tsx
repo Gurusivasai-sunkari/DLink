@@ -1,11 +1,8 @@
 import React, { useState } from 'react';
 import {
-  BarChart3,
   Eye,
   ImagePlus,
-  Plus,
   Sparkles,
-  Trash2,
   VenetianMask,
   X,
 } from 'lucide-react';
@@ -22,12 +19,8 @@ import { apiClient, isBackendConfigured } from '../services/api';
 import { authStorage } from '../features/auth/mockAuth';
 
 const CATEGORIES: { id: PostCategory; label: string }[] = [
-  { id: 'campus_voice', label: 'Campus Voice' },
   { id: 'opinion', label: 'Opinion' },
-  { id: 'question', label: 'Question' },
   { id: 'confession', label: 'Confession' },
-  { id: 'experience', label: 'Experience' },
-  { id: 'poll', label: 'Poll' },
 ];
 
 const QUICK_HASHTAGS = [
@@ -37,17 +30,6 @@ const QUICK_HASHTAGS = [
   'Exams',
   'Clubs',
   'SRMAP',
-];
-
-const SAMPLE_CAMPUS_IMAGES = [
-  {
-    label: 'SRM AP Quad',
-    url: 'https://images.unsplash.com/photo-1541339907198-e08756dedf3f?auto=format&fit=crop&w=1000&q=80',
-  },
-  {
-    label: 'Study Group',
-    url: 'https://images.unsplash.com/photo-1522202176988-66273c2fd55f?auto=format&fit=crop&w=1000&q=80',
-  },
 ];
 
 interface CreatePostModalProps {
@@ -69,56 +51,67 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
   communities,
   initialCategory = 'opinion',
   initialAnonymous,
-  initialWithPoll = false,
   initialCommunityId,
   onPublish,
 }) => {
-  const [category, setCategory] = useState<PostCategory>(initialCategory);
+  const normalizedInitialCategory: PostCategory =
+    initialCategory === 'confession' ? 'confession' : 'opinion';
+
+  const [category, setCategory] = useState<PostCategory>(normalizedInitialCategory);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [uploadingImages, setUploadingImages] = useState(false);
   const [isAnonymous, setIsAnonymous] = useState<boolean>(
-    initialAnonymous ?? (initialCategory === 'confession' || user.defaultAnonymous)
+    initialAnonymous ?? (normalizedInitialCategory === 'confession' || user.defaultAnonymous)
   );
   const [communityId, setCommunityId] = useState<string>(initialCommunityId ?? '');
-  const [title, setTitle] = useState('');
   const [content, setContent] = useState('');
-  const [tagsInput, setTagsInput] = useState('');
+  const [selectedTags, setSelectedTags] = useState<string[]>([]);
+  const [customTagInput, setCustomTagInput] = useState('');
   const [imageUrls, setImageUrls] = useState<string[]>([]);
-  const [imageUrlInput, setImageUrlInput] = useState('');
   const [showImagePicker, setShowImagePicker] = useState(false);
-  const [includePoll, setIncludePoll] = useState(initialWithPoll);
-  const [pollQuestion, setPollQuestion] = useState('');
-  const [pollOptions, setPollOptions] = useState(['', '']);
   const [showPreview, setShowPreview] = useState(false);
 
   React.useEffect(() => {
     if (open) {
-      setCategory(initialCategory);
+      const nextCat: PostCategory =
+        initialCategory === 'confession' ? 'confession' : 'opinion';
+      setCategory(nextCat);
       setIsAnonymous(
-        initialAnonymous ?? (initialCategory === 'confession' || user.defaultAnonymous)
+        initialAnonymous ?? (nextCat === 'confession' || user.defaultAnonymous)
       );
       setCommunityId(initialCommunityId ?? '');
-      setIncludePoll(initialWithPoll || initialCategory === 'poll');
       setShowPreview(false);
+      setUploadError(null);
     }
   }, [
     open,
     initialCategory,
     initialAnonymous,
-    initialWithPoll,
     initialCommunityId,
     user.defaultAnonymous,
   ]);
 
   const selectedCommunity = communities.find((c) => c.id === communityId);
 
-  const cleanTags = tagsInput
-    .split(',')
-    .map((t) => t.trim().replace(/^#/, ''))
-    .filter(Boolean)
-    .slice(0, 4);
+  const toggleTag = (tag: string) => {
+    setSelectedTags((prev) => {
+      const exists = prev.some((t) => t.toLowerCase() === tag.toLowerCase());
+      if (exists) {
+        return prev.filter((t) => t.toLowerCase() !== tag.toLowerCase());
+      }
+      if (prev.length >= 4) return prev;
+      return [...prev, tag];
+    });
+  };
 
-  const validPollOptions = pollOptions.map((o) => o.trim()).filter(Boolean);
+  const handleAddCustomTag = () => {
+    const cleaned = customTagInput.trim().replace(/^#/, '');
+    if (!cleaned || selectedTags.length >= 4) return;
+    if (!selectedTags.some((t) => t.toLowerCase() === cleaned.toLowerCase())) {
+      setSelectedTags((prev) => [...prev, cleaned]);
+    }
+    setCustomTagInput('');
+  };
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files ?? []).slice(0, 4 - imageUrls.length);
@@ -159,18 +152,11 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
     });
   };
 
-  const addImageUrl = () => {
-    const trimmed = imageUrlInput.trim();
-    if (!trimmed || imageUrls.length >= 4) return;
-    setImageUrls((prev) => [...prev, trimmed]);
-    setImageUrlInput('');
-  };
-
   const buildDraftPost = (): CommunityPost => ({
     id: `post-${Date.now()}`,
     communityId: communityId || undefined,
     communityName: selectedCommunity?.name,
-    category: includePoll && validPollOptions.length >= 2 ? 'poll' : category,
+    category,
     isAnonymous,
     realAuthorId: user.id,
     isOwnPost: true,
@@ -188,11 +174,10 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
             verified: true,
           },
         }),
-    title: title.trim() || undefined,
     content: content.trim() || 'Your post preview will appear here.',
     imageUrl: imageUrls[0],
     imageUrls: imageUrls.length > 0 ? imageUrls : undefined,
-    tags: cleanTags.length > 0 ? cleanTags : ['SRMAP'],
+    tags: selectedTags.length > 0 ? selectedTags : ['SRMAP'],
     timestamp: 'Just now',
     createdAtMs: Date.now(),
     likes: 0,
@@ -201,32 +186,16 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
     comments: [],
     moderationStatus: 'published',
     reportedBy: [],
-    poll:
-      includePoll && validPollOptions.length >= 2
-        ? {
-            question: pollQuestion.trim() || title.trim() || 'Campus Poll',
-            endsIn: '24h left',
-            options: validPollOptions.map((text, idx) => ({
-              id: `opt-${idx}-${Date.now()}`,
-              text,
-              votes: 0,
-            })),
-          }
-        : undefined,
   });
 
   const handlePublish = (e: React.FormEvent) => {
     e.preventDefault();
     if (!content.trim()) return;
     onPublish(buildDraftPost());
-    setTitle('');
     setContent('');
-    setTagsInput('');
+    setSelectedTags([]);
+    setCustomTagInput('');
     setImageUrls([]);
-    setImageUrlInput('');
-    setPollQuestion('');
-    setPollOptions(['', '']);
-    setIncludePoll(false);
     setShowImagePicker(false);
     onClose();
   };
@@ -356,22 +325,23 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
               </select>
             </div>
 
-            {/* Category pills */}
-            <div className="flex flex-wrap gap-1.5">
+            {/* Strictly 2 Post Type Pills: Opinion | Confession */}
+            <div className="flex flex-wrap gap-2">
               {CATEGORIES.map((cat) => (
                 <button
                   key={cat.id}
                   type="button"
                   onClick={() => {
                     setCategory(cat.id);
-                    if (cat.id === 'confession') setIsAnonymous(true);
-                    if (cat.id === 'poll') setIncludePoll(true);
+                    if (cat.id === 'confession') {
+                      setIsAnonymous(true);
+                    }
                   }}
                   className={cn(
-                    'rounded-full border px-3 py-1 text-xs font-medium transition',
+                    'rounded-full border px-4 py-1.5 text-xs font-semibold transition',
                     category === cat.id
-                      ? 'border-[#526457] bg-[#526457] text-white'
-                      : 'border-[#E7E3DC] bg-white text-[#55544E] hover:border-[#526457]/40'
+                      ? 'border-[#20211F] bg-[#20211F] text-white'
+                      : 'border-[#E7E3DC] bg-white text-[#55544E] hover:border-[#20211F]/40'
                   )}
                 >
                   {cat.label}
@@ -379,78 +349,87 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
               ))}
             </div>
 
-            <input
-              type="text"
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              placeholder="Headline (optional)"
-              className="w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3.5 py-2 text-sm font-medium text-[#20211F] placeholder:text-[#77766F] focus:border-[#526457] focus:bg-white focus:outline-none"
-            />
-
+            {/* Single Clean Textarea */}
             <textarea
               rows={4}
               value={content}
               onChange={(e) => setContent(e.target.value)}
               placeholder={
-                isAnonymous
-                  ? 'Express yourself openly and respectfully. Your identity stays hidden from students...'
-                  : "What's happening at SRM AP today?"
+                category === 'confession'
+                  ? 'Write your confession anonymously...'
+                  : 'Share your opinion with SRM AP...'
               }
               className="w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3.5 py-2.5 text-sm text-[#20211F] placeholder:text-[#77766F] focus:border-[#526457] focus:bg-white focus:outline-none resize-none"
               required
             />
 
-            <div className="space-y-2">
+            {/* Compact Clickable Tag Chips + Inline Custom Tag Input */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              {QUICK_HASHTAGS.map((tag) => {
+                const active = selectedTags.some(
+                  (t) => t.toLowerCase() === tag.toLowerCase()
+                );
+                return (
+                  <button
+                    key={tag}
+                    type="button"
+                    onClick={() => toggleTag(tag)}
+                    className={cn(
+                      'rounded-full border px-2.5 py-1 text-[11px] font-medium transition',
+                      active
+                        ? 'border-[#20211F] bg-[#20211F] text-white'
+                        : 'border-[#E7E3DC] bg-white text-[#55544E] hover:bg-[#F5F2EC]'
+                    )}
+                  >
+                    #{tag}
+                  </button>
+                );
+              })}
+
+              {selectedTags
+                .filter(
+                  (t) =>
+                    !QUICK_HASHTAGS.some(
+                      (q) => q.toLowerCase() === t.toLowerCase()
+                    )
+                )
+                .map((custom) => (
+                  <button
+                    key={custom}
+                    type="button"
+                    onClick={() => toggleTag(custom)}
+                    className="inline-flex items-center gap-1 rounded-full border border-[#20211F] bg-[#20211F] px-2.5 py-1 text-[11px] font-medium text-white"
+                  >
+                    #{custom}
+                    <X className="h-3 w-3" />
+                  </button>
+                ))}
+
               <input
                 type="text"
-                value={tagsInput}
-                onChange={(e) => setTagsInput(e.target.value)}
-                placeholder="Tags (comma separated, e.g. HostelLife, Midsems)"
-                className="w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3.5 py-2 text-xs text-[#20211F] placeholder:text-[#77766F] focus:border-[#526457] focus:bg-white focus:outline-none"
+                value={customTagInput}
+                onChange={(e) => setCustomTagInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ',') {
+                    e.preventDefault();
+                    handleAddCustomTag();
+                  }
+                }}
+                onBlur={handleAddCustomTag}
+                placeholder="+ custom tag"
+                className="w-24 rounded-full border border-dashed border-[#D4CFC5] bg-[#F5F2EC] px-2.5 py-1 text-[11px] text-[#20211F] placeholder:text-[#77766F] focus:border-[#526457] focus:bg-white focus:outline-none"
               />
-              <div className="flex flex-wrap items-center gap-1.5">
-                {QUICK_HASHTAGS.map((tag) => {
-                  const active = cleanTags.some(
-                    (t) => t.toLowerCase() === tag.toLowerCase()
-                  );
-                  return (
-                    <button
-                      key={tag}
-                      type="button"
-                      onClick={() => {
-                        if (active) {
-                          setTagsInput(
-                            cleanTags
-                              .filter((t) => t.toLowerCase() !== tag.toLowerCase())
-                              .join(', ')
-                          );
-                        } else if (cleanTags.length < 4) {
-                          setTagsInput([...cleanTags, tag].join(', '));
-                        }
-                      }}
-                      className={cn(
-                        'rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition',
-                        active
-                          ? 'border-[#20211F] bg-[#20211F] text-white'
-                          : 'border-[#E7E3DC] bg-white text-[#55544E] hover:bg-[#F5F2EC]'
-                      )}
-                    >
-                      #{tag}
-                    </button>
-                  );
-                })}
-              </div>
             </div>
 
-            {/* Multi-Image Attachment Panel */}
+            {/* Compact Device Photo Upload Strip (Toggled by Images button) */}
             {showImagePicker && (
-              <div className="rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] p-3 space-y-2.5">
-                <div className="flex items-center justify-between">
+              <div className="rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] p-3 space-y-2">
+                <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-[#20211F]">
-                    Images ({imageUrls.length}/4)
+                    Photos ({imageUrls.length}/4)
                   </span>
-                  <label className="cursor-pointer rounded-lg bg-[#526457] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#435348]">
-                    Upload from Device
+                  <label className="cursor-pointer rounded-lg bg-[#526457] px-3 py-1 text-[11px] font-semibold text-white hover:bg-[#435348]">
+                    Choose from Device
                     <input
                       type="file"
                       accept="image/*"
@@ -459,38 +438,6 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
                       className="hidden"
                     />
                   </label>
-                </div>
-
-                <div className="flex gap-1.5">
-                  <input
-                    type="url"
-                    value={imageUrlInput}
-                    onChange={(e) => setImageUrlInput(e.target.value)}
-                    placeholder="Or paste an image URL..."
-                    className="flex-1 rounded-lg border border-[#E7E3DC] bg-white px-3 py-1.5 text-xs focus:border-[#526457] focus:outline-none"
-                  />
-                  <button
-                    type="button"
-                    onClick={addImageUrl}
-                    className="rounded-lg border border-[#E7E3DC] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#526457]"
-                  >
-                    Add
-                  </button>
-                </div>
-
-                <div className="flex flex-wrap gap-1.5">
-                  {SAMPLE_CAMPUS_IMAGES.map((img) => (
-                    <button
-                      key={img.label}
-                      type="button"
-                      onClick={() =>
-                        imageUrls.length < 4 && setImageUrls((prev) => [...prev, img.url])
-                      }
-                      className="rounded-lg border border-[#E7E3DC] bg-white px-2.5 py-1 text-[11px] font-medium text-[#55544E] hover:border-[#526457]/40"
-                    >
-                      + {img.label}
-                    </button>
-                  ))}
                 </div>
 
                 {uploadingImages && (
@@ -508,7 +455,10 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
                 {imageUrls.length > 0 && (
                   <div className="grid grid-cols-4 gap-2 pt-1">
                     {imageUrls.map((url, idx) => (
-                      <div key={idx} className="relative rounded-lg overflow-hidden border border-[#E7E3DC]">
+                      <div
+                        key={idx}
+                        className="relative rounded-lg overflow-hidden border border-[#E7E3DC]"
+                      >
                         <img src={url} alt="" className="h-16 w-full object-cover" />
                         <button
                           type="button"
@@ -527,93 +477,21 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
               </div>
             )}
 
-            {/* Poll Builder */}
-            {includePoll && (
-              <div className="rounded-xl border border-blue-200 bg-[#EDF1EE]/50 p-3.5 space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold text-[#20211F]">Interactive Poll</span>
-                  <button
-                    type="button"
-                    onClick={() => setIncludePoll(false)}
-                    className="text-[11px] font-medium text-rose-600 hover:underline"
-                  >
-                    Remove poll
-                  </button>
-                </div>
-                <input
-                  type="text"
-                  value={pollQuestion}
-                  onChange={(e) => setPollQuestion(e.target.value)}
-                  placeholder="Poll question..."
-                  className="w-full rounded-lg border border-[#E7E3DC] bg-white px-3 py-1.5 text-xs focus:border-[#526457] focus:outline-none"
-                />
-                <div className="space-y-1.5">
-                  {pollOptions.map((opt, idx) => (
-                    <div key={idx} className="flex items-center gap-1.5">
-                      <input
-                        type="text"
-                        value={opt}
-                        onChange={(e) => {
-                          const next = [...pollOptions];
-                          next[idx] = e.target.value;
-                          setPollOptions(next);
-                        }}
-                        placeholder={`Option ${idx + 1}`}
-                        className="flex-1 rounded-lg border border-[#E7E3DC] bg-white px-3 py-1.5 text-xs focus:border-[#526457] focus:outline-none"
-                      />
-                      {pollOptions.length > 2 && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setPollOptions(pollOptions.filter((_, i) => i !== idx))
-                          }
-                          className="p-1.5 text-[#77766F] hover:text-rose-600"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      )}
-                    </div>
-                  ))}
-                </div>
-                {pollOptions.length < 4 && (
-                  <button
-                    type="button"
-                    onClick={() => setPollOptions([...pollOptions, ''])}
-                    className="inline-flex items-center gap-1 text-xs font-semibold text-[#526457] hover:underline"
-                  >
-                    <Plus className="h-3.5 w-3.5" /> Add option
-                  </button>
+            {/* Bottom Bar: ONLY Images on bottom-left & Publish on bottom-right */}
+            <div className="flex items-center justify-between gap-2 border-t border-slate-100 pt-3">
+              <button
+                type="button"
+                onClick={() => setShowImagePicker((v) => !v)}
+                className={cn(
+                  'inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition',
+                  showImagePicker || imageUrls.length > 0
+                    ? 'border-[#526457] bg-[#EDF1EE] text-[#526457]'
+                    : 'border-[#E7E3DC] text-[#55544E] hover:bg-slate-50'
                 )}
-              </div>
-            )}
-
-            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowImagePicker((v) => !v)}
-                  className={cn(
-                    'inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition',
-                    showImagePicker
-                      ? 'border-[#526457] bg-[#EDF1EE] text-[#526457]'
-                      : 'border-[#E7E3DC] text-[#55544E] hover:bg-slate-50'
-                  )}
-                >
-                  <ImagePlus className="h-3.5 w-3.5" /> Images
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setIncludePoll((v) => !v)}
-                  className={cn(
-                    'inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition',
-                    includePoll
-                      ? 'border-[#526457] bg-[#EDF1EE] text-[#526457]'
-                      : 'border-[#E7E3DC] text-[#55544E] hover:bg-slate-50'
-                  )}
-                >
-                  <BarChart3 className="h-3.5 w-3.5" /> Poll
-                </button>
-              </div>
+              >
+                <ImagePlus className="h-3.5 w-3.5" />
+                Images{imageUrls.length > 0 ? ` (${imageUrls.length})` : ''}
+              </button>
 
               <button
                 type="submit"

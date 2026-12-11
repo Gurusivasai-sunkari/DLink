@@ -9,10 +9,8 @@ import {
   Laugh,
   MapPin,
   Plus,
-  Send,
   Share2,
   SmilePlus,
-  Sparkles,
   Swords,
   Trophy,
   VenetianMask,
@@ -40,7 +38,7 @@ interface FunZonePageProps {
   onNotify: (msg: string) => void;
 }
 
-type FunZoneTab = 'memes' | 'shots' | 'creative' | 'qotd';
+type FunZoneTab = 'memes' | 'shots' | 'creative';
 type CreativeFilter = 'all' | 'poetry' | 'stories' | 'art';
 type MemeTheme = 'dark' | 'sunset' | 'indigo' | 'emerald';
 
@@ -64,15 +62,6 @@ interface BattleItem {
   right: { label: string; votes: number };
   voted: '' | 'left' | 'right';
   suggestedBy?: string;
-}
-
-interface QotdResponseItem {
-  id: string;
-  authorLabel: string;
-  isAnonymous: boolean;
-  text: string;
-  likes: number;
-  likedByMe?: boolean;
 }
 
 interface CampusShotItem {
@@ -228,44 +217,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
   const [openMemeTrayId, setOpenMemeTrayId] = useState<string | null>(null);
   const [sharePayload, setSharePayload] = useState<SharePayload | null>(null);
 
-  // 1. Question of the Day (persisted)
-  const [qotdPrompt, setQotdPrompt] = useState(
-    'What campus spot or ritual makes your week better?'
-  );
-  const [qotdSuggestedBy, setQotdSuggestedBy] = useState<string>('Diya Krishnan');
-  const [qotdAnon, setQotdAnon] = useState(user.defaultAnonymous);
-  const [qotdInput, setQotdInput] = useState('');
-  const [suggestQotdOpen, setSuggestQotdOpen] = useState(false);
-  const [suggestQotdText, setSuggestQotdText] = useState('');
-  const [suggestQotdAnon, setSuggestQotdAnon] = useState(false);
-  const [, setQotdSuggestions] = useLocalStorage<
-    Array<{ id: string; question: string; suggestedBy: string; isAnonymous: boolean; createdAt: string }>
-  >('dlink_v1_qotd_suggestions', []);
-  const [qotdResponses, setQotdResponses] = useLocalStorage<QotdResponseItem[]>(
-    'dlink_v1_qotd',
-    isDemoMode
-      ? [
-          {
-            id: 'q-1',
-            authorLabel: 'Anonymous Student',
-            isAnonymous: true,
-            text: 'Secret shaded walkway from Vedavati Hostel straight to Academic Block C.',
-            likes: 41,
-            likedByMe: false,
-          },
-          {
-            id: 'q-2',
-            authorLabel: 'Diya Krishnan',
-            isAnonymous: false,
-            text: '24/7 rooftop hammock garden with fast Wi-Fi and fairy lights.',
-            likes: 29,
-            likedByMe: false,
-          },
-        ]
-      : []
-  );
-
-  // 2. Campus Memes (persisted)
+  // 1. Campus Memes (persisted)
   const [memes, setMemes] = useLocalStorage<MemeItem[]>(
     'dlink_v1_memes',
     isDemoMode
@@ -369,39 +321,17 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
     if (!hasBackend) return;
     let cancelled = false;
     Promise.allSettled([
-      apiClient.getQotd(),
       apiClient.listMemes(),
       apiClient.listBattles(),
-    ]).then(([qRes, mRes, bRes]) => {
+    ]).then(([mRes, bRes]) => {
       if (cancelled) return;
-      if (qRes.status === 'fulfilled') {
-        setQotdPrompt(qRes.value.question.prompt);
-        const maybeSuggestedBy = (qRes.value.question as { suggestedBy?: string }).suggestedBy;
-        if (maybeSuggestedBy) {
-          setQotdSuggestedBy(maybeSuggestedBy);
-        }
-        setQotdResponses(
-          qRes.value.responses.map((r) => ({
-            id: r.id,
-            authorLabel: r.authorLabel,
-            isAnonymous: r.isAnonymous,
-            text: r.text,
-            likes: 0,
-            likedByMe: false,
-          }))
-        );
-      }
       if (mRes.status === 'fulfilled') {
         setMemes(mRes.value.memes);
       }
       if (bRes.status === 'fulfilled') {
         setBattles(bRes.value.battles);
       }
-      if (
-        qRes.status === 'rejected' &&
-        mRes.status === 'rejected' &&
-        bRes.status === 'rejected'
-      ) {
+      if (mRes.status === 'rejected' && bRes.status === 'rejected') {
         setFunZoneError('Unable to load Fun Zone data from backend.');
       }
     });
@@ -431,10 +361,10 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
       0
     );
     if (hasBackend) {
-      return battleVotes + memeReactions + qotdResponses.length + openMic.length;
+      return battleVotes + memeReactions + openMic.length;
     }
-    return Math.max(420, 420 + battleVotes + memeReactions + qotdResponses.length + openMic.length);
-  }, [hasBackend, battles, memes, qotdResponses.length, openMic.length]);
+    return Math.max(420, 420 + battleVotes + memeReactions + openMic.length);
+  }, [hasBackend, battles, memes, openMic.length]);
 
   // Top Meme ID for "🏆 Top Campus Vibe" badge
   const topMemeId = useMemo(() => {
@@ -531,66 +461,6 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
       }
     };
     reader.readAsDataURL(file);
-  };
-
-  const handleQotdSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!qotdInput.trim()) return;
-    setFunZoneError(null);
-    if (hasBackend) {
-      try {
-        const res = await apiClient.submitQotdResponse(qotdInput.trim(), qotdAnon);
-        setQotdResponses((prev) => [
-          {
-            id: res.response.id,
-            authorLabel: res.response.authorLabel,
-            isAnonymous: res.response.isAnonymous,
-            text: res.response.text,
-            likes: 0,
-            likedByMe: false,
-          },
-          ...prev,
-        ]);
-        setQotdInput('');
-        onNotify(
-          res.heldForReview
-            ? 'Response held for moderation review.'
-            : 'Response added to Question of the Day!'
-        );
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Failed to submit response.';
-        setFunZoneError(msg);
-        onNotify(msg);
-      }
-      return;
-    }
-    setQotdResponses((prev) => [
-      {
-        id: `q-${Date.now()}`,
-        authorLabel: qotdAnon ? 'Anonymous Student' : user.displayName,
-        isAnonymous: qotdAnon,
-        text: qotdInput.trim(),
-        likes: 1,
-        likedByMe: true,
-      },
-      ...prev,
-    ]);
-    setQotdInput('');
-    onNotify('Response added to Question of the Day (demo mode)!');
-  };
-
-  const handleToggleQotdLike = (responseId: string) => {
-    setQotdResponses((prev) =>
-      prev.map((r) => {
-        if (r.id !== responseId) return r;
-        const nextLiked = !r.likedByMe;
-        return {
-          ...r,
-          likedByMe: nextLiked,
-          likes: nextLiked ? r.likes + 1 : Math.max(0, r.likes - 1),
-        };
-      })
-    );
   };
 
   const handleAddMeme = async (e: React.FormEvent) => {
@@ -872,25 +742,6 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
     onNotify("Submitted to Admins for tomorrow's battle!");
   };
 
-  const handleSuggestQotd = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!suggestQotdText.trim()) return;
-    const suggestedBy = suggestQotdAnon ? 'Anonymous Student' : user.displayName;
-    setQotdSuggestions((prev) => [
-      {
-        id: `qs-${Date.now()}`,
-        question: suggestQotdText.trim(),
-        suggestedBy,
-        isAnonymous: suggestQotdAnon,
-        createdAt: new Date().toISOString(),
-      },
-      ...prev,
-    ]);
-    setSuggestQotdText('');
-    setSuggestQotdOpen(false);
-    onNotify('Sent to Admins for approval!');
-  };
-
   const subTabs: Array<{
     id: FunZoneTab;
     emoji: string;
@@ -910,13 +761,6 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
       label: 'Campus Shots',
       activeClass:
         'bg-gradient-to-r from-emerald-500 to-teal-500 text-white border-transparent shadow-sm shadow-emerald-500/20',
-    },
-    {
-      id: 'qotd',
-      emoji: '💬',
-      label: 'Question of the Day',
-      activeClass:
-        'bg-gradient-to-r from-sky-500 to-indigo-500 text-white border-transparent shadow-sm shadow-sky-500/20',
     },
     {
       id: 'creative',
@@ -1596,109 +1440,6 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
         </section>
       )}
 
-      {activeTab === 'qotd' && (
-        <section className="rounded-2xl border border-[#E7E3DC] bg-white p-4 sm:p-5 space-y-4 shadow-xs animate-fade-up">
-          <div className="rounded-2xl bg-gradient-to-br from-sky-500 via-blue-600 to-indigo-600 p-4 text-white space-y-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1 rounded-full bg-white/20 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-white">
-                <Sparkles className="h-3 w-3" /> Question of the Day
-              </span>
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-semibold text-sky-100">
-                  {qotdResponses.length} responses
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setSuggestQotdOpen(true)}
-                  className="inline-flex items-center gap-1 rounded-full bg-white px-2.5 py-1 text-[11px] font-bold text-indigo-700 shadow-xs hover:bg-sky-50 transition active:scale-95"
-                >
-                  <span>💡</span>
-                  <span>Suggest a Question</span>
-                </button>
-              </div>
-            </div>
-            <h2 className="font-display text-base sm:text-lg font-extrabold leading-snug">
-              {qotdPrompt}
-            </h2>
-            <div className="pt-0.5">
-              <span className="inline-flex items-center gap-1 rounded-full bg-white/15 px-2.5 py-0.5 text-[11px] font-semibold text-sky-50">
-                Suggested by {qotdSuggestedBy || 'Anonymous Student'}
-              </span>
-            </div>
-          </div>
-
-          <div className="space-y-2.5 max-h-72 overflow-y-auto pr-1">
-            {qotdResponses.length === 0 ? (
-              <p className="py-4 text-center text-xs text-[#77766F]">
-                No responses yet. Be the first to answer!
-              </p>
-            ) : (
-              qotdResponses.map((r) => (
-                <div
-                  key={r.id}
-                  className="rounded-2xl border border-[#E7E3DC] bg-[#F5F2EC]/70 p-3.5 text-xs space-y-1.5"
-                >
-                  <div className="flex items-center justify-between gap-2 text-[11px] text-[#77766F]">
-                    <span className="font-bold text-[#20211F] flex items-center gap-1.5">
-                      {r.isAnonymous && (
-                        <VenetianMask className="h-3.5 w-3.5 text-indigo-600" />
-                      )}
-                      {r.authorLabel}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => handleToggleQotdLike(r.id)}
-                      className={cn(
-                        'inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold transition active:scale-90',
-                        r.likedByMe
-                          ? 'bg-rose-50 text-rose-600'
-                          : 'bg-white text-[#55544E] border border-[#E7E3DC]'
-                      )}
-                    >
-                      <Heart
-                        className={cn('h-3 w-3', r.likedByMe && 'fill-rose-500')}
-                      />
-                      <span>{r.likes}</span>
-                    </button>
-                  </div>
-                  <p className="text-xs sm:text-sm text-[#1E293B] leading-relaxed">
-                    {r.text}
-                  </p>
-                </div>
-              ))
-            )}
-          </div>
-
-          <form
-            onSubmit={handleQotdSubmit}
-            className="space-y-2.5 border-t border-[#EFECE6] pt-3"
-          >
-            <div className="flex gap-2">
-              <input
-                type="text"
-                value={qotdInput}
-                onChange={(e) => setQotdInput(e.target.value)}
-                placeholder="Drop your answer..."
-                className="flex-1 rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3.5 py-2.5 text-xs focus:border-indigo-500 focus:bg-white focus:outline-none"
-              />
-              <button
-                type="submit"
-                disabled={!qotdInput.trim()}
-                className="inline-flex items-center justify-center rounded-xl bg-gradient-to-r from-sky-500 to-indigo-600 px-4 py-2.5 text-xs font-bold text-white shadow-xs hover:opacity-95 disabled:opacity-40 transition"
-                aria-label="Send QOTD response"
-              >
-                <Send className="h-4 w-4" />
-              </button>
-            </div>
-            <IdentitySelectorPill
-              displayName={user.displayName}
-              isAnonymous={qotdAnon}
-              onChange={setQotdAnon}
-            />
-          </form>
-        </section>
-      )}
-
       {/* Drop a Vibe Quick Launcher Modal */}
       <Modal
         open={dropVibeOpen}
@@ -2099,72 +1840,6 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
               className="rounded-xl bg-gradient-to-r from-amber-500 to-rose-500 px-4 py-2 text-xs font-bold text-white shadow-xs hover:opacity-95"
             >
               Submit Battle Idea
-            </button>
-          </div>
-        </form>
-      </Modal>
-
-      {/* Suggest a Question Modal */}
-      <Modal
-        open={suggestQotdOpen}
-        onClose={() => setSuggestQotdOpen(false)}
-        title="💡 Suggest a Question"
-        subtitle="Send a Question of the Day prompt to Admins for approval."
-        maxWidthClass="max-w-md"
-      >
-        <form onSubmit={handleSuggestQotd} className="space-y-3.5">
-          <div className="space-y-1.5">
-            <label className="text-[11px] font-bold uppercase tracking-wide text-[#55544E]">
-              Your Question
-            </label>
-            <textarea
-              rows={3}
-              value={suggestQotdText}
-              onChange={(e) => setSuggestQotdText(e.target.value)}
-              placeholder="e.g. What's the most underrated hangout spot on campus?"
-              className="w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] p-3 text-xs focus:border-indigo-400 focus:bg-white focus:outline-none resize-none"
-              required
-            />
-          </div>
-
-          <div className="space-y-1.5">
-            <label className="text-[11px] font-bold uppercase tracking-wide text-[#55544E]">
-              Attribution
-            </label>
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => setSuggestQotdAnon(false)}
-                className={cn(
-                  'rounded-xl border px-3 py-2 text-xs font-semibold transition',
-                  !suggestQotdAnon
-                    ? 'border-indigo-600 bg-indigo-600 text-white'
-                    : 'border-[#E7E3DC] bg-[#F5F2EC] text-[#55544E]'
-                )}
-              >
-                Credit my name
-              </button>
-              <button
-                type="button"
-                onClick={() => setSuggestQotdAnon(true)}
-                className={cn(
-                  'rounded-xl border px-3 py-2 text-xs font-semibold transition',
-                  suggestQotdAnon
-                    ? 'border-indigo-600 bg-indigo-600 text-white'
-                    : 'border-[#E7E3DC] bg-[#F5F2EC] text-[#55544E]'
-                )}
-              >
-                Suggest as Anonymous Student
-              </button>
-            </div>
-          </div>
-
-          <div className="flex justify-end pt-1">
-            <button
-              type="submit"
-              className="rounded-xl bg-gradient-to-r from-sky-500 to-indigo-600 px-4 py-2 text-xs font-bold text-white shadow-xs hover:opacity-95"
-            >
-              Send for Approval
             </button>
           </div>
         </form>
