@@ -31,7 +31,7 @@ import { apiClient, isBackendConfigured } from '../services/api';
 import { authStorage } from '../features/auth/mockAuth';
 import { IdentitySelectorPill } from '../features/anonymous-system/IdentityBadge';
 import BouncingDotTabs from '../components/ui/BouncingDotTabs';
-import { DoorLeaveButton } from '../components/ui/DoorLeaveButton';
+import { GooeyLeaveConfirm } from '../components/ui/GooeyLeaveConfirm';
 import { cn } from '../utils/cn';
 
 type DirectoryFilter = 'joined' | Community['category'];
@@ -272,7 +272,7 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
         <section className="overflow-hidden rounded-2xl border border-[#E7E3DC] bg-white shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
           <div
             className={cn(
-              'h-24 sm:h-28 bg-gradient-to-r p-4 flex items-start justify-between',
+              'relative h-24 sm:h-28 bg-gradient-to-r',
               activeCommunity.coverGradient || 'from-[#526457] to-[#3B82F6]'
             )}
           >
@@ -282,29 +282,35 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
                 setActiveCommunityId(null);
                 setOpenMenuMsgId(null);
               }}
-              className="flex h-8 w-8 items-center justify-center rounded-full bg-white/90 text-[#20211F] shadow-xs hover:bg-white transition"
+              className="absolute top-4 left-4 z-20 flex h-[38px] w-[38px] items-center justify-center rounded-full bg-white/95 text-[#20211F] shadow-xs hover:bg-white transition cursor-pointer"
               aria-label="Back to Communities"
             >
               <ArrowLeft className="h-4 w-4" />
             </button>
 
-            <div className="flex items-center gap-2">
+            <div className="absolute top-3.5 right-4 z-20 flex items-center justify-end">
               {activeCommunity.isJoined ? (
-                <>
-                  <span className="rounded-full bg-white/95 px-3.5 py-1.5 text-xs font-semibold text-[#526457] shadow-xs">
-                    Joined ✓
-                  </span>
-                  <DoorLeaveButton
-                    communityName={activeCommunity.name}
-                    onConfirmLeave={async () => {
-                      if (onLeaveCommunity) {
-                        await onLeaveCommunity(activeCommunity.id);
-                      } else {
-                        onToggleJoinCommunity(activeCommunity.id);
-                      }
-                    }}
-                  />
-                </>
+                <GooeyLeaveConfirm
+                  communityName={activeCommunity.name}
+                  size={38}
+                  expandMs={480}
+                  collapseMs={420}
+                  pillColor="#FFFFFF"
+                  topColor="#FFFFFF"
+                  edgeColor="rgba(24,24,27,0.12)"
+                  accent="#DC2626"
+                  cancelColor="#18181B"
+                  cancelHoverColor="#ECE9E2"
+                  confirmText="Leave"
+                  cancelText="Cancel"
+                  onConfirmLeave={async () => {
+                    if (onLeaveCommunity) {
+                      await onLeaveCommunity(activeCommunity.id);
+                    } else {
+                      onToggleJoinCommunity(activeCommunity.id);
+                    }
+                  }}
+                />
               ) : activeCommunity.membershipStatus === 'PENDING' ? (
                 <span className="rounded-full bg-amber-100 px-4 py-1.5 text-xs font-semibold text-amber-800 shadow-xs">
                   Request Pending
