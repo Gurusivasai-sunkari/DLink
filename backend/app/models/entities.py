@@ -100,8 +100,17 @@ class Community(Base):
     name: Mapped[str] = mapped_column(String(120), unique=True, nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=False)
     category: Mapped[CommunityCategory] = mapped_column(Enum(CommunityCategory, name="CommunityCategory"), nullable=False)
+    visibility: Mapped[str] = mapped_column(String(20), default="PUBLIC", nullable=False)
+    purpose: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    department: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    hostel: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    clubType: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    interestTags: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+    logoUrl: Mapped[str | None] = mapped_column(String(500), nullable=True)
     coverUrl: Mapped[str | None] = mapped_column(String(500), nullable=True)
     rules: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+    isActive: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    isArchived: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     createdAt: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
     updatedAt: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False)
 
@@ -109,7 +118,10 @@ class Community(Base):
     posts: Mapped[list["Post"]] = relationship(back_populates="community")
     messages: Mapped[list["CommunityMessage"]] = relationship(back_populates="community", cascade="all, delete-orphan")
 
-    __table_args__ = (Index("Community_category_idx", "category"),)
+    __table_args__ = (
+        Index("Community_category_idx", "category"),
+        Index("Community_active_archived_category_idx", "isActive", "isArchived", "category"),
+    )
 
 
 class CommunityMember(Base):
@@ -118,6 +130,8 @@ class CommunityMember(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_id)
     userId: Mapped[str] = mapped_column(ForeignKey("User.id", ondelete="CASCADE"), nullable=False)
     communityId: Mapped[str] = mapped_column(ForeignKey("Community.id", ondelete="CASCADE"), nullable=False)
+    role: Mapped[str] = mapped_column(String(30), default="MEMBER", nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="JOINED", nullable=False)
     isModerator: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     joinedAt: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
 

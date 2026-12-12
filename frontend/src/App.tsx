@@ -19,6 +19,7 @@ import type {
   Community,
   CommunityMessage,
   CommunityPost,
+  ForYouHighlight,
   ModerationKeyword,
   ModerationReport,
   ModerationStatus,
@@ -360,6 +361,7 @@ export function App() {
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const [backendLoading, setBackendLoading] = useState(false);
   const [backendError, setBackendError] = useState<string | null>(null);
+  const [forYouHighlights, setForYouHighlights] = useState<ForYouHighlight[]>([]);
   const [postsPage, setPostsPage] = useState(1);
   const [feedFilter, setFeedFilter] = useState<FeedFilter>('for_you');
   const [hasMorePosts, setHasMorePosts] = useState(false);
@@ -375,7 +377,7 @@ export function App() {
     try {
       const [postsRes, commRes, doubtsRes, notesRes, notifRes, creativeRes] =
         await Promise.allSettled([
-          apiClient.listPosts({ page: 1, limit: 20 }),
+          apiClient.listPosts({ page: 1, limit: 20, filter: 'for_you' }),
           apiClient.listCommunities(),
           apiClient.listDoubts(),
           apiClient.listNotes(),
@@ -386,6 +388,7 @@ export function App() {
       if (epoch !== sessionEpoch.current) return;
       if (postsRes.status === 'fulfilled') {
         setPosts(postsRes.value.posts.map((p) => mapBackendPost(p, currentUid)));
+        setForYouHighlights(postsRes.value.highlights ?? []);
         setPostsPage(1);
         setHasMorePosts(postsRes.value.posts.length === 20);
       } else {
@@ -579,6 +582,7 @@ export function App() {
       try {
         const res = await apiClient.listPosts({ page: 1, limit: 20, filter: nextFilter });
         setPosts(res.posts.map((p) => mapBackendPost(p, user.id)));
+        setForYouHighlights(nextFilter === 'for_you' ? (res.highlights ?? []) : []);
         setPostsPage(1);
         setHasMorePosts(res.posts.length === 20);
       } catch (err) {
@@ -1305,31 +1309,47 @@ export function App() {
     showToast(`Blocked ${author.name}. Manage blocks in Settings.`, 'info');
   };
 
-  const handleToggleJoinCommunity = (communityId: string) => {
+  const handleJoinCommunity = (communityId: string) => {
     const prevCommunities = communities;
     const targetComm = communities.find((c) => c.id === communityId);
-    const wasJoined = Boolean(targetComm?.isJoined);
+    if (!targetComm || targetComm.isJoined || targetComm.membershipStatus === 'PENDING') return;
+    const nextStatus = targetComm.visibility === 'PRIVATE' ? 'PENDING' : 'JOINED';
     setCommunities((prev) =>
-      prev.map((c) => {
-        if (c.id !== communityId) return c;
-        const nextJoined = !c.isJoined;
-        if (nextJoined) {
-          realtimeClient.joinCommunity(communityId);
-        } else {
-          realtimeClient.leaveCommunity(communityId);
-        }
-        showToast(nextJoined ? `Joined ${c.name}` : `Left ${c.name}`, 'info');
-        return {
-          ...c,
-          isJoined: nextJoined,
-          memberCount: nextJoined ? c.memberCount + 1 : Math.max(0, c.memberCount - 1),
-        };
-      })
+      prev.map((c) =>
+        c.id === communityId
+          ? {
+              ...c,
+              isJoined: nextStatus === 'JOINED',
+              membershipStatus: nextStatus,
+              memberCount: nextStatus === 'JOINED' ? c.memberCount + 1 : c.memberCount,
+            }
+          : c
+      )
     );
+    if (nextStatus === 'JOINED') {
+      realtimeClient.joinCommunity(communityId);
+    }
     if (hasBackendAuth()) {
       apiClient
-        .toggleJoinCommunity(communityId)
+        .joinCommunity(communityId)
         .then((res) => {
+          setCommunities((prev) =>
+            prev.map((c) =>
+              c.id === communityId
+                ? {
+                    ...c,
+                    isJoined: res.joined,
+                    membershipStatus: res.membershipStatus,
+                  }
+                : c
+            )
+          );
+          showToast(
+            res.membershipStatus === 'PENDING'
+              ? `Join request sent for ${targetComm.name}`
+              : `Joined ${targetComm.name}`,
+            'info'
+          );
           if (res.joined) {
             apiClient
               .listCommunityMessages(communityId)
@@ -1345,13 +1365,42 @@ export function App() {
         })
         .catch((err) => {
           setCommunities(prevCommunities);
-          if (wasJoined) {
-            realtimeClient.joinCommunity(communityId);
-          } else {
-            realtimeClient.leaveCommunity(communityId);
-          }
-          showToast(err instanceof Error ? err.message : 'Failed to update membership', 'warning');
+          realtimeClient.leaveCommunity(communityId);
+          showToast(err instanceof Error ? err.message : 'Unable to join community', 'warning');
         });
+    } else {
+      showToast(`Joined ${targetComm.name}`, 'info');
+    }
+  };
+
+  const handleLeaveCommunity = async (communityId: string): Promise<void> => {
+    const targetComm = communities.find((c) => c.id === communityId);
+    if (!targetComm) return;
+    if (hasBackendAuth()) {
+      await apiClient.leaveCommunity(communityId);
+    }
+    setCommunities((prev) =>
+      prev.map((c) =>
+        c.id === communityId
+          ? {
+              ...c,
+              isJoined: false,
+              membershipStatus: 'NOT_JOINED',
+              memberCount: c.isJoined ? Math.max(0, c.memberCount - 1) : c.memberCount,
+            }
+          : c
+      )
+    );
+    realtimeClient.leaveCommunity(communityId);
+    showToast(`Left ${targetComm.name}`, 'info');
+  };
+
+  const handleToggleJoinCommunity = (communityId: string) => {
+    const targetComm = communities.find((c) => c.id === communityId);
+    if (targetComm?.isJoined) {
+      handleLeaveCommunity(communityId);
+    } else {
+      handleJoinCommunity(communityId);
     }
   };
 
@@ -1790,6 +1839,8 @@ export function App() {
         <HomePage
           user={user}
           posts={visiblePosts}
+          highlights={forYouHighlights}
+          onNavigateToSection={(sec) => navigate(sec)}
           isLoading={backendLoading}
           loadError={backendError}
           onRetry={() => hydrateFromBackend(user.role, user.id)}
@@ -1843,6 +1894,8 @@ export function App() {
             communities={communities}
             messages={communityMessages}
             onToggleJoinCommunity={handleToggleJoinCommunity}
+            onJoinCommunity={handleJoinCommunity}
+            onLeaveCommunity={handleLeaveCommunity}
             onCreateCommunity={(comm) => {
               if (hasBackendAuth()) {
                 apiClient
@@ -1850,7 +1903,9 @@ export function App() {
                     name: comm.name,
                     description: comm.description,
                     category: comm.category,
-                    rules: comm.rules,
+                    visibility: comm.visibility || 'PUBLIC',
+                    purpose: comm.purpose || comm.description,
+                    rules: comm.rules?.length ? comm.rules : ['Be respectful to all SRM AP students.'],
                   })
                   .then((res) => {
                     const mapped = mapBackendCommunity(res.community);
@@ -2702,6 +2757,14 @@ export function App() {
               setPosts((prev) => [ann, ...prev]);
               appendAuditLog('ANNOUNCEMENT_BROADCAST', ann.id, `Broadcasted "${title}"`);
               showToast('Announcement broadcasted!');
+            }}
+            onCommunitiesChanged={() => {
+              if (hasBackendAuth()) {
+                apiClient
+                  .listCommunities()
+                  .then((res) => setCommunities(res.communities.map(mapBackendCommunity)))
+                  .catch(() => {});
+              }
             }}
             onExitAdminMode={() => {
               navigate('home', undefined, true);

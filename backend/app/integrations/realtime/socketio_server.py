@@ -4,7 +4,7 @@ import socketio
 
 from app.core.config import get_settings
 from app.database.session import get_session_factory
-from app.models import CommunityMember, User, UserRole
+from app.models import Community, CommunityMember, User, UserRole
 from app.security.jwt import decode_auth_token
 
 
@@ -19,18 +19,22 @@ def _extract_token(environ: dict[str, Any], auth: Any) -> str | None:
 
 
 def _can_join_community(user_id: str, role: UserRole, community_id: str) -> bool:
-    if role in (UserRole.ADMIN, UserRole.SUPER_ADMIN, UserRole.MODERATOR):
-        return True
     factory = get_session_factory()
     if factory is None:
         return False
     db = factory()
     try:
+        comm = db.query(Community).filter(Community.id == community_id).first()
+        if comm is None or not comm.isActive or comm.isArchived:
+            return False
+        if role in (UserRole.ADMIN, UserRole.SUPER_ADMIN, UserRole.MODERATOR):
+            return True
         member = (
             db.query(CommunityMember)
             .filter(
                 CommunityMember.userId == user_id,
                 CommunityMember.communityId == community_id,
+                CommunityMember.status == "JOINED",
             )
             .first()
         )

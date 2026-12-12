@@ -1,5 +1,6 @@
-from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import BaseModel, Field, field_validator
+from sqlalchemy import func
 from sqlalchemy.orm import Session, selectinload
 
 from app.database.session import get_db
@@ -12,20 +13,100 @@ from app.models import (
     CommunityMember,
     CommunityMessage,
     ModerationStatus,
+    Post,
+    User,
     UserRole,
 )
 from app.moderation.pipeline import moderation_pipeline
 from app.security.jwt import AuthPayload
 from app.security.rbac import get_current_user, require_roles
+from app.security.sanitize import clean_name, clean_text, require_text
 
 router = APIRouter(prefix="/api/communities", tags=["Communities"])
 
+VALID_VISIBILITIES = {"PUBLIC", "PRIVATE"}
+VALID_COMMUNITY_ROLES = {"COMMUNITY_OWNER", "COMMUNITY_MODERATOR", "MEMBER"}
+
 
 class CreateCommunityRequest(BaseModel):
-    name: str = Field(min_length=2, max_length=80)
-    description: str = Field(min_length=5, max_length=500)
+    name: str = Field(min_length=2, max_length=120)
+    description: str = Field(min_length=5, max_length=800)
     category: CommunityCategory
-    rules: list[str] | None = None
+    visibility: str = Field(default="PUBLIC", max_length=20)
+    purpose: str = Field(default="", max_length=800)
+    rules: list[str] | None = Field(default=None, max_length=20)
+    department: str | None = Field(default=None, max_length=80)
+    hostel: str | None = Field(default=None, max_length=80)
+    clubType: str | None = Field(default=None, max_length=80)
+    interestTags: list[str] = Field(default_factory=list, max_length=15)
+    logoUrl: str | None = Field(default=None, max_length=500)
+    coverUrl: str | None = Field(default=None, max_length=500)
+    isActive: bool = True
+
+    @field_validator("visibility")
+    @classmethod
+    def _check_visibility(cls, v: str) -> str:
+        norm = v.strip().upper()
+        if norm not in VALID_VISIBILITIES:
+            raise ValueError("Visibility must be PUBLIC or PRIVATE.")
+        return norm
+
+
+class UpdateCommunityRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=2, max_length=120)
+    description: str | None = Field(default=None, min_length=5, max_length=800)
+    category: CommunityCategory | None = None
+    visibility: str | None = Field(default=None, max_length=20)
+    purpose: str | None = Field(default=None, min_length=3, max_length=800)
+    rules: list[str] | None = Field(default=None, min_length=1, max_length=20)
+    department: str | None = Field(default=None, max_length=80)
+    hostel: str | None = Field(default=None, max_length=80)
+    clubType: str | None = Field(default=None, max_length=80)
+    interestTags: list[str] | None = Field(default=None, max_length=15)
+    logoUrl: str | None = Field(default=None, max_length=500)
+    coverUrl: str | None = Field(default=None, max_length=500)
+    isActive: bool | None = None
+    isArchived: bool | None = None
+
+    @field_validator("visibility")
+    @classmethod
+    def _check_visibility(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        norm = v.strip().upper()
+        if norm not in VALID_VISIBILITIES:
+            raise ValueError("Visibility must be PUBLIC or PRIVATE.")
+        return norm
+
+
+class UpdateMemberRequest(BaseModel):
+    role: str | None = Field(default=None, max_length=30)
+    status: str | None = Field(default=None, max_length=20)
+
+    @field_validator("role")
+    @classmethod
+    def _check_role(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        norm = v.strip().upper()
+        if norm not in VALID_COMMUNITY_ROLES:
+            raise ValueError("Role must be COMMUNITY_OWNER, COMMUNITY_MODERATOR, or MEMBER.")
+        return norm
+
+    @field_validator("status")
+    @classmethod
+    def _check_status(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        norm = v.strip().upper()
+        if norm not in {"JOINED", "PENDING"}:
+            raise ValueError("Status must be JOINED or PENDING.")
+        return norm
+
+
+class CreateAnnouncementRequest(BaseModel):
+    title: str = Field(min_length=2, max_length=180)
+    content: str = Field(min_length=2, max_length=4000)
 
 
 class SendMessageRequest(BaseModel):
@@ -40,55 +121,260 @@ class ReactMessageRequest(BaseModel):
     emoji: str = Field(default="👍", max_length=8)
 
 
+def _is_portal_admin(role: UserRole) -> bool:
+    return role in {UserRole.ADMIN, UserRole.SUPER_ADMIN}
+
+
+def _is_portal_staff(role: UserRole) -> bool:
+    return role in {UserRole.ADMIN, UserRole.SUPER_ADMIN, UserRole.MODERATOR}
+
+
+def _safe_member_payload(member: CommunityMember) -> dict:
+    u = member.user
+    return {
+        "id": u.id,
+        "displayName": u.displayName,
+        "handle": u.handle,
+        "department": u.department,
+        "year": u.year,
+        "role": member.role,
+        "status": member.status,
+        "joinedAt": member.joinedAt.isoformat(),
+    }
+
+
+def _serialize_community_summary(
+    c: Community,
+    member_count: int,
+    my_membership: CommunityMember | None,
+) -> dict:
+    membership_status = my_membership.status if my_membership else "NOT_JOINED"
+    return {
+        "id": c.id,
+        "name": c.name,
+        "description": c.description,
+        "category": c.category.value.lower(),
+        "visibility": c.visibility,
+        "purpose": c.purpose,
+        "department": c.department,
+        "hostel": c.hostel,
+        "clubType": c.clubType,
+        "interestTags": c.interestTags or [],
+        "logoUrl": c.logoUrl,
+        "coverUrl": c.coverUrl,
+        "isActive": c.isActive,
+        "isArchived": c.isArchived,
+        "memberCount": int(member_count or 0),
+        "isJoined": membership_status == "JOINED",
+        "membershipStatus": membership_status,
+        "myRole": my_membership.role if my_membership and membership_status == "JOINED" else None,
+        "rules": c.rules or [],
+    }
+
+
 @router.get("")
 def list_communities(
+    category: str | None = Query(default=None, max_length=30),
+    joinedOnly: bool = Query(default=False),
+    includeInactive: bool = Query(default=False),
+    page: int = Query(default=1, ge=1),
+    limit: int = Query(default=50, ge=1, le=100),
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    member_counts = (
+        db.query(
+            CommunityMember.communityId.label("community_id"),
+            func.count(CommunityMember.id).label("cnt"),
+        )
+        .filter(CommunityMember.status == "JOINED")
+        .group_by(CommunityMember.communityId)
+        .subquery()
+    )
+
+    q = db.query(Community, func.coalesce(member_counts.c.cnt, 0).label("member_count")).outerjoin(
+        member_counts, Community.id == member_counts.c.community_id
+    )
+
+    if not (includeInactive and _is_portal_admin(auth.role)):
+        q = q.filter(Community.isActive.is_(True), Community.isArchived.is_(False))
+
+    if category:
+        cat_norm = category.strip().upper()
+        try:
+            cat_enum = CommunityCategory(cat_norm)
+        except ValueError:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid community category.")
+        q = q.filter(Community.category == cat_enum)
+
+    if joinedOnly:
+        q = q.join(
+            CommunityMember,
+            (CommunityMember.communityId == Community.id)
+            & (CommunityMember.userId == auth.user_id)
+            & (CommunityMember.status == "JOINED"),
+        )
+
     rows = (
-        db.query(Community)
-        .options(selectinload(Community.members))
-        .order_by(Community.name.asc())
+        q.order_by(func.coalesce(member_counts.c.cnt, 0).desc(), Community.name.asc())
+        .offset((page - 1) * limit)
+        .limit(limit)
         .all()
     )
+
+    comm_ids = [c.id for c, _cnt in rows]
+    my_memberships: dict[str, CommunityMember] = {}
+    if comm_ids:
+        m_rows = (
+            db.query(CommunityMember)
+            .filter(
+                CommunityMember.userId == auth.user_id,
+                CommunityMember.communityId.in_(comm_ids),
+            )
+            .all()
+        )
+        my_memberships = {m.communityId: m for m in m_rows}
+
     return {
         "communities": [
-            {
-                "id": c.id,
-                "name": c.name,
-                "description": c.description,
-                "category": c.category.value.lower(),
-                "memberCount": len(c.members),
-                "isJoined": any(m.userId == auth.user_id for m in c.members),
-                "rules": c.rules,
-            }
-            for c in rows
-        ]
+            _serialize_community_summary(c, cnt, my_memberships.get(c.id))
+            for c, cnt in rows
+        ],
+        "page": page,
+        "limit": limit,
     }
 
 
 @router.post(
     "",
     status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(require_roles(UserRole.MODERATOR, UserRole.ADMIN, UserRole.SUPER_ADMIN))],
+    dependencies=[Depends(require_roles(UserRole.ADMIN, UserRole.SUPER_ADMIN))],
 )
 def create_community(
     body: CreateCommunityRequest,
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    name = clean_name(body.name, max_length=120)
+    if db.query(Community.id).filter(func.lower(Community.name) == name.lower()).first():
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A community with this name already exists.",
+        )
+
+    rules = [clean_text(r, max_length=240) for r in (body.rules or []) if r.strip()]
+    if not rules:
+        rules = ["Be respectful to all SRM AP students."]
+
+    purpose_raw = body.purpose.strip() or body.description.strip()
+
     comm = Community(
-        name=body.name.strip(),
-        description=body.description.strip(),
+        name=name,
+        description=require_text(body.description, max_length=800, multiline=True),
         category=body.category,
-        rules=body.rules or ["Be respectful to all SRM AP students."],
+        visibility=body.visibility,
+        purpose=require_text(purpose_raw, max_length=800, multiline=True),
+        department=clean_name(body.department, max_length=80) if body.department else None,
+        hostel=clean_name(body.hostel, max_length=80) if body.hostel else None,
+        clubType=clean_name(body.clubType, max_length=80) if body.clubType else None,
+        interestTags=[
+            clean_name(t.lstrip("#"), max_length=30, allow_empty=True).lower()
+            for t in body.interestTags
+            if t.strip()
+        ],
+        logoUrl=body.logoUrl.strip() if body.logoUrl else None,
+        coverUrl=body.coverUrl.strip() if body.coverUrl else None,
+        rules=rules,
+        isActive=body.isActive,
+        isArchived=False,
     )
     db.add(comm)
     db.flush()
-    db.add(CommunityMember(userId=auth.user_id, communityId=comm.id, isModerator=True))
+    db.add(
+        AuditLog(
+            adminId=auth.user_id,
+            action="COMMUNITY_CREATED",
+            targetId=comm.id,
+            details=f"Created {comm.category.value} community '{comm.name}' ({comm.visibility})",
+        )
+    )
     db.commit()
     db.refresh(comm)
-    return {"community": {"id": comm.id, "name": comm.name, "category": comm.category.value.lower()}}
+    return {"community": _serialize_community_summary(comm, 0, None)}
+
+
+@router.patch(
+    "/{community_id}",
+    dependencies=[Depends(require_roles(UserRole.ADMIN, UserRole.SUPER_ADMIN))],
+)
+def update_community(
+    community_id: str,
+    body: UpdateCommunityRequest,
+    auth: AuthPayload = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    comm = db.query(Community).filter(Community.id == community_id).first()
+    if comm is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Community not found.")
+
+    if body.name is not None:
+        comm.name = clean_name(body.name, max_length=120)
+    if body.description is not None:
+        comm.description = require_text(body.description, max_length=800, multiline=True)
+    if body.category is not None:
+        comm.category = body.category
+    if body.visibility is not None:
+        comm.visibility = body.visibility
+    if body.purpose is not None:
+        comm.purpose = require_text(body.purpose, max_length=800, multiline=True)
+    if body.rules is not None:
+        comm.rules = [clean_text(r, max_length=240) for r in body.rules if r.strip()]
+    if body.department is not None:
+        comm.department = clean_name(body.department, max_length=80) if body.department else None
+    if body.hostel is not None:
+        comm.hostel = clean_name(body.hostel, max_length=80) if body.hostel else None
+    if body.clubType is not None:
+        comm.clubType = clean_name(body.clubType, max_length=80) if body.clubType else None
+    if body.interestTags is not None:
+        comm.interestTags = [
+            clean_name(t.lstrip("#"), max_length=30, allow_empty=True).lower()
+            for t in body.interestTags
+            if t.strip()
+        ]
+    if body.logoUrl is not None:
+        comm.logoUrl = body.logoUrl.strip() or None
+    if body.coverUrl is not None:
+        comm.coverUrl = body.coverUrl.strip() or None
+    if body.isActive is not None:
+        comm.isActive = body.isActive
+    if body.isArchived is not None:
+        comm.isArchived = body.isArchived
+        if body.isArchived:
+            comm.isActive = False
+
+    db.add(
+        AuditLog(
+            adminId=auth.user_id,
+            action="COMMUNITY_UPDATED",
+            targetId=comm.id,
+            details=f"Updated community '{comm.name}' (active={comm.isActive}, archived={comm.isArchived})",
+        )
+    )
+    db.commit()
+    db.refresh(comm)
+
+    member_count = (
+        db.query(func.count(CommunityMember.id))
+        .filter(CommunityMember.communityId == comm.id, CommunityMember.status == "JOINED")
+        .scalar()
+        or 0
+    )
+    my_m = (
+        db.query(CommunityMember)
+        .filter(CommunityMember.communityId == comm.id, CommunityMember.userId == auth.user_id)
+        .first()
+    )
+    return {"community": _serialize_community_summary(comm, member_count, my_m)}
 
 
 @router.get("/{community_id}")
@@ -102,40 +388,123 @@ def get_community(
         .filter(Community.id == community_id)
         .options(
             selectinload(Community.members).selectinload(CommunityMember.user),
-            selectinload(Community.posts),
         )
         .first()
     )
     if comm is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Community not found.")
 
+    if (not comm.isActive or comm.isArchived) and not _is_portal_admin(auth.role):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Community is unavailable.")
+
+    my_membership = next((m for m in comm.members if m.userId == auth.user_id), None)
+    is_joined = bool(my_membership and my_membership.status == "JOINED")
+
+    if comm.visibility == "PRIVATE" and not is_joined and not _is_portal_staff(auth.role):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Private community content is restricted to approved members.",
+        )
+
+    joined_members = [m for m in comm.members if m.status == "JOINED"]
+    managers = [
+        _safe_member_payload(m)
+        for m in joined_members
+        if m.role in {"COMMUNITY_OWNER", "COMMUNITY_MODERATOR"}
+    ]
+
+    posts_rows = (
+        db.query(Post)
+        .filter(
+            Post.communityId == comm.id,
+            Post.moderationStatus == ModerationStatus.PUBLISHED,
+        )
+        .order_by(Post.createdAt.desc())
+        .limit(50)
+        .options(selectinload(Post.author))
+        .all()
+    )
+
+    def _serialize_comm_post(p: Post) -> dict:
+        return {
+            "id": p.id,
+            "title": p.title,
+            "content": p.content,
+            "category": p.category,
+            "isAnonymous": p.isAnonymous,
+            "isAnnouncement": p.isAnnouncement,
+            "author": None
+            if p.isAnonymous
+            else {"id": p.author.id, "displayName": p.author.displayName, "handle": p.author.handle},
+            "createdAt": p.createdAt.isoformat(),
+        }
+
+    announcements = [_serialize_comm_post(p) for p in posts_rows if p.isAnnouncement]
+    regular_posts = [_serialize_comm_post(p) for p in posts_rows if not p.isAnnouncement]
+
+    base = _serialize_community_summary(comm, len(joined_members), my_membership)
     return {
         "community": {
-            "id": comm.id,
-            "name": comm.name,
-            "description": comm.description,
-            "category": comm.category.value.lower(),
-            "rules": comm.rules,
-            "memberCount": len(comm.members),
-            "postCount": len(comm.posts),
-            "isJoined": any(m.userId == auth.user_id for m in comm.members),
-            "members": [
-                {
-                    "id": m.user.id,
-                    "displayName": m.user.displayName,
-                    "handle": m.user.handle,
-                    "department": m.user.department,
-                    "year": m.user.year,
-                    "role": "moderator" if m.isModerator else "member",
-                }
-                for m in comm.members[:50]
-            ],
+            **base,
+            "postCount": len(posts_rows),
+            "managers": managers,
+            "members": [_safe_member_payload(m) for m in joined_members[:100]],
+            "announcements": announcements,
+            "posts": regular_posts,
         }
     }
 
 
 @router.post("/{community_id}/join")
-def toggle_join_community(
+def join_community(
+    community_id: str,
+    auth: AuthPayload = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    comm = db.query(Community).filter(Community.id == community_id).first()
+    if comm is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Community not found.")
+    if not comm.isActive or comm.isArchived:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Inactive or archived communities cannot be joined.",
+        )
+
+    existing = (
+        db.query(CommunityMember)
+        .filter(
+            CommunityMember.userId == auth.user_id,
+            CommunityMember.communityId == community_id,
+        )
+        .first()
+    )
+    if existing:
+        # Idempotent join: NEVER silently leave an already-joined community.
+        return {
+            "joined": existing.status == "JOINED",
+            "membershipStatus": existing.status,
+        }
+
+    next_status = "PENDING" if comm.visibility == "PRIVATE" else "JOINED"
+    db.add(
+        CommunityMember(
+            userId=auth.user_id,
+            communityId=community_id,
+            role="MEMBER",
+            status=next_status,
+            isModerator=False,
+        )
+    )
+    db.commit()
+    return {
+        "joined": next_status == "JOINED",
+        "membershipStatus": next_status,
+    }
+
+
+@router.post("/{community_id}/leave")
+@router.delete("/{community_id}/join")
+def leave_community(
     community_id: str,
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -151,23 +520,22 @@ def toggle_join_community(
     if existing:
         db.delete(existing)
         db.commit()
-        return {"joined": False}
-
-    db.add(CommunityMember(userId=auth.user_id, communityId=community_id))
-    db.commit()
-    return {"joined": True}
+    return {"joined": False, "membershipStatus": "NOT_JOINED"}
 
 
 def _require_community_access(db: Session, community_id: str, auth: AuthPayload) -> Community:
     comm = db.query(Community).filter(Community.id == community_id).first()
     if comm is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Community not found.")
-    if auth.role not in {UserRole.ADMIN, UserRole.SUPER_ADMIN, UserRole.MODERATOR}:
+    if (not comm.isActive or comm.isArchived) and not _is_portal_admin(auth.role):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Community is inactive.")
+    if not _is_portal_staff(auth.role):
         membership = (
             db.query(CommunityMember)
             .filter(
                 CommunityMember.communityId == community_id,
                 CommunityMember.userId == auth.user_id,
+                CommunityMember.status == "JOINED",
             )
             .first()
         )
@@ -177,6 +545,178 @@ def _require_community_access(db: Session, community_id: str, auth: AuthPayload)
                 detail="Join this community first.",
             )
     return comm
+
+
+def _require_community_manager(db: Session, community_id: str, auth: AuthPayload) -> Community:
+    comm = db.query(Community).filter(Community.id == community_id).first()
+    if comm is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Community not found.")
+    if _is_portal_admin(auth.role):
+        return comm
+    membership = (
+        db.query(CommunityMember)
+        .filter(
+            CommunityMember.communityId == community_id,
+            CommunityMember.userId == auth.user_id,
+            CommunityMember.status == "JOINED",
+        )
+        .first()
+    )
+    if membership is None or membership.role not in {"COMMUNITY_OWNER", "COMMUNITY_MODERATOR"}:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Community manager permissions required.",
+        )
+    return comm
+
+
+@router.post("/{community_id}/announcements", status_code=status.HTTP_201_CREATED)
+def create_community_announcement(
+    community_id: str,
+    body: CreateAnnouncementRequest,
+    auth: AuthPayload = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    _require_community_manager(db, community_id, auth)
+    post = Post(
+        communityId=community_id,
+        category="announcement",
+        isAnonymous=False,
+        isAnnouncement=True,
+        authorId=auth.user_id,
+        title=clean_text(body.title, max_length=180),
+        content=require_text(body.content, max_length=4000, multiline=True),
+        moderationStatus=ModerationStatus.PUBLISHED,
+    )
+    db.add(post)
+    db.commit()
+    db.refresh(post)
+    return {
+        "announcement": {
+            "id": post.id,
+            "title": post.title,
+            "content": post.content,
+            "isAnnouncement": True,
+            "createdAt": post.createdAt.isoformat(),
+        }
+    }
+
+
+@router.get("/{community_id}/members")
+def list_community_members(
+    community_id: str,
+    auth: AuthPayload = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    comm = db.query(Community).filter(Community.id == community_id).first()
+    if comm is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Community not found.")
+    if not _is_portal_admin(auth.role):
+        _require_community_access(db, community_id, auth)
+
+    members = (
+        db.query(CommunityMember)
+        .filter(CommunityMember.communityId == community_id)
+        .options(selectinload(CommunityMember.user))
+        .order_by(CommunityMember.joinedAt.asc())
+        .all()
+    )
+    return {"members": [_safe_member_payload(m) for m in members]}
+
+
+@router.patch("/{community_id}/members/{target_user_id}")
+def update_community_member(
+    community_id: str,
+    target_user_id: str,
+    body: UpdateMemberRequest,
+    auth: AuthPayload = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    comm = db.query(Community).filter(Community.id == community_id).first()
+    if comm is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Community not found.")
+
+    is_admin = _is_portal_admin(auth.role)
+    if not is_admin:
+        # Community owner may approve PENDING requests, but only Portal Admin/Super Admin can assign roles.
+        if body.role is not None:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only Portal Admins can assign or change community roles.",
+            )
+        _require_community_manager(db, community_id, auth)
+
+    member = (
+        db.query(CommunityMember)
+        .filter(
+            CommunityMember.communityId == community_id,
+            CommunityMember.userId == target_user_id,
+        )
+        .first()
+    )
+    if member is None:
+        if not is_admin:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Membership not found.")
+        target_user = db.query(User).filter(User.id == target_user_id).first()
+        if target_user is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found.")
+        member = CommunityMember(
+            userId=target_user_id,
+            communityId=community_id,
+            role=body.role or "MEMBER",
+            status=body.status or "JOINED",
+            isModerator=(body.role in {"COMMUNITY_OWNER", "COMMUNITY_MODERATOR"}),
+        )
+        db.add(member)
+    else:
+        if body.role is not None:
+            member.role = body.role
+            member.isModerator = body.role in {"COMMUNITY_OWNER", "COMMUNITY_MODERATOR"}
+        if body.status is not None:
+            member.status = body.status
+
+    db.add(
+        AuditLog(
+            adminId=auth.user_id,
+            action="COMMUNITY_MEMBER_UPDATED",
+            targetId=f"{community_id}:{target_user_id}",
+            details=f"Updated member role={member.role}, status={member.status}",
+        )
+    )
+    db.commit()
+    db.refresh(member)
+    return {"ok": True, "role": member.role, "status": member.status}
+
+
+@router.delete("/{community_id}/members/{target_user_id}")
+def remove_community_member(
+    community_id: str,
+    target_user_id: str,
+    auth: AuthPayload = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    _require_community_manager(db, community_id, auth)
+    member = (
+        db.query(CommunityMember)
+        .filter(
+            CommunityMember.communityId == community_id,
+            CommunityMember.userId == target_user_id,
+        )
+        .first()
+    )
+    if member is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Membership not found.")
+    db.delete(member)
+    db.add(
+        AuditLog(
+            adminId=auth.user_id,
+            action="COMMUNITY_MEMBER_REMOVED",
+            targetId=f"{community_id}:{target_user_id}",
+            details="Removed member from community",
+        )
+    )
+    db.commit()
+    return {"ok": True}
 
 
 @router.get("/{community_id}/messages")

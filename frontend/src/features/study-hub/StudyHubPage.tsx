@@ -27,6 +27,8 @@ import { ShareSheetModal } from '../../components/ShareSheetModal';
 import BouncingDotTabs from '../../components/ui/BouncingDotTabs';
 import { GlassComposerPopover } from '../../components/ui/GlassComposerPopover';
 import { useLocalStorage } from '../../hooks/useLocalStorage';
+import { isBackendConfigured } from '../../services/api';
+import { authStorage } from '../../features/auth/mockAuth';
 import { sharePost, type SharePayload } from '../../utils/share';
 import { cn } from '../../utils/cn';
 
@@ -142,10 +144,11 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
   // Open three-dots menu state
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
 
-  // 1. Study Experience state
+  // 1. Study Experience state (empty in authenticated mode; sample items only in local demo)
+  const hasRealBackend = isBackendConfigured() && Boolean(authStorage.getToken());
   const [experiences, setExperiences] = useLocalStorage<StudyExperience[]>(
     'dlink_v1_study_experiences',
-    INITIAL_EXPERIENCES
+    hasRealBackend ? [] : INITIAL_EXPERIENCES
   );
   const [expFilter, setExpFilter] = useState<'All' | StudyExperienceCategory>('All');
   const [expModalOpen, setExpModalOpen] = useState(false);

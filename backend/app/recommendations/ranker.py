@@ -1,7 +1,39 @@
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+import math
 
 from app.models import Post
+
+
+@dataclass(frozen=True)
+class RecommendationWeights:
+    interest_match: float = 0.30
+    engagement_quality: float = 0.25
+    recency: float = 0.20
+    content_relevance: float = 0.15
+    diversity: float = 0.10
+
+
+@dataclass(frozen=True)
+class ForYouDistribution:
+    home_ratio: float = 0.60
+    study_ratio: float = 0.20
+    fun_zone_ratio: float = 0.20
+
+
+@dataclass
+class CandidateItem:
+    id: str
+    source_type: str  # "post" | "study_doubt" | "study_note" | "daily_question" | "campus_battle" | "campus_meme"
+    bucket: str  # "home" | "study" | "fun_zone"
+    category: str
+    tags: list[str]
+    community_id: str | None
+    department: str | None
+    engagement_raw: float
+    created_at: datetime
+    payload: dict | None = None
 
 
 @dataclass
@@ -9,7 +41,10 @@ class RankingContext:
     user_id: str
     user_interests: list[str]
     joined_community_ids: list[str]
+    user_department: str = ""
     filter_mode: str = "for_you"
+    weights: RecommendationWeights = field(default_factory=RecommendationWeights)
+    distribution: ForYouDistribution = field(default_factory=ForYouDistribution)
 
 
 class FeedRanker(ABC):
@@ -19,8 +54,113 @@ class FeedRanker(ABC):
     def rank(self, posts: list[Post], ctx: RankingContext) -> list[Post]: ...
 
 
+def compute_candidate_score(
+    item: CandidateItem,
+    ctx: RankingContext,
+    now: datetime,
+) -> float:
+    w = ctx.weights
+    interests = {i.strip().lower() for i in ctx.user_interests if i.strip()}
+    joined = set(ctx.joined_community_ids)
+    item_tags = {t.strip().lower() for t in item.tags if t.strip()}
+    cat_lower = item.category.strip().lower()
+
+    # 1. Interest match (30%)
+    if interests:
+        tag_hits = len(item_tags & interests)
+        cat_hit = 1.0 if cat_lower in interests else 0.0
+        interest_score = min(1.0, (tag_hits * 0.5) + cat_hit)
+    else:
+        # Cold-start fallback: neutral baseline so new users still get quality content
+        interest_score = 0.35
+
+    # 2. Engagement quality (25%) — log-normalized so raw like counts cannot dominate
+    engagement_score = min(1.0, math.log1p(max(0.0, item.engagement_raw)) / math.log1p(30.0))
+
+    # 3. Recency decay (20%)
+    created = item.created_at
+    if created.tzinfo is None:
+        created = created.replace(tzinfo=timezone.utc)
+    age_hours = max(0.0, (now - created).total_seconds() / 3600.0)
+    recency_score = 1.0 / (1.0 + age_hours / 36.0)
+
+    # 4. Content relevance (15%)
+    relevance_score = 0.2
+    if item.community_id and item.community_id in joined:
+        relevance_score += 0.5
+    if ctx.user_department and item.department and item.department.lower() == ctx.user_department.lower():
+        relevance_score += 0.3
+    relevance_score = min(1.0, relevance_score)
+
+    return (
+        w.interest_match * interest_score
+        + w.engagement_quality * engagement_score
+        + w.recency * recency_score
+        + w.content_relevance * relevance_score
+    )
+
+
+def diversify_ranked_items(
+    items: list[CandidateItem],
+    ctx: RankingContext,
+    limit: int,
+) -> list[CandidateItem]:
+    """Greedy diversity-aware selection avoiding consecutive same-category/source streaks."""
+    now = datetime.now(timezone.utc)
+    scored: list[tuple[float, CandidateItem]] = [
+        (compute_candidate_score(it, ctx, now), it) for it in items
+    ]
+    scored.sort(key=lambda pair: (pair[0], pair[1].created_at.timestamp(), pair[1].id), reverse=True)
+
+    pool = list(scored)
+    selected: list[CandidateItem] = []
+    seen_ids: set[str] = set()
+    bucket_counts = {"home": 0, "study": 0, "fun_zone": 0}
+    target_ratios = {
+        "home": ctx.distribution.home_ratio,
+        "study": ctx.distribution.study_ratio,
+        "fun_zone": ctx.distribution.fun_zone_ratio,
+    }
+
+    while pool and len(selected) < limit:
+        best_idx = 0
+        best_total = -1.0
+        last_cat = selected[-1].category.lower() if selected else None
+        last_source = selected[-1].source_type if selected else None
+        total_so_far = max(1, len(selected))
+
+        # Bounded lookahead for O(N) performance
+        lookahead = min(len(pool), 24)
+        for idx in range(lookahead):
+            base_score, cand = pool[idx]
+            if cand.id in seen_ids:
+                continue
+            div_bonus = 1.0
+            if last_cat and cand.category.lower() == last_cat:
+                div_bonus -= 0.45
+            if last_source and cand.source_type == last_source and cand.source_type != "post":
+                div_bonus -= 0.35
+            # Soft target distribution nudge
+            current_ratio = bucket_counts.get(cand.bucket, 0) / total_so_far
+            if current_ratio < target_ratios.get(cand.bucket, 0.2):
+                div_bonus += 0.25
+            total_score = base_score + ctx.weights.diversity * max(0.0, div_bonus)
+            if total_score > best_total:
+                best_total = total_score
+                best_idx = idx
+
+        _score, chosen = pool.pop(best_idx)
+        if chosen.id in seen_ids:
+            continue
+        seen_ids.add(chosen.id)
+        selected.append(chosen)
+        bucket_counts[chosen.bucket] = bucket_counts.get(chosen.bucket, 0) + 1
+
+    return selected
+
+
 class DefaultFeedRanker(FeedRanker):
-    """Deterministic V1 ranking preserving existing For You / Latest / Trending / Popular / Opinions filters."""
+    """Deterministic V1 ranking preserving For You / Latest / Opinions / Confessions."""
 
     def rank(self, posts: list[Post], ctx: RankingContext) -> list[Post]:
         if ctx.filter_mode == "latest":
@@ -34,18 +174,23 @@ class DefaultFeedRanker(FeedRanker):
                 reverse=True,
             )
 
-        interests = {i.lower() for i in ctx.user_interests}
-        joined = set(ctx.joined_community_ids)
-
-        def score(p: Post) -> tuple[int, float]:
-            boost = 0
-            if p.communityId and p.communityId in joined:
-                boost += 2
-            if any(tag.lower() in interests for tag in (p.tags or [])):
-                boost += 1
-            return (boost, p.createdAt.timestamp())
-
-        return sorted(posts, key=score, reverse=True)
+        candidates = [
+            CandidateItem(
+                id=p.id,
+                source_type="post",
+                bucket="home",
+                category=p.category,
+                tags=list(p.tags or []),
+                community_id=p.communityId,
+                department=p.author.department if getattr(p, "author", None) else None,
+                engagement_raw=len(p.reactions) + len(p.comments) * 2 + len(p.bookmarks) * 1.5,
+                created_at=p.createdAt,
+            )
+            for p in posts
+        ]
+        ranked = diversify_ranked_items(candidates, ctx, limit=len(candidates))
+        by_id = {p.id: p for p in posts}
+        return [by_id[c.id] for c in ranked if c.id in by_id]
 
 
 feed_ranker: FeedRanker = DefaultFeedRanker()

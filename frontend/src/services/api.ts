@@ -4,7 +4,9 @@ import type {
   AuditLog,
   CampusEvent,
   Community,
+  CommunityMember,
   CommunityMessage,
+  ForYouHighlight,
   ModerationKeyword,
   ModerationReport,
   ModerationStatus,
@@ -73,14 +75,22 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     throw new Error('VITE_API_URL must use HTTPS.');
   }
   const token = authStorage.getToken();
-  const res = await fetch(`${API_BASE}${path}`, {
-    ...init,
-    headers: {
-      'Content-Type': 'application/json',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      ...(init.headers || {}),
-    },
-  });
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE}${path}`, {
+      ...init,
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(init.headers || {}),
+      },
+    });
+  } catch {
+    throw new ApiError(
+      `Cannot reach the DLink backend server (${API_BASE}). Make sure the backend is running.`,
+      0
+    );
+  }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     // Ignore stale requests that were sent with an older token.
@@ -211,7 +221,7 @@ export const apiClient = {
     if (params?.filter) qs.set('filter', params.filter);
     if (params?.category) qs.set('category', params.category);
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return request<{ posts: any[]; page: number; limit: number }>(`/api/posts${suffix}`);
+    return request<{ posts: any[]; highlights?: ForYouHighlight[]; page: number; limit: number }>(`/api/posts${suffix}`);
   },
   getPost(postId: string) {
     return request<{ post: any }>(`/api/posts/${encodeURIComponent(postId)}`);
@@ -278,14 +288,30 @@ export const apiClient = {
   },
 
   // Communities & Chat
-  listCommunities() {
-    return request<{ communities: Community[] }>('/api/communities');
+  listCommunities(params?: { category?: string; joinedOnly?: boolean; includeInactive?: boolean }) {
+    const qs = new URLSearchParams();
+    if (params?.category) qs.set('category', params.category);
+    if (params?.joinedOnly) qs.set('joinedOnly', 'true');
+    if (params?.includeInactive) qs.set('includeInactive', 'true');
+    return request<{ communities: Community[] }>(`/api/communities${qs.toString() ? `?${qs.toString()}` : ''}`);
+  },
+  getCommunity(communityId: string) {
+    return request<{ community: Community }>(`/api/communities/${encodeURIComponent(communityId)}`);
   },
   createCommunity(payload: {
     name: string;
     description: string;
     category: Community['category'];
-    rules?: string[];
+    visibility: 'PUBLIC' | 'PRIVATE';
+    purpose: string;
+    rules: string[];
+    department?: string;
+    hostel?: string;
+    clubType?: string;
+    interestTags?: string[];
+    logoUrl?: string;
+    coverUrl?: string;
+    isActive?: boolean;
   }) {
     return request<{ community: Community }>('/api/communities', {
       method: 'POST',
@@ -295,8 +321,77 @@ export const apiClient = {
       }),
     });
   },
+  updateCommunity(
+    communityId: string,
+    payload: {
+      name?: string;
+      description?: string;
+      category?: Community['category'];
+      visibility?: 'PUBLIC' | 'PRIVATE';
+      purpose?: string;
+      rules?: string[];
+      department?: string;
+      hostel?: string;
+      clubType?: string;
+      interestTags?: string[];
+      logoUrl?: string;
+      coverUrl?: string;
+      isActive?: boolean;
+      isArchived?: boolean;
+    }
+  ) {
+    return request<{ community: Community }>(`/api/communities/${encodeURIComponent(communityId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        ...payload,
+        ...(payload.category ? { category: payload.category.toUpperCase() } : {}),
+      }),
+    });
+  },
+  joinCommunity(communityId: string) {
+    return request<{ joined: boolean; membershipStatus: 'JOINED' | 'PENDING' }>(
+      `/api/communities/${encodeURIComponent(communityId)}/join`,
+      { method: 'POST' }
+    );
+  },
+  leaveCommunity(communityId: string) {
+    return request<{ joined: boolean; membershipStatus: 'NOT_JOINED' }>(
+      `/api/communities/${encodeURIComponent(communityId)}/leave`,
+      { method: 'POST' }
+    );
+  },
   toggleJoinCommunity(communityId: string) {
-    return request<{ joined: boolean }>(`/api/communities/${encodeURIComponent(communityId)}/join`, { method: 'POST' });
+    return request<{ joined: boolean; membershipStatus?: string }>(
+      `/api/communities/${encodeURIComponent(communityId)}/join`,
+      { method: 'POST' }
+    );
+  },
+  createCommunityAnnouncement(communityId: string, payload: { title: string; content: string }) {
+    return request<{ announcement: { id: string; title: string; content: string; createdAt: string } }>(
+      `/api/communities/${encodeURIComponent(communityId)}/announcements`,
+      { method: 'POST', body: JSON.stringify(payload) }
+    );
+  },
+  listCommunityMembers(communityId: string) {
+    return request<{ members: CommunityMember[] }>(
+      `/api/communities/${encodeURIComponent(communityId)}/members`
+    );
+  },
+  updateCommunityMember(
+    communityId: string,
+    userId: string,
+    payload: { role?: 'COMMUNITY_OWNER' | 'COMMUNITY_MODERATOR' | 'MEMBER'; status?: 'JOINED' | 'PENDING' }
+  ) {
+    return request<{ ok: boolean; role: string; status: string }>(
+      `/api/communities/${encodeURIComponent(communityId)}/members/${encodeURIComponent(userId)}`,
+      { method: 'PATCH', body: JSON.stringify(payload) }
+    );
+  },
+  removeCommunityMember(communityId: string, userId: string) {
+    return request<{ ok: boolean }>(
+      `/api/communities/${encodeURIComponent(communityId)}/members/${encodeURIComponent(userId)}`,
+      { method: 'DELETE' }
+    );
   },
   listCommunityMessages(communityId: string) {
     return request<{ messages: CommunityMessage[] }>(`/api/communities/${encodeURIComponent(communityId)}/messages`);

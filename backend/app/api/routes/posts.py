@@ -4,7 +4,7 @@ from urllib.parse import urlsplit
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy import func
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.config import get_settings
@@ -12,18 +12,30 @@ from app.database.session import get_db
 from app.middleware.rate_limit import content_write_rate_limiter, report_rate_limiter
 from app.models import (
     Bookmark,
+    CampusBattle,
+    CampusMeme,
     Comment,
     CommentLike,
+    Community,
     CommunityMember,
+    DailyQuestion,
     ModerationStatus,
     PollVote,
     Post,
     PostReaction,
     Report,
+    StudyDoubt,
+    StudyNote,
     User,
+    UserRole,
 )
 from app.moderation.pipeline import moderation_pipeline
-from app.recommendations.ranker import RankingContext, feed_ranker
+from app.recommendations.ranker import (
+    CandidateItem,
+    RankingContext,
+    diversify_ranked_items,
+    feed_ranker,
+)
 from app.security.jwt import AuthPayload
 from app.security.rbac import get_current_user
 from app.security.sanitize import clean_name, clean_text, require_text, validate_https_url
@@ -320,15 +332,34 @@ def list_posts(
         q = q.filter(Post.moderationStatus == ModerationStatus.PUBLISHED)
         if communityId:
             q = q.filter(Post.communityId == communityId)
+        else:
+            # Exclude private community posts from global Home feeds for non-members
+            if auth.role not in {UserRole.ADMIN, UserRole.SUPER_ADMIN, UserRole.MODERATOR}:
+                joined_sub = select(CommunityMember.communityId).where(
+                    CommunityMember.userId == auth.user_id,
+                    CommunityMember.status == "JOINED",
+                )
+                public_comm_sub = select(Community.id).where(
+                    Community.visibility == "PUBLIC",
+                    Community.isActive.is_(True),
+                    Community.isArchived.is_(False),
+                )
+                q = q.filter(
+                    (Post.communityId.is_(None))
+                    | (Post.communityId.in_(joined_sub))
+                    | (Post.communityId.in_(public_comm_sub))
+                )
         if category:
             q = q.filter(Post.category == category)
         if filter_norm == "opinions":
-            q = q.filter(func.lower(Post.category).in_(["opinion", "opinions", "confession"]))
+            q = q.filter(func.lower(Post.category).in_(["opinion", "opinions"]))
+        elif filter_norm == "confessions":
+            q = q.filter(func.lower(Post.category).in_(["confession", "confessions"]))
         return q
 
     id_query = _apply_filters(db.query(Post.id))
 
-    if filter_norm == "latest":
+    if filter_norm in {"latest", "opinions", "confessions"}:
         page_ids = [
             row[0]
             for row in id_query.order_by(Post.createdAt.desc(), Post.id.desc())
@@ -336,7 +367,9 @@ def list_posts(
             .limit(limit)
             .all()
         ]
+        highlights_out: list[dict[str, Any]] = []
     elif filter_norm == "popular":
+        highlights_out = []
         reaction_counts = (
             db.query(PostReaction.postId.label("post_id"), func.count(PostReaction.id).label("cnt"))
             .group_by(PostReaction.postId)
@@ -355,6 +388,7 @@ def list_posts(
             .all()
         ]
     elif filter_norm == "trending":
+        highlights_out = []
         reaction_counts = (
             db.query(PostReaction.postId.label("post_id"), func.count(PostReaction.id).label("cnt"))
             .group_by(PostReaction.postId)
@@ -380,48 +414,263 @@ def list_posts(
             .all()
         ]
     else:
-        # Lightweight candidate projection for personalized ranking (no eager-loaded collections)
-        candidates = (
-            _apply_filters(db.query(Post.id, Post.communityId, Post.tags, Post.createdAt))
+        # Personalized For You feed: bounded candidate projection + engagement/recency/diversity ranking
+        reaction_counts = (
+            db.query(PostReaction.postId.label("post_id"), func.count(PostReaction.id).label("cnt"))
+            .group_by(PostReaction.postId)
+            .subquery()
+        )
+        comment_counts = (
+            db.query(Comment.postId.label("post_id"), func.count(Comment.id).label("cnt"))
+            .filter(Comment.moderationStatus == ModerationStatus.PUBLISHED)
+            .group_by(Comment.postId)
+            .subquery()
+        )
+        bookmark_counts = (
+            db.query(Bookmark.postId.label("post_id"), func.count(Bookmark.id).label("cnt"))
+            .group_by(Bookmark.postId)
+            .subquery()
+        )
+        candidates_rows = (
+            _apply_filters(
+                db.query(
+                    Post.id,
+                    Post.communityId,
+                    Post.category,
+                    Post.tags,
+                    Post.createdAt,
+                    func.coalesce(reaction_counts.c.cnt, 0).label("react_cnt"),
+                    func.coalesce(comment_counts.c.cnt, 0).label("comm_cnt"),
+                    func.coalesce(bookmark_counts.c.cnt, 0).label("book_cnt"),
+                )
+                .outerjoin(reaction_counts, Post.id == reaction_counts.c.post_id)
+                .outerjoin(comment_counts, Post.id == comment_counts.c.post_id)
+                .outerjoin(bookmark_counts, Post.id == bookmark_counts.c.post_id)
+            )
             .order_by(Post.createdAt.desc(), Post.id.desc())
             .limit(200)
             .all()
         )
-        user = db.query(User.interests).filter(User.id == auth.user_id).first()
-        joined = {
+        user_row = db.query(User.interests, User.department).filter(User.id == auth.user_id).first()
+        joined_ids = [
             row[0]
             for row in db.query(CommunityMember.communityId)
-            .filter(CommunityMember.userId == auth.user_id)
+            .filter(CommunityMember.userId == auth.user_id, CommunityMember.status == "JOINED")
             .all()
-        }
-        interests = {i.lower() for i in (user[0] if user and user[0] else [])}
+        ]
+        ctx = RankingContext(
+            user_id=auth.user_id,
+            user_interests=list(user_row[0]) if user_row and user_row[0] else [],
+            joined_community_ids=joined_ids,
+            user_department=user_row[1] if user_row and user_row[1] else "",
+            filter_mode="for_you",
+        )
 
-        def _score(row) -> tuple[int, float, str]:
-            boost = 0
-            if row.communityId and row.communityId in joined:
-                boost += 2
-            if any(tag.lower() in interests for tag in (row.tags or [])):
-                boost += 1
-            return (boost, row.createdAt.timestamp(), row.id)
+        pool_items: list[CandidateItem] = [
+            CandidateItem(
+                id=row.id,
+                source_type="post",
+                bucket="home",
+                category=row.category,
+                tags=list(row.tags or []),
+                community_id=row.communityId,
+                department=None,
+                engagement_raw=float(row.react_cnt + row.comm_cnt * 2 + row.book_cnt * 1.5),
+                created_at=row.createdAt,
+            )
+            for row in candidates_rows
+        ]
 
-        ranked_candidates = sorted(candidates, key=_score, reverse=True)
-        page_ids = [row.id for row in ranked_candidates[start : start + limit]]
+        highlights_out = []
+        if not communityId and not category:
+            # Softly include eligible Study & Fun Zone highlights (~20% Study, ~20% Fun Zone)
+            doubts = (
+                db.query(StudyDoubt)
+                .order_by(StudyDoubt.createdAt.desc())
+                .limit(10)
+                .options(selectinload(StudyDoubt.author), selectinload(StudyDoubt.answers))
+                .all()
+            )
+            for d in doubts:
+                pool_items.append(
+                    CandidateItem(
+                        id=f"study_doubt:{d.id}",
+                        source_type="study_doubt",
+                        bucket="study",
+                        category=d.category,
+                        tags=[d.subject, d.department],
+                        community_id=None,
+                        department=d.department,
+                        engagement_raw=float(len(d.answers) * 2),
+                        created_at=d.createdAt,
+                        payload={
+                            "id": d.id,
+                            "sourceType": "study_doubt",
+                            "targetSection": "study-hub",
+                            "title": d.title,
+                            "summary": d.details[:200],
+                            "category": d.subject,
+                            "isAnonymous": d.isAnonymous,
+                            "author": None if d.isAnonymous else _public_author(d.author),
+                            "createdAt": d.createdAt.isoformat(),
+                        },
+                    )
+                )
 
-    if not page_ids:
-        return {"posts": [], "page": page, "limit": limit}
+            notes = (
+                db.query(StudyNote)
+                .order_by(StudyNote.createdAt.desc())
+                .limit(8)
+                .options(selectinload(StudyNote.uploader))
+                .all()
+            )
+            for n in notes:
+                pool_items.append(
+                    CandidateItem(
+                        id=f"study_note:{n.id}",
+                        source_type="study_note",
+                        bucket="study",
+                        category="Study Resource",
+                        tags=[n.subject, n.department],
+                        community_id=None,
+                        department=n.department,
+                        engagement_raw=float(n.downloads),
+                        created_at=n.createdAt,
+                        payload={
+                            "id": n.id,
+                            "sourceType": "study_note",
+                            "targetSection": "study-hub",
+                            "title": n.title,
+                            "summary": n.description[:200],
+                            "category": n.subject,
+                            "isAnonymous": False,
+                            "author": _public_author(n.uploader),
+                            "createdAt": n.createdAt.isoformat(),
+                        },
+                    )
+                )
+
+            qotd = db.query(DailyQuestion).order_by(DailyQuestion.createdAt.desc()).first()
+            if qotd is not None:
+                pool_items.append(
+                    CandidateItem(
+                        id=f"daily_question:{qotd.id}",
+                        source_type="daily_question",
+                        bucket="fun_zone",
+                        category="Question of the Day",
+                        tags=["qotd", "campus"],
+                        community_id=None,
+                        department=None,
+                        engagement_raw=5.0,
+                        created_at=qotd.createdAt,
+                        payload={
+                            "id": qotd.id,
+                            "sourceType": "daily_question",
+                            "targetSection": "fun-zone",
+                            "title": "Question of the Day",
+                            "summary": qotd.prompt,
+                            "category": "Fun Zone",
+                            "isAnonymous": False,
+                            "author": None,
+                            "createdAt": qotd.createdAt.isoformat(),
+                        },
+                    )
+                )
+
+            battles = (
+                db.query(CampusBattle)
+                .filter(CampusBattle.isActive.is_(True))
+                .order_by(CampusBattle.createdAt.desc())
+                .limit(5)
+                .options(selectinload(CampusBattle.votes))
+                .all()
+            )
+            for b in battles:
+                pool_items.append(
+                    CandidateItem(
+                        id=f"campus_battle:{b.id}",
+                        source_type="campus_battle",
+                        bucket="fun_zone",
+                        category="Campus Battle",
+                        tags=["battle", "fun"],
+                        community_id=None,
+                        department=None,
+                        engagement_raw=float(len(b.votes)),
+                        created_at=b.createdAt,
+                        payload={
+                            "id": b.id,
+                            "sourceType": "campus_battle",
+                            "targetSection": "fun-zone",
+                            "title": b.title,
+                            "summary": f"{b.leftLabel} vs {b.rightLabel}",
+                            "category": "Campus Battle",
+                            "isAnonymous": False,
+                            "author": None,
+                            "createdAt": b.createdAt.isoformat(),
+                        },
+                    )
+                )
+
+            memes = (
+                db.query(CampusMeme)
+                .filter(CampusMeme.moderationStatus == ModerationStatus.PUBLISHED)
+                .order_by(CampusMeme.createdAt.desc())
+                .limit(6)
+                .options(selectinload(CampusMeme.author))
+                .all()
+            )
+            for m in memes:
+                pool_items.append(
+                    CandidateItem(
+                        id=f"campus_meme:{m.id}",
+                        source_type="campus_meme",
+                        bucket="fun_zone",
+                        category=m.tag or "Campus Meme",
+                        tags=[m.tag or "meme", "fun"],
+                        community_id=None,
+                        department=None,
+                        engagement_raw=3.0,
+                        created_at=m.createdAt,
+                        payload={
+                            "id": m.id,
+                            "sourceType": "campus_meme",
+                            "targetSection": "fun-zone",
+                            "title": m.tag or "Campus Shot / Meme",
+                            "summary": m.caption[:200],
+                            "category": "Fun Zone",
+                            "isAnonymous": m.isAnonymous,
+                            "author": None if m.isAnonymous else _public_author(m.author),
+                            "createdAt": m.createdAt.isoformat(),
+                        },
+                    )
+                )
+
+        ranked_all = diversify_ranked_items(pool_items, ctx, limit=start + limit)
+        page_items = ranked_all[start : start + limit]
+        page_ids = [it.id for it in page_items if it.source_type == "post"]
+        highlights_out = [
+            {**it.payload, "slotIndex": idx}
+            for idx, it in enumerate(page_items)
+            if it.source_type != "post" and it.payload is not None
+        ]
+
+    if not page_ids and not highlights_out:
+        return {"posts": [], "highlights": [], "page": page, "limit": limit}
 
     hydrated = (
         db.query(Post)
         .filter(Post.id.in_(page_ids))
         .options(*_post_load_options())
         .all()
+        if page_ids
+        else []
     )
     order_map = {pid: idx for idx, pid in enumerate(page_ids)}
     sliced = sorted(hydrated, key=lambda p: order_map[p.id])
 
     sanitized = [_serialize_post(p, auth.user_id) for p in sliced]
 
-    return {"posts": sanitized, "page": page, "limit": limit}
+    return {"posts": sanitized, "highlights": highlights_out, "page": page, "limit": limit}
 
 
 @router.get("/bookmarks/me")

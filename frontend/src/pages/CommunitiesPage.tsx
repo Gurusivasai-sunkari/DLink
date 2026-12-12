@@ -30,15 +30,15 @@ import { PostCard } from '../components/PostCard';
 import { apiClient, isBackendConfigured } from '../services/api';
 import { authStorage } from '../features/auth/mockAuth';
 import { IdentitySelectorPill } from '../features/anonymous-system/IdentityBadge';
-import { Modal } from '../components/Modal';
 import BouncingDotTabs from '../components/ui/BouncingDotTabs';
+import { DoorLeaveButton } from '../components/ui/DoorLeaveButton';
 import { cn } from '../utils/cn';
 
-type DirectoryFilter = 'all' | Community['category'];
+type DirectoryFilter = 'joined' | Community['category'];
 type DetailTab = 'posts' | 'announcements' | 'chat' | 'about' | 'members';
 
 const DIRECTORY_PILLS: { id: DirectoryFilter; label: string }[] = [
-  { id: 'all', label: 'All' },
+  { id: 'joined', label: 'Joined' },
   { id: 'department', label: 'Departments' },
   { id: 'hostel', label: 'Hostels' },
   { id: 'club', label: 'Clubs' },
@@ -61,6 +61,8 @@ interface CommunitiesPageProps {
   communities: Community[];
   messages: CommunityMessage[];
   onToggleJoinCommunity: (communityId: string) => void;
+  onJoinCommunity?: (communityId: string) => void;
+  onLeaveCommunity?: (communityId: string) => Promise<void> | void;
   onCreateCommunity: (comm: Community) => void;
   onSendCommunityMessage: (
     communityId: string,
@@ -109,7 +111,8 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
   communities,
   messages,
   onToggleJoinCommunity,
-  onCreateCommunity,
+  onJoinCommunity,
+  onLeaveCommunity,
   onSendCommunityMessage,
   onReactCommunityMessage,
   onReportCommunityMessage,
@@ -130,15 +133,11 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
   onBlockAuthor,
   onAuthorClick,
 }) => {
-  const [dirFilter, setDirFilter] = useState<DirectoryFilter>('all');
+  const [dirFilter, setDirFilter] = useState<DirectoryFilter>('joined');
   const [activeCommunityId, setActiveCommunityId] = useState<string | null>(null);
   const [detailTab, setDetailTab] = useState<DetailTab>('posts');
-
-  // Create Community Modal
-  const [createCommOpen, setCreateCommOpen] = useState(false);
-  const [newCommName, setNewCommName] = useState('');
-  const [newCommDesc, setNewCommDesc] = useState('');
-  const [newCommCat, setNewCommCat] = useState<Community['category']>('interest');
+  const [detailData, setDetailData] = useState<Community | null>(null);
+  const [detailError, setDetailError] = useState<string | null>(null);
 
   // Group chat composer state
   const [chatText, setChatText] = useState('');
@@ -153,12 +152,45 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
 
   const isStaff = isAdminRole(user.role);
 
-  const activeCommunity = activeCommunityId
+  const baseActiveCommunity = activeCommunityId
     ? communities.find((c) => c.id === activeCommunityId) ?? null
     : null;
+  const activeCommunity =
+    detailData && baseActiveCommunity && detailData.id === baseActiveCommunity.id
+      ? { ...baseActiveCommunity, ...detailData }
+      : baseActiveCommunity;
+
+  const openCommunityDetail = (comm: Community) => {
+    setActiveCommunityId(comm.id);
+    setDetailTab('posts');
+    setDetailError(null);
+    setDetailData(null);
+    if (isBackendConfigured() && authStorage.getToken()) {
+      apiClient
+        .getCommunity(comm.id)
+        .then((res) => setDetailData(res.community))
+        .catch((err) => {
+          setDetailError(
+            err instanceof Error ? err.message : 'Unable to load community details.'
+          );
+        });
+    }
+  };
+
+  const handleJoinAction = (comm: Community) => {
+    if (comm.membershipStatus === 'PENDING' || comm.isJoined) return;
+    if (onJoinCommunity) {
+      onJoinCommunity(comm.id);
+    } else {
+      onToggleJoinCommunity(comm.id);
+    }
+  };
 
   const filteredDirectory = communities
-    .filter((c) => (dirFilter === 'all' ? true : c.category === dirFilter))
+    .filter((c) => {
+      if (dirFilter === 'joined') return c.isJoined;
+      return c.category === dirFilter;
+    })
     .filter((c) => {
       const q = searchQuery.trim().toLowerCase();
       if (!q) return true;
@@ -168,41 +200,12 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
         c.category.toLowerCase().includes(q) ||
         CATEGORY_TAG_LABEL[c.category].toLowerCase().includes(q)
       );
+    })
+    .sort((a, b) => {
+      if (dirFilter === 'joined') return a.name.localeCompare(b.name);
+      if (b.memberCount !== a.memberCount) return b.memberCount - a.memberCount;
+      return a.name.localeCompare(b.name);
     });
-
-  const joinedList = filteredDirectory.filter((c) => c.isJoined);
-  const popularList = filteredDirectory.filter((c) => c.isPopular && !c.isJoined);
-  const otherList = filteredDirectory.filter((c) => !c.isJoined && !c.isPopular);
-
-  const handleCreateCommunity = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newCommName.trim() || !newCommDesc.trim()) return;
-    onCreateCommunity({
-      id: `comm-${Date.now()}`,
-      name: newCommName.trim(),
-      description: newCommDesc.trim(),
-      category: newCommCat,
-      coverGradient: 'from-[#526457] via-[#274B9F] to-[#3B82F6]',
-      memberCount: 1,
-      isJoined: true,
-      rules: ['Be respectful to all SRM AP students.'],
-      members: [
-        {
-          id: user.id,
-          name: user.displayName,
-          handle: user.handle,
-          initials: user.initials,
-          avatarColor: user.avatarColor,
-          department: user.department,
-          year: user.year,
-          role: 'moderator',
-        },
-      ],
-    });
-    setNewCommName('');
-    setNewCommDesc('');
-    setCreateCommOpen(false);
-  };
 
   // Dedicated Community Page View
   if (activeCommunity) {
@@ -285,18 +288,37 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
               <ArrowLeft className="h-4 w-4" />
             </button>
 
-            <button
-              type="button"
-              onClick={() => onToggleJoinCommunity(activeCommunity.id)}
-              className={cn(
-                'rounded-full px-4 py-1.5 text-xs font-semibold shadow-xs transition',
-                activeCommunity.isJoined
-                  ? 'bg-white/95 text-[#526457]'
-                  : 'bg-slate-900/90 text-white hover:bg-slate-900'
+            <div className="flex items-center gap-2">
+              {activeCommunity.isJoined ? (
+                <>
+                  <span className="rounded-full bg-white/95 px-3.5 py-1.5 text-xs font-semibold text-[#526457] shadow-xs">
+                    Joined ✓
+                  </span>
+                  <DoorLeaveButton
+                    communityName={activeCommunity.name}
+                    onConfirmLeave={async () => {
+                      if (onLeaveCommunity) {
+                        await onLeaveCommunity(activeCommunity.id);
+                      } else {
+                        onToggleJoinCommunity(activeCommunity.id);
+                      }
+                    }}
+                  />
+                </>
+              ) : activeCommunity.membershipStatus === 'PENDING' ? (
+                <span className="rounded-full bg-amber-100 px-4 py-1.5 text-xs font-semibold text-amber-800 shadow-xs">
+                  Request Pending
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => handleJoinAction(activeCommunity)}
+                  className="rounded-full bg-slate-900/90 px-4 py-1.5 text-xs font-semibold text-white shadow-xs hover:bg-slate-900 transition cursor-pointer"
+                >
+                  {activeCommunity.visibility === 'PRIVATE' ? 'Request to Join' : 'Join Community'}
+                </button>
               )}
-            >
-              {activeCommunity.isJoined ? 'Joined ✓' : 'Join Community'}
-            </button>
+            </div>
           </div>
 
           <div className="p-4 sm:p-5">
@@ -314,6 +336,12 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
             <p className="mt-1 text-xs sm:text-sm text-[#55544E] leading-relaxed">
               {activeCommunity.description}
             </p>
+
+            {detailError && (
+              <div className="mt-3 rounded-xl border border-[#E6C7BE] bg-[#FDF5F3] px-3.5 py-2.5 text-xs text-[#9E4735]">
+                {detailError}
+              </div>
+            )}
 
             {/* Community Tabs */}
             <div className="mt-4 flex gap-1.5 overflow-x-auto no-scrollbar border-t border-slate-100 pt-3">
@@ -756,6 +784,14 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
         {/* About Tab */}
         {detailTab === 'about' && (
           <div className="rounded-2xl border border-[#E7E3DC] bg-white p-5 space-y-4">
+            {activeCommunity.purpose && (
+              <div>
+                <h2 className="font-display text-sm font-bold text-[#20211F]">Purpose</h2>
+                <p className="mt-1 text-xs text-[#55544E] leading-relaxed">
+                  {activeCommunity.purpose}
+                </p>
+              </div>
+            )}
             <div>
               <h2 className="font-display text-sm font-bold text-[#20211F]">
                 Community Guidelines
@@ -768,8 +804,31 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
                 )}
               </ul>
             </div>
-            <div className="border-t border-slate-100 pt-3 flex items-center justify-between text-xs text-[#77766F]">
-              <span>Category: {CATEGORY_TAG_LABEL[activeCommunity.category]}</span>
+            {(activeCommunity.managers ?? []).length > 0 && (
+              <div className="border-t border-slate-100 pt-3">
+                <p className="text-[11px] font-bold uppercase tracking-wider text-[#77766F] mb-2">
+                  Community Managers
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  {(activeCommunity.managers ?? []).map((mgr) => (
+                    <span
+                      key={mgr.id}
+                      className="inline-flex items-center gap-1.5 rounded-full bg-[#F5F2EC] px-3 py-1 text-xs font-medium text-[#20211F]"
+                    >
+                      {mgr.displayName || mgr.name}
+                      <span className="text-[10px] text-[#526457] font-semibold">
+                        ({mgr.role === 'COMMUNITY_OWNER' ? 'Owner' : 'Moderator'})
+                      </span>
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+            <div className="border-t border-slate-100 pt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-[#77766F]">
+              <span>
+                Category: {CATEGORY_TAG_LABEL[activeCommunity.category]} •{' '}
+                {activeCommunity.visibility === 'PRIVATE' ? 'Private' : 'Public'}
+              </span>
               <span>{activeCommunity.memberCount} SRM AP members</span>
             </div>
           </div>
@@ -779,43 +838,51 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
         {detailTab === 'members' && (
           <div className="rounded-2xl border border-[#E7E3DC] bg-white p-5 space-y-3">
             <h2 className="font-display text-sm font-bold text-[#20211F]">
-              Moderators & Active Members
+              Community Members ({(activeCommunity.members ?? []).length || activeCommunity.memberCount})
             </h2>
-            <div className="space-y-2">
-              {(activeCommunity.members ?? []).map((m) => (
-                <div
-                  key={m.id}
-                  className="flex items-center justify-between rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] p-3"
-                >
-                  <div className="flex items-center gap-2.5">
-                    <span
-                      className={cn(
-                        'flex h-8 w-8 items-center justify-center rounded-full text-xs font-bold',
-                        m.avatarColor
-                      )}
+            {(activeCommunity.members ?? []).length === 0 ? (
+              <p className="text-xs text-[#77766F]">No member profiles available yet.</p>
+            ) : (
+              <div className="space-y-2">
+                {(activeCommunity.members ?? []).map((m) => {
+                  const display = m.displayName || m.name || 'Student';
+                  const initials = m.initials || display.slice(0, 2).toUpperCase();
+                  return (
+                    <div
+                      key={m.id}
+                      className="flex items-center justify-between rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] p-3"
                     >
-                      {m.initials}
-                    </span>
-                    <div>
-                      <p className="text-xs font-bold text-[#20211F]">{m.name}</p>
-                      <p className="text-[11px] text-[#77766F]">
-                        {m.department} • {m.year}
-                      </p>
+                      <div className="flex items-center gap-2.5">
+                        <span
+                          className={cn(
+                            'flex h-8 w-8 items-center justify-center rounded-full text-xs font-bold bg-[#3F4E42] text-white',
+                            m.avatarColor
+                          )}
+                        >
+                          {initials}
+                        </span>
+                        <div>
+                          <p className="text-xs font-bold text-[#20211F]">{display}</p>
+                          <p className="text-[11px] text-[#77766F]">
+                            {m.department} • {m.year}
+                          </p>
+                        </div>
+                      </div>
+                      <span
+                        className={cn(
+                          'rounded-full px-2.5 py-0.5 text-[10px] font-semibold uppercase',
+                          m.role === 'COMMUNITY_OWNER' || m.role === 'COMMUNITY_MODERATOR' || m.role === 'moderator'
+                            ? 'bg-[#EDF1EE] text-[#526457]'
+                            : 'bg-slate-200/70 text-[#55544E]'
+                        )}
+                      >
+                        {m.role.replace('COMMUNITY_', '').toLowerCase()}
+                      </span>
                     </div>
-                  </div>
-                  <span
-                    className={cn(
-                      'rounded-full px-2.5 py-0.5 text-[10px] font-semibold uppercase',
-                      m.role === 'moderator'
-                        ? 'bg-[#EDF1EE] text-[#526457]'
-                        : 'bg-slate-200/70 text-[#55544E]'
-                    )}
-                  >
-                    {m.role}
-                  </span>
-                </div>
-              ))}
-            </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -825,10 +892,7 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
   const renderCommunityCard = (comm: Community) => (
     <div
       key={comm.id}
-      onClick={() => {
-        setActiveCommunityId(comm.id);
-        setDetailTab('posts');
-      }}
+      onClick={() => openCommunityDetail(comm)}
       className="cursor-pointer rounded-2xl border border-[#E7E3DC] bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-slate-300 transition flex items-start justify-between gap-3.5"
     >
       <div className="min-w-0 flex-1">
@@ -836,6 +900,11 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
           <span className="rounded-full bg-[#EDF1EE] px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-[#526457]">
             {CATEGORY_TAG_LABEL[comm.category]}
           </span>
+          {comm.visibility === 'PRIVATE' && (
+            <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-700">
+              Private
+            </span>
+          )}
           <span className="inline-flex items-center gap-1 text-xs text-[#77766F]">
             <Users className="h-3.5 w-3.5" />
             {comm.memberCount}
@@ -847,21 +916,28 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
         <p className="mt-1 text-xs text-[#55544E] line-clamp-2">{comm.description}</p>
       </div>
 
-      <button
-        type="button"
-        onClick={(e) => {
-          e.stopPropagation();
-          onToggleJoinCommunity(comm.id);
-        }}
-        className={cn(
-          'shrink-0 rounded-full px-3.5 py-1.5 text-xs font-semibold transition',
-          comm.isJoined
-            ? 'border border-blue-200 bg-[#EDF1EE] text-[#526457]'
-            : 'bg-[#526457] text-white hover:bg-[#435348]'
-        )}
+      <div
+        className="flex shrink-0 items-center"
+        onClick={(e) => e.stopPropagation()}
       >
-        {comm.isJoined ? 'Joined' : 'Join'}
-      </button>
+        {comm.isJoined ? (
+          <span className="rounded-full border border-[#D4DDD7] bg-[#EDF1EE] px-3 py-1.5 text-xs font-semibold text-[#3F4E42]">
+            Joined
+          </span>
+        ) : comm.membershipStatus === 'PENDING' ? (
+          <span className="rounded-full border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-700">
+            Request Pending
+          </span>
+        ) : (
+          <button
+            type="button"
+            onClick={() => handleJoinAction(comm)}
+            className="rounded-full bg-[#3F4E42] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#324035] transition cursor-pointer"
+          >
+            Join
+          </button>
+        )}
+      </div>
     </div>
   );
 
@@ -870,7 +946,7 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
     <div className="space-y-4">
       <div className="flex items-center justify-between gap-2 px-4 pt-1 pb-2">
         <div className="min-w-0 flex-1 overflow-x-auto no-scrollbar">
-          <div className="min-w-[360px]">
+          <div className="min-w-[420px]">
             <BouncingDotTabs
               labels={DIRECTORY_PILLS.map((p) => p.label)}
               activeIndex={Math.max(
@@ -908,102 +984,52 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
             />
           </div>
         </div>
-        {isStaff && (
-          <button
-            type="button"
-            onClick={() => setCreateCommOpen(true)}
-            className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#3F4E42] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#324035] transition cursor-pointer"
-          >
-            <Plus className="h-3.5 w-3.5" /> Create
-          </button>
-        )}
       </div>
 
-      {joinedList.length > 0 && (
+      {filteredDirectory.length > 0 ? (
         <section className="space-y-2.5">
           <h2 className="px-1 text-xs font-bold uppercase tracking-wider text-[#77766F]">
-            Your Joined Communities
+            {dirFilter === 'joined'
+              ? `Joined (${filteredDirectory.length})`
+              : `${DIRECTORY_PILLS.find((p) => p.id === dirFilter)?.label ?? ''} • Sorted by Members`}
           </h2>
-          <div className="space-y-2.5">{joinedList.map(renderCommunityCard)}</div>
+          <div className="space-y-2.5">{filteredDirectory.map(renderCommunityCard)}</div>
         </section>
-      )}
-
-      {popularList.length > 0 && (
-        <section className="space-y-2.5">
-          <h2 className="px-1 text-xs font-bold uppercase tracking-wider text-[#77766F]">
-            Popular on Campus
-          </h2>
-          <div className="space-y-2.5">{popularList.map(renderCommunityCard)}</div>
-        </section>
-      )}
-
-      {otherList.length > 0 && (
-        <section className="space-y-2.5">
-          <h2 className="px-1 text-xs font-bold uppercase tracking-wider text-[#77766F]">
-            Recommended for You
-          </h2>
-          <div className="space-y-2.5">{otherList.map(renderCommunityCard)}</div>
-        </section>
-      )}
-
-      {filteredDirectory.length === 0 && (
+      ) : dirFilter === 'joined' ? (
+        <div className="rounded-2xl border border-[#E7E3DC] bg-white p-8 text-center space-y-3">
+          <p className="text-sm font-semibold text-[#20211F]">
+            You haven&apos;t joined any communities yet.
+          </p>
+          <p className="text-xs text-[#77766F]">
+            Explore Departments, Hostels, Clubs, or Interests to connect with your peers.
+          </p>
+          <div className="flex flex-wrap justify-center gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => setDirFilter('department')}
+              className="rounded-full bg-[#3F4E42] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#324035] transition cursor-pointer"
+            >
+              Explore Departments
+            </button>
+            <button
+              type="button"
+              onClick={() => setDirFilter('club')}
+              className="rounded-full border border-[#E7E3DC] bg-[#F5F2EC] px-4 py-1.5 text-xs font-semibold text-[#20211F] hover:bg-[#EAE5DC] transition cursor-pointer"
+            >
+              Browse Clubs
+            </button>
+          </div>
+        </div>
+      ) : (
         <div className="rounded-2xl border border-[#E7E3DC] bg-white p-8 text-center">
           <p className="text-sm font-semibold text-[#20211F]">
-            No matching communities found.
+            No communities in this category yet.
+          </p>
+          <p className="mt-1 text-xs text-[#77766F]">
+            Portal administrators create and publish official campus communities.
           </p>
         </div>
       )}
-
-      {/* Create Community Modal (Admin/Staff) */}
-      <Modal
-        open={createCommOpen}
-        onClose={() => setCreateCommOpen(false)}
-        title="Create Campus Community"
-      >
-        <form onSubmit={handleCreateCommunity} className="space-y-3">
-          <select
-            value={newCommCat}
-            onChange={(e) => setNewCommCat(e.target.value as Community['category'])}
-            className="w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3 py-2 text-xs"
-          >
-            <option value="department">Department</option>
-            <option value="hostel">Hostel</option>
-            <option value="club">Club</option>
-            <option value="interest">Interest</option>
-          </select>
-          <input
-            type="text"
-            value={newCommName}
-            onChange={(e) => setNewCommName(e.target.value)}
-            placeholder="Community name (e.g. AI & Robotics)"
-            className="w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3.5 py-2 text-xs"
-            required
-          />
-          <textarea
-            rows={3}
-            value={newCommDesc}
-            onChange={(e) => setNewCommDesc(e.target.value)}
-            placeholder="Short description..."
-            className="w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3.5 py-2 text-xs resize-none"
-            required
-          />
-          <div className="flex justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => setCreateCommOpen(false)}
-              className="rounded-xl border border-[#E7E3DC] px-4 py-2 text-xs font-semibold"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              className="rounded-xl bg-[#526457] px-4 py-2 text-xs font-semibold text-white"
-            >
-              Create Community
-            </button>
-          </div>
-        </form>
-      </Modal>
     </div>
   );
 };

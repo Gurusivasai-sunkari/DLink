@@ -123,15 +123,31 @@ export interface CommunityPost {
   isAnnouncement?: boolean;
 }
 
+export interface ForYouHighlight {
+  id: string;
+  sourceType: 'study_doubt' | 'study_note' | 'daily_question' | 'campus_battle' | 'campus_meme';
+  targetSection: 'study-hub' | 'fun-zone';
+  title: string;
+  summary: string;
+  category: string;
+  isAnonymous: boolean;
+  author?: PublicAuthor | null;
+  createdAt: string;
+  slotIndex?: number;
+}
+
 export interface CommunityMember {
   id: string;
-  name: string;
+  name?: string;
+  displayName?: string;
   handle: string;
-  initials: string;
-  avatarColor: string;
+  initials?: string;
+  avatarColor?: string;
   department: string;
   year: string;
-  role: 'member' | 'moderator';
+  role: 'COMMUNITY_OWNER' | 'COMMUNITY_MODERATOR' | 'MEMBER' | 'member' | 'moderator';
+  status?: 'JOINED' | 'PENDING';
+  joinedAt?: string;
 }
 
 export interface Community {
@@ -139,13 +155,28 @@ export interface Community {
   name: string;
   description: string;
   category: 'department' | 'hostel' | 'club' | 'interest';
+  visibility?: 'PUBLIC' | 'PRIVATE';
+  purpose?: string;
+  department?: string | null;
+  hostel?: string | null;
+  clubType?: string | null;
+  interestTags?: string[];
+  logoUrl?: string | null;
+  coverUrl?: string | null;
+  isActive?: boolean;
+  isArchived?: boolean;
   coverGradient?: string;
   memberCount: number;
   isJoined: boolean;
+  membershipStatus?: 'JOINED' | 'PENDING' | 'NOT_JOINED';
+  myRole?: string | null;
   isPopular?: boolean;
   isRecommended?: boolean;
   rules?: string[];
   members?: CommunityMember[];
+  managers?: CommunityMember[];
+  announcements?: any[];
+  posts?: any[];
 }
 
 export interface CommunityMessageAuthor {

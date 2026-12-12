@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Laugh, Plus, Share2, SmilePlus, Trophy } from 'lucide-react';
 import type {
   CommunityPost,
+  ForYouHighlight,
   ModerationStatus,
   PostCategory,
   PublicAuthor,
@@ -41,6 +42,8 @@ interface FunZoneMemeFeedItem {
 interface HomePageProps {
   user: UserProfile;
   posts: CommunityPost[];
+  highlights?: ForYouHighlight[];
+  onNavigateToSection?: (section: 'study-hub' | 'fun-zone') => void;
   isLoading?: boolean;
   loadError?: string | null;
   onRetry?: () => void;
@@ -85,6 +88,8 @@ interface HomePageProps {
 export const HomePage: React.FC<HomePageProps> = ({
   user,
   posts,
+  highlights = [],
+  onNavigateToSection,
   isLoading = false,
   loadError = null,
   onRetry,
@@ -135,28 +140,24 @@ export const HomePage: React.FC<HomePageProps> = ({
         if (feedFilter === 'confessions') {
           return post.category === 'confession';
         }
+        if (feedFilter === 'latest') {
+          return post.category !== 'opinion' && post.category !== 'confession';
+        }
         return true;
       })
       .sort((a, b) => {
-        if (feedFilter === 'latest') {
-          return b.createdAtMs - a.createdAtMs;
+        if (feedFilter === 'for_you') {
+          // Preserve backend personalized ranking order
+          return 0;
         }
-        // For You: interest-weighted recency
-        const interestBoost = (p: CommunityPost) =>
-          p.tags.some((t) =>
-            user.interests.some((int) =>
-              int.toLowerCase().includes(t.toLowerCase())
-            )
-          )
-            ? 3600_000
-            : 0;
-        return b.createdAtMs + interestBoost(b) - (a.createdAtMs + interestBoost(a));
+        return b.createdAtMs - a.createdAtMs;
       });
-  }, [posts, isAdmin, feedFilter, user.interests]);
+  }, [posts, isAdmin, feedFilter]);
 
-  // Top Campus Memes from Fun Zone for the unified "For You" feed
+  // Top Campus Memes from Fun Zone only in local demo mode (never mixed with real backend feeds)
+  const hasRealBackend = isBackendConfigured() && Boolean(authStorage.getToken());
   const topMemes = useMemo(() => {
-    if (feedFilter !== 'for_you' || funZoneMemes.length === 0) return [];
+    if (hasRealBackend || feedFilter !== 'for_you' || funZoneMemes.length === 0) return [];
     return [...funZoneMemes]
       .sort((a, b) => {
         const sumA = Object.values(a.reactions || {}).reduce((s, v) => s + (v || 0), 0);
@@ -283,7 +284,7 @@ export const HomePage: React.FC<HomePageProps> = ({
               </div>
             ))}
           </div>
-        ) : visiblePosts.length === 0 && topMemes.length === 0 ? (
+        ) : visiblePosts.length === 0 && topMemes.length === 0 && (feedFilter !== 'for_you' || highlights.length === 0) ? (
           <div className="rounded-2xl border border-[#E7E3DC] bg-white p-8 text-center">
             <p className="text-sm font-semibold text-[#20211F]">
               No posts in this feed view yet.
@@ -303,6 +304,26 @@ export const HomePage: React.FC<HomePageProps> = ({
           </div>
         ) : (
           <>
+            {feedFilter === 'for_you' &&
+              highlights.length > 0 &&
+              highlights.slice(0, 3).map((hl) => (
+                <article
+                  key={`${hl.sourceType}-${hl.id}`}
+                  onClick={() => onNavigateToSection?.(hl.targetSection)}
+                  className="cursor-pointer rounded-2xl border border-[#E7E3DC] bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-slate-300 transition space-y-1.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="rounded-full bg-[#EDF1EE] px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-[#3F4E42]">
+                      {hl.targetSection === 'study-hub' ? 'Study Hub' : 'Fun Zone'} • {hl.category}
+                    </span>
+                    <span className="text-[11px] font-semibold text-[#526457]">
+                      Open →
+                    </span>
+                  </div>
+                  <h3 className="font-display text-sm font-bold text-[#20211F]">{hl.title}</h3>
+                  <p className="text-xs text-[#55544E] line-clamp-2">{hl.summary}</p>
+                </article>
+              ))}
             {visiblePosts.map((post, idx) => {
               const memeToInsert =
                 feedFilter === 'for_you' && idx === 1 && topMemes[0]

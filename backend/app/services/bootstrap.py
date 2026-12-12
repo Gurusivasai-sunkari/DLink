@@ -42,3 +42,23 @@ def ensure_super_admin_bootstrap(db: Session) -> None:
         print(
             f"[bootstrap] ONE-TIME INITIAL PASSWORD (shown once, change on first login): {initial_pw}"
         )
+
+
+def main() -> None:
+    from app.database.session import get_session_factory
+
+    factory = get_session_factory()
+    if factory is None:
+        raise RuntimeError("DATABASE_URL must be configured in backend/.env before bootstrapping.")
+    with factory() as db:
+        existing = db.query(User).filter(User.role == UserRole.SUPER_ADMIN).first()
+        if existing is not None:
+            print(
+                f"[bootstrap] Existing SUPER_ADMIN preserved (registrationNumber={existing.registrationNumber})."
+            )
+            return
+        ensure_super_admin_bootstrap(db)
+
+
+if __name__ == "__main__":
+    main()
