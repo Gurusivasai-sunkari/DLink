@@ -1,34 +1,51 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  ArrowRight,
   Camera,
-  CheckCircle2,
-  ChevronRight,
+  ChevronDown,
+  ChevronUp,
+  CornerDownRight,
   Feather,
+  Flag,
   Heart,
   ImagePlus,
   Laugh,
   MapPin,
+  MoreHorizontal,
   Plus,
+  Send,
   Share2,
   SmilePlus,
   Swords,
   Trophy,
   VenetianMask,
+  Zap,
 } from 'lucide-react';
-import type { OpenMicEntry, ReactionType, UserProfile } from '../../types';
+import type { OpenMicEntry, PublicAuthor, ReactionType, UserProfile } from '../../types';
 import { useLocalStorage } from '../../hooks/useLocalStorage';
 import {
   AuthorIdentity,
   IdentitySelectorPill,
 } from '../anonymous-system/IdentityBadge';
 import { Modal } from '../../components/Modal';
-import { GlassComposerPopover } from '../../components/ui/GlassComposerPopover';
 import { ShareSheetModal } from '../../components/ShareSheetModal';
+import BouncingDotTabs from '../../components/ui/BouncingDotTabs';
 import { cn } from '../../utils/cn';
 import { apiClient, isBackendConfigured } from '../../services/api';
 import { authStorage } from '../auth/mockAuth';
 import { CAMPUS_REACTIONS, getReactionDef } from '../../utils/reactions';
 import { sharePost, type SharePayload } from '../../utils/share';
+
+type FunZoneTab = 'memes' | 'shots' | 'creative';
+type CreativeFilter = 'all' | 'poetry' | 'stories' | 'art';
+type MemeTheme = 'obsidian' | 'cobalt' | 'slate' | 'amber';
+type QotdQuickReaction = 'like' | 'fire' | 'laugh';
+
+const SUB_TABS: { id: FunZoneTab; label: string }[] = [
+  { id: 'memes', label: 'Campus Memes' },
+  { id: 'shots', label: 'Campus Shots' },
+  { id: 'creative', label: 'Creative Corner' },
+];
 
 interface FunZonePageProps {
   user: UserProfile;
@@ -37,11 +54,14 @@ interface FunZonePageProps {
   onAddOpenMic: (entry: OpenMicEntry) => void;
   onToggleOpenMicLike: (entryId: string) => void;
   onNotify: (msg: string) => void;
+  onAuthorClick?: (author: PublicAuthor) => void;
+  onReportQotdContent?: (payload: {
+    targetType: 'Comment';
+    targetId: string;
+    targetSnippet: string;
+    isAnonymousTarget: boolean;
+  }) => void;
 }
-
-type FunZoneTab = 'memes' | 'shots' | 'creative';
-type CreativeFilter = 'all' | 'poetry' | 'stories' | 'art';
-type MemeTheme = 'dark' | 'sunset' | 'indigo' | 'emerald';
 
 interface MemeItem {
   id: string;
@@ -81,33 +101,71 @@ interface CampusShotItem {
   fromOpenMic?: boolean;
 }
 
+interface QotdReplyItem {
+  id: string;
+  authorLabel: string;
+  isAnonymous: boolean;
+  author?: PublicAuthor;
+  text: string;
+  timestamp: string;
+  reactions: Record<QotdQuickReaction, number>;
+  myReaction?: QotdQuickReaction | '';
+}
+
+interface QotdAnswerItem {
+  id: string;
+  authorLabel: string;
+  isAnonymous: boolean;
+  author?: PublicAuthor;
+  text: string;
+  timestamp: string;
+  reactions: Record<QotdQuickReaction, number>;
+  myReaction?: QotdQuickReaction | '';
+  replies: QotdReplyItem[];
+}
+
 const MEME_THEMES: Record<
   MemeTheme,
-  { label: string; cardClass: string; tagClass: string; previewClass: string }
+  {
+    label: string;
+    cardClass: string;
+    tagClass: string;
+    textClass: string;
+    metaClass: string;
+    previewClass: string;
+  }
 > = {
-  dark: {
-    label: 'Midnight',
-    cardClass: 'bg-gradient-to-br from-slate-900 via-slate-800 to-zinc-900 text-white',
-    tagClass: 'bg-amber-400/15 text-amber-300 border-amber-400/30',
-    previewClass: 'bg-slate-900',
+  obsidian: {
+    label: 'Obsidian',
+    cardClass: 'bg-[#0B0F19] border border-[#334155]',
+    tagClass: 'bg-[#1E293B] text-[#06B6D4] border-[#334155]',
+    textClass: 'text-[#F8FAFC]',
+    metaClass: 'text-[#94A3B8]',
+    previewClass: 'bg-[#0B0F19] border border-[#334155]',
   },
-  sunset: {
-    label: 'Sunset',
-    cardClass: 'bg-gradient-to-br from-rose-600 via-orange-500 to-amber-500 text-white',
-    tagClass: 'bg-white/20 text-white border-white/30',
-    previewClass: 'bg-gradient-to-br from-rose-600 to-amber-500',
+  cobalt: {
+    label: 'Cobalt',
+    cardClass: 'bg-[#172554] border border-[#1D4ED8]',
+    tagClass: 'bg-[#2563EB]/25 text-[#93C5FD] border-[#3B82F6]/40',
+    textClass: 'text-white',
+    metaClass: 'text-blue-200/75',
+    previewClass: 'bg-[#172554]',
   },
-  indigo: {
-    label: 'Neon Indigo',
-    cardClass: 'bg-gradient-to-br from-indigo-700 via-violet-700 to-fuchsia-600 text-white',
-    tagClass: 'bg-white/15 text-fuchsia-100 border-white/25',
-    previewClass: 'bg-gradient-to-br from-indigo-600 to-fuchsia-600',
+  slate: {
+    label: 'Slate',
+    cardClass: 'bg-[#1E293B] border border-[#475569]',
+    tagClass: 'bg-[#0F172A] text-[#E2E8F0] border-[#334155]',
+    textClass: 'text-[#F8FAFC]',
+    metaClass: 'text-[#94A3B8]',
+    previewClass: 'bg-[#1E293B]',
   },
-  emerald: {
-    label: 'Campus Mint',
-    cardClass: 'bg-gradient-to-br from-emerald-700 via-teal-700 to-cyan-700 text-white',
-    tagClass: 'bg-white/15 text-emerald-100 border-white/25',
-    previewClass: 'bg-gradient-to-br from-emerald-600 to-cyan-600',
+  amber: {
+    label: 'Ember',
+    cardClass: 'bg-[#1C1917] border border-[#F97316]/40',
+    tagClass: 'bg-[#F97316]/15 text-[#FB923C] border-[#F97316]/30',
+    textClass: 'text-[#F8FAFC]',
+    metaClass: 'text-stone-400',
+    previewClass: 'bg-[#1C1917] border border-[#F97316]/40',
   },
 };
 
@@ -123,7 +181,7 @@ const DEFAULT_DEMO_SHOTS: CampusShotItem[] = [
     timestamp: '2h ago',
     likes: 84,
     likedByMe: false,
-    fallbackGradient: 'from-amber-500 via-rose-500 to-violet-600',
+    fallbackGradient: 'from-[#0F172A] to-[#1E293B]',
   },
   {
     id: 'shot-2',
@@ -136,7 +194,7 @@ const DEFAULT_DEMO_SHOTS: CampusShotItem[] = [
     timestamp: '6h ago',
     likes: 112,
     likedByMe: false,
-    fallbackGradient: 'from-emerald-500 via-teal-500 to-cyan-600',
+    fallbackGradient: 'from-[#0B0F19] to-[#1E293B]',
   },
   {
     id: 'shot-3',
@@ -149,14 +207,97 @@ const DEFAULT_DEMO_SHOTS: CampusShotItem[] = [
     timestamp: '1d ago',
     likes: 67,
     likedByMe: false,
-    fallbackGradient: 'from-indigo-600 via-purple-600 to-pink-500',
+    fallbackGradient: 'from-[#111827] to-[#0B0F19]',
   },
 ];
 
+const INITIAL_QOTD_ANSWERS: QotdAnswerItem[] = [
+  {
+    id: 'q-1',
+    authorLabel: 'Anonymous Student',
+    isAnonymous: true,
+    text: 'Secret shaded walkway from Vedavati Hostel straight to Academic Block C.',
+    timestamp: '2h ago',
+    reactions: { like: 41, fire: 12, laugh: 3 },
+    myReaction: '',
+    replies: [
+      {
+        id: 'qr-1',
+        authorLabel: 'Aarav Mehta',
+        isAnonymous: false,
+        author: {
+          id: 'u-1',
+          name: 'Aarav Mehta',
+          handle: '@aarav.m',
+          avatarColor: 'bg-[#2563EB] text-white',
+          initials: 'AM',
+          department: 'CSE',
+          year: '4th Year',
+          verified: true,
+        },
+        text: 'That breeze at 4 PM saves lives during summer semester.',
+        timestamp: '1h ago',
+        reactions: { like: 9, fire: 4, laugh: 2 },
+        myReaction: '',
+      },
+    ],
+  },
+  {
+    id: 'q-2',
+    authorLabel: 'Diya Krishnan',
+    isAnonymous: false,
+    author: {
+      id: 'u-2',
+      name: 'Diya Krishnan',
+      handle: '@diya.k',
+      avatarColor: 'bg-[#0D9488] text-white',
+      initials: 'DK',
+      department: 'CSE',
+      year: '3rd Year',
+      verified: true,
+    },
+    text: '24/7 rooftop hammock garden with fast Wi-Fi and fairy lights.',
+    timestamp: '4h ago',
+    reactions: { like: 29, fire: 18, laugh: 1 },
+    myReaction: '',
+    replies: [],
+  },
+  {
+    id: 'q-3',
+    authorLabel: 'Rohan Verma',
+    isAnonymous: false,
+    text: 'Midnight iced coffee runs outside the main canteen right after submission.',
+    timestamp: '5h ago',
+    reactions: { like: 19, fire: 8, laugh: 4 },
+    myReaction: '',
+    replies: [],
+  },
+  {
+    id: 'q-4',
+    authorLabel: 'Anonymous Student',
+    isAnonymous: true,
+    text: 'Quiet corner on Library Floor 3 overlooking the quad.',
+    timestamp: '7h ago',
+    reactions: { like: 14, fire: 5, laugh: 0 },
+    myReaction: '',
+    replies: [],
+  },
+];
+
+const QOTD_QUICK_REACTIONS: Array<{
+  key: QotdQuickReaction;
+  emoji: string;
+  label: string;
+}> = [
+  { key: 'like', emoji: '👍', label: 'Like' },
+  { key: 'fire', emoji: '🔥', label: 'Fire' },
+  { key: 'laugh', emoji: '😂', label: 'Haha' },
+];
+
 const SHOT_GRADIENTS = [
-  'from-emerald-500 via-teal-500 to-cyan-600',
-  'from-amber-500 via-orange-500 to-rose-500',
-  'from-indigo-600 via-violet-600 to-fuchsia-600',
+  'from-[#0F172A] to-[#1E293B]',
+  'from-[#0B0F19] to-[#1E293B]',
+  'from-[#111827] to-[#0B0F19]',
 ];
 
 const ImageWithFallback: React.FC<{
@@ -169,7 +310,7 @@ const ImageWithFallback: React.FC<{
   src,
   alt,
   locationLabel,
-  gradientClass = 'from-emerald-500 via-teal-500 to-cyan-600',
+  gradientClass = 'from-[#0F172A] to-[#1E293B]',
   className = 'h-56 w-full object-cover',
 }) => {
   const [failed, setFailed] = useState(false);
@@ -178,18 +319,18 @@ const ImageWithFallback: React.FC<{
     return (
       <div
         className={cn(
-          'flex flex-col items-center justify-center bg-gradient-to-br text-white p-6 text-center',
+          'flex flex-col items-center justify-center bg-gradient-to-br text-[#F8FAFC] p-6 text-center',
           gradientClass,
           className
         )}
       >
-        <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-white/20 backdrop-blur-sm mb-2.5">
-          <Camera className="h-6 w-6 text-white" />
+        <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-white/10 mb-2">
+          <Camera className="h-5 w-5 text-[#06B6D4]" />
         </div>
-        <p className="font-display text-sm font-bold tracking-tight">
+        <p className="font-display text-sm font-semibold tracking-tight">
           {locationLabel || alt}
         </p>
-        <p className="text-[11px] text-white/80 mt-0.5">Campus Moment</p>
+        <p className="text-[11px] text-[#94A3B8] mt-0.5">Campus Shot</p>
       </div>
     );
   }
@@ -212,50 +353,47 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
   onAddOpenMic,
   onToggleOpenMicLike,
   onNotify,
+  onAuthorClick,
+  onReportQotdContent,
 }) => {
   const [activeTab, setActiveTab] = useState<FunZoneTab>('memes');
-  const [dropVibeOpen, setDropVibeOpen] = useState(false);
   const [openMemeTrayId, setOpenMemeTrayId] = useState<string | null>(null);
   const [sharePayload, setSharePayload] = useState<SharePayload | null>(null);
 
-  // 1. Campus Memes (persisted)
-  const [memes, setMemes] = useLocalStorage<MemeItem[]>(
-    'dlink_v1_memes',
-    isDemoMode
-      ? [
-          {
-            id: 'meme-1',
-            tag: 'POV: 11:57 PM Portal Submission',
-            caption:
-              '“The file uploaded in 0.4 seconds, now I’m staring at the ‘Submitted’ badge like I just defused a bomb.”',
-            theme: 'dark',
-            authorLabel: 'Anonymous Student',
-            reactions: { laugh: 134, fire: 62, skull: 48 },
-            myReaction: '',
-          },
-          {
-            id: 'meme-2',
-            tag: '8:30 AM Lecture Energy',
-            caption:
-              'Me walking into Block C with an iced coffee pretending I didn’t just wake up 11 minutes ago.',
-            theme: 'indigo',
-            authorLabel: 'Rohan Verma',
-            reactions: { laugh: 92, fire: 41, skull: 76 },
-            myReaction: '',
-          },
-        ]
-      : []
+  // 1. Question of the Day (Progressive Curiosity Loop)
+  const [qotdPrompt, setQotdPrompt] = useState(
+    'What campus spot or ritual makes your week better?'
   );
-  const [memeModalOpen, setMemeModalOpen] = useState(false);
-  const [composerAnchorRect, setComposerAnchorRect] = useState<DOMRect | null>(null);
-  const [memeTag, setMemeTag] = useState('SRM AP Campus Meme');
-  const [memeCaption, setMemeCaption] = useState('');
-  const [memeTheme, setMemeTheme] = useState<MemeTheme>('dark');
-  const [memeImageUrl, setMemeImageUrl] = useState('');
-  const [memeAnon, setMemeAnon] = useState(user.defaultAnonymous);
-  const [poppingReaction, setPoppingReaction] = useState<string | null>(null);
+  const [qotdSuggestedBy, setQotdSuggestedBy] = useState<string>('Diya Krishnan');
+  const [qotdAnswers, setQotdAnswers] = useLocalStorage<QotdAnswerItem[]>(
+    'dlink_v1_qotd_home',
+    isDemoMode ? INITIAL_QOTD_ANSWERS : []
+  );
+  const [qotdInput, setQotdInput] = useState('');
+  const [qotdAnon, setQotdAnon] = useState(user.defaultAnonymous);
+  const [qotdExpanded, setQotdExpanded] = useState(false);
+  const [qotdVisibleCount, setQotdVisibleCount] = useState(3);
+  const [qotdOpenReplies, setQotdOpenReplies] = useState<Record<string, boolean>>({});
+  const [qotdReplyingToId, setQotdReplyingToId] = useState<string | null>(null);
+  const [qotdReplyInput, setQotdReplyInput] = useState('');
+  const [qotdReplyAnon, setQotdReplyAnon] = useState(user.defaultAnonymous);
+  const [qotdMenuId, setQotdMenuId] = useState<string | null>(null);
 
-  // 3. Campus Battles / This or That (persisted)
+  // Suggest a Question Modal
+  const [suggestQotdOpen, setSuggestQotdOpen] = useState(false);
+  const [suggestQotdText, setSuggestQotdText] = useState('');
+  const [suggestQotdAnon, setSuggestQotdAnon] = useState(false);
+  const [, setQotdSuggestions] = useLocalStorage<
+    Array<{
+      id: string;
+      question: string;
+      suggestedBy: string;
+      isAnonymous: boolean;
+      createdAt: string;
+    }>
+  >('dlink_v1_qotd_suggestions', []);
+
+  // 2. Strictly 1 Active Campus Battle
   const [battles, setBattles] = useLocalStorage<BattleItem[]>(
     'dlink_v1_battles',
     isDemoMode
@@ -268,18 +406,9 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
             voted: '',
             suggestedBy: 'Aarav Mehta',
           },
-          {
-            id: 'b-2',
-            title: 'Exam Night Fuel?',
-            left: { label: 'Hostel Maggi + Chai', votes: 195 },
-            right: { label: 'Iced Americano', votes: 109 },
-            voted: '',
-            suggestedBy: 'Anonymous Student',
-          },
         ]
       : []
   );
-  const [activeBattleIdx, setActiveBattleIdx] = useState(0);
   const [suggestBattleOpen, setSuggestBattleOpen] = useState(false);
   const [suggestBattleTitle, setSuggestBattleTitle] = useState('');
   const [suggestBattleLeft, setSuggestBattleLeft] = useState('');
@@ -297,7 +426,43 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
     }>
   >('dlink_v1_battle_suggestions', []);
 
-  // 4. Campus Shots (replaces Guess Campus Spot)
+  // 3. Campus Memes
+  const [memes, setMemes] = useLocalStorage<MemeItem[]>(
+    'dlink_v1_memes',
+    isDemoMode
+      ? [
+          {
+            id: 'meme-1',
+            tag: 'POV: 11:57 PM Portal Submission',
+            caption:
+              '“The file uploaded in 0.4 seconds, now I’m staring at the ‘Submitted’ badge like I just defused a bomb.”',
+            theme: 'obsidian',
+            authorLabel: 'Anonymous Student',
+            reactions: { laugh: 134, fire: 62, skull: 48 },
+            myReaction: '',
+          },
+          {
+            id: 'meme-2',
+            tag: '8:30 AM Lecture Energy',
+            caption:
+              'Me walking into Block C with an iced coffee pretending I didn’t just wake up 11 minutes ago.',
+            theme: 'cobalt',
+            authorLabel: 'Rohan Verma',
+            reactions: { laugh: 92, fire: 41, skull: 76 },
+            myReaction: '',
+          },
+        ]
+      : []
+  );
+  const [memeModalOpen, setMemeModalOpen] = useState(false);
+  const [memeTag, setMemeTag] = useState('SRM AP Campus Meme');
+  const [memeCaption, setMemeCaption] = useState('');
+  const [memeTheme, setMemeTheme] = useState<MemeTheme>('obsidian');
+  const [memeImageUrl, setMemeImageUrl] = useState('');
+  const [memeAnon, setMemeAnon] = useState(user.defaultAnonymous);
+  const [poppingReaction, setPoppingReaction] = useState<string | null>(null);
+
+  // 4. Campus Shots
   const [campusShots, setCampusShots] = useLocalStorage<CampusShotItem[]>(
     'dlink_v1_campus_shots',
     isDemoMode ? DEFAULT_DEMO_SHOTS : []
@@ -308,7 +473,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
   const [shotImageUrl, setShotImageUrl] = useState('');
   const [shotAnon, setShotAnon] = useState(user.defaultAnonymous);
 
-  // 5. Creative Corner (Open Mic)
+  // 5. Creative Corner
   const [creativeFilter, setCreativeFilter] = useState<CreativeFilter>('all');
   const [micModalOpen, setMicModalOpen] = useState(false);
   const [micKind, setMicKind] = useState<OpenMicEntry['kind']>('Poetry');
@@ -323,17 +488,42 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
     if (!hasBackend) return;
     let cancelled = false;
     Promise.allSettled([
+      apiClient.getQotd(),
       apiClient.listMemes(),
       apiClient.listBattles(),
-    ]).then(([mRes, bRes]) => {
+    ]).then(([qRes, mRes, bRes]) => {
       if (cancelled) return;
+      if (qRes.status === 'fulfilled') {
+        setQotdPrompt(qRes.value.question.prompt);
+        const maybeSuggester = (qRes.value.question as { suggestedBy?: string })
+          .suggestedBy;
+        if (maybeSuggester) setQotdSuggestedBy(maybeSuggester);
+        if (Array.isArray(qRes.value.responses) && qRes.value.responses.length > 0) {
+          setQotdAnswers(
+            qRes.value.responses.map((r) => ({
+              id: r.id,
+              authorLabel: r.authorLabel,
+              isAnonymous: r.isAnonymous,
+              text: r.text,
+              timestamp: 'Today',
+              reactions: { like: 0, fire: 0, laugh: 0 },
+              myReaction: '',
+              replies: [],
+            }))
+          );
+        }
+      }
       if (mRes.status === 'fulfilled') {
         setMemes(mRes.value.memes);
       }
       if (bRes.status === 'fulfilled') {
         setBattles(bRes.value.battles);
       }
-      if (mRes.status === 'rejected' && bRes.status === 'rejected') {
+      if (
+        qRes.status === 'rejected' &&
+        mRes.status === 'rejected' &&
+        bRes.status === 'rejected'
+      ) {
         setFunZoneError('Unable to load Fun Zone data from backend.');
       }
     });
@@ -342,39 +532,18 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
     };
   }, [hasBackend]);
 
-  // Keep activeBattleIdx in bounds
-  useEffect(() => {
-    if (battles.length > 0 && activeBattleIdx >= battles.length) {
-      setActiveBattleIdx(0);
-    }
-  }, [battles.length, activeBattleIdx]);
+  // Strictly 1 active featured Campus Battle
+  const activeBattle = battles[0] ?? null;
 
-  const activeBattle = battles[activeBattleIdx] ?? null;
-
-  // Compute live campus vibes count
-  const liveVibeCount = useMemo(() => {
-    const battleVotes = battles.reduce(
-      (sum, b) => sum + b.left.votes + b.right.votes,
-      0
-    );
-    const memeReactions = memes.reduce(
-      (sum, m) =>
-        sum + Object.values(m.reactions || {}).reduce((a, b) => a + (b || 0), 0),
-      0
-    );
-    if (hasBackend) {
-      return battleVotes + memeReactions + openMic.length;
-    }
-    return Math.max(420, 420 + battleVotes + memeReactions + openMic.length);
-  }, [hasBackend, battles, memes, openMic.length]);
-
-  // Top Meme ID for "🏆 Top Campus Vibe" badge
   const topMemeId = useMemo(() => {
     if (memes.length === 0) return null;
     let bestId: string | null = null;
     let bestScore = 0;
     for (const m of memes) {
-      const score = Object.values(m.reactions || {}).reduce((a, b) => a + (b || 0), 0);
+      const score = Object.values(m.reactions || {}).reduce(
+        (a, b) => a + (b || 0),
+        0
+      );
       if (score > bestScore) {
         bestScore = score;
         bestId = m.id;
@@ -383,7 +552,6 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
     return bestId;
   }, [memes]);
 
-  // Combined Campus Shots (local/demo shots + openMic Photography entries)
   const allShots = useMemo<CampusShotItem[]>(() => {
     const micPhotos: CampusShotItem[] = openMic
       .filter((e) => e.kind === 'Photography')
@@ -420,7 +588,6 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
     return bestId;
   }, [allShots]);
 
-  // Filtered Creative Corner entries (non-photography creative pieces, or all if user includes them)
   const filteredCreativeEntries = useMemo(() => {
     const base = openMic.filter((e) => e.kind !== 'Photography');
     if (creativeFilter === 'all') return base;
@@ -430,30 +597,13 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
     return base.filter((e) => e.kind === 'Artwork');
   }, [openMic, creativeFilter]);
 
-  const handleImageFileUpload = async (
+  const handleImageFileUpload = (
     file: File | undefined,
     setter: (val: string) => void
   ) => {
     if (!file) return;
-    if (file.size > 8 * 1024 * 1024) {
-      const msg = 'Image should be under 8 MB.';
-      setFunZoneError(msg);
-      onNotify(msg);
-      return;
-    }
-    setFunZoneError(null);
-    if (hasBackend) {
-      try {
-        const res = await apiClient.uploadFileDirectToR2(file, 'post_image');
-        setter(res.media.variants?.feedUrl || res.media.publicUrl || '');
-      } catch (err) {
-        const msg =
-          err instanceof Error
-            ? err.message
-            : 'Image upload failed. Please wait a moment and try again.';
-        setFunZoneError(msg);
-        onNotify(msg);
-      }
+    if (file.size > 4 * 1024 * 1024) {
+      onNotify('Image should be under 4 MB.');
       return;
     }
     const reader = new FileReader();
@@ -463,6 +613,205 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
       }
     };
     reader.readAsDataURL(file);
+  };
+
+  // QOTD Handlers
+  const handleQotdSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = qotdInput.trim();
+    if (!trimmed) return;
+    setFunZoneError(null);
+    const localAuthor: PublicAuthor | undefined = qotdAnon
+      ? undefined
+      : {
+          id: user.id,
+          name: user.displayName,
+          handle: user.handle,
+          avatarColor: user.avatarColor,
+          initials: user.initials,
+          department: user.department,
+          year: user.year,
+          verified: true,
+        };
+
+    if (hasBackend) {
+      try {
+        const res = await apiClient.submitQotdResponse(trimmed, qotdAnon);
+        setQotdAnswers((prev) => [
+          {
+            id: res.response.id,
+            authorLabel: res.response.authorLabel,
+            isAnonymous: res.response.isAnonymous,
+            author: localAuthor,
+            text: res.response.text,
+            timestamp: 'Just now',
+            reactions: { like: 0, fire: 0, laugh: 0 },
+            myReaction: '',
+            replies: [],
+          },
+          ...prev,
+        ]);
+        setQotdInput('');
+        setQotdExpanded(true);
+        onNotify(
+          res.heldForReview
+            ? 'Response held for moderation review.'
+            : 'Response added to Question of the Day.'
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Failed to submit response.';
+        setFunZoneError(msg);
+        onNotify(msg);
+      }
+      return;
+    }
+
+    setQotdAnswers((prev) => [
+      {
+        id: `q-${Date.now()}`,
+        authorLabel: qotdAnon ? 'Anonymous Student' : user.displayName,
+        isAnonymous: qotdAnon,
+        author: localAuthor,
+        text: trimmed,
+        timestamp: 'Just now',
+        reactions: { like: 1, fire: 0, laugh: 0 },
+        myReaction: 'like',
+        replies: [],
+      },
+      ...prev,
+    ]);
+    setQotdInput('');
+    setQotdExpanded(true);
+    onNotify('Response added to Question of the Day.');
+  };
+
+  const toggleQotdAnswerReaction = (answerId: string, key: QotdQuickReaction) => {
+    setQotdAnswers((prev) =>
+      prev.map((a) => {
+        if (a.id !== answerId) return a;
+        const nextReactions = { ...(a.reactions || { like: 0, fire: 0, laugh: 0 }) };
+        if (a.myReaction === key) {
+          nextReactions[key] = Math.max(0, (nextReactions[key] ?? 1) - 1);
+          return { ...a, reactions: nextReactions, myReaction: '' };
+        }
+        if (a.myReaction) {
+          nextReactions[a.myReaction] = Math.max(
+            0,
+            (nextReactions[a.myReaction] ?? 1) - 1
+          );
+        }
+        nextReactions[key] = (nextReactions[key] ?? 0) + 1;
+        return { ...a, reactions: nextReactions, myReaction: key };
+      })
+    );
+  };
+
+  const toggleQotdReplyReaction = (
+    answerId: string,
+    replyId: string,
+    key: QotdQuickReaction
+  ) => {
+    setQotdAnswers((prev) =>
+      prev.map((a) => {
+        if (a.id !== answerId) return a;
+        return {
+          ...a,
+          replies: (a.replies ?? []).map((r) => {
+            if (r.id !== replyId) return r;
+            const nextReactions = { ...(r.reactions || { like: 0, fire: 0, laugh: 0 }) };
+            if (r.myReaction === key) {
+              nextReactions[key] = Math.max(0, (nextReactions[key] ?? 1) - 1);
+              return { ...r, reactions: nextReactions, myReaction: '' };
+            }
+            if (r.myReaction) {
+              nextReactions[r.myReaction] = Math.max(
+                0,
+                (nextReactions[r.myReaction] ?? 1) - 1
+              );
+            }
+            nextReactions[key] = (nextReactions[key] ?? 0) + 1;
+            return { ...r, reactions: nextReactions, myReaction: key };
+          }),
+        };
+      })
+    );
+  };
+
+  const handleQotdReplySubmit = (e: React.FormEvent, answerId: string) => {
+    e.preventDefault();
+    const trimmed = qotdReplyInput.trim();
+    if (!trimmed) return;
+    const newReply: QotdReplyItem = {
+      id: `qr-${Date.now()}`,
+      authorLabel: qotdReplyAnon ? 'Anonymous Student' : user.displayName,
+      isAnonymous: qotdReplyAnon,
+      ...(qotdReplyAnon
+        ? {}
+        : {
+            author: {
+              id: user.id,
+              name: user.displayName,
+              handle: user.handle,
+              avatarColor: user.avatarColor,
+              initials: user.initials,
+              department: user.department,
+              year: user.year,
+              verified: true,
+            },
+          }),
+      text: trimmed,
+      timestamp: 'Just now',
+      reactions: { like: 0, fire: 0, laugh: 0 },
+      myReaction: '',
+    };
+    setQotdAnswers((prev) =>
+      prev.map((a) =>
+        a.id === answerId ? { ...a, replies: [...(a.replies ?? []), newReply] } : a
+      )
+    );
+    setQotdOpenReplies((prev) => ({ ...prev, [answerId]: true }));
+    setQotdReplyInput('');
+    setQotdReplyingToId(null);
+  };
+
+  const handleReportQotd = (id: string, snippet: string, isAnonymousTarget: boolean) => {
+    setQotdMenuId(null);
+    if (onReportQotdContent) {
+      onReportQotdContent({
+        targetType: 'Comment',
+        targetId: id,
+        targetSnippet: snippet,
+        isAnonymousTarget,
+      });
+    } else {
+      onNotify('Reported to moderation queue.');
+    }
+  };
+
+  const handleSuggestQotd = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!suggestQotdText.trim()) return;
+    const suggestedBy = suggestQotdAnon ? 'Anonymous Student' : user.displayName;
+    setQotdSuggestions((prev) => [
+      {
+        id: `qs-${Date.now()}`,
+        question: suggestQotdText.trim(),
+        suggestedBy,
+        isAnonymous: suggestQotdAnon,
+        createdAt: new Date().toISOString(),
+      },
+      ...prev,
+    ]);
+    setSuggestQotdText('');
+    setSuggestQotdOpen(false);
+    onNotify('Sent to Admins for approval.');
+  };
+
+  const handleTriggerShare = async (payload: SharePayload) => {
+    const outcome = await sharePost(payload);
+    if (outcome === 'fallback') {
+      setSharePayload(payload);
+    }
   };
 
   const handleAddMeme = async (e: React.FormEvent) => {
@@ -494,7 +843,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
         onNotify(
           res.heldForReview
             ? 'Meme held for moderation review.'
-            : 'Meme posted to Fun Zone!'
+            : 'Meme posted to Fun Zone.'
         );
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Failed to publish meme.';
@@ -521,19 +870,12 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
     setMemeImageUrl('');
     setMemeModalOpen(false);
     setActiveTab('memes');
-    onNotify('Meme posted to Fun Zone (demo mode)!');
-  };
-
-  const handleTriggerShare = async (payload: SharePayload) => {
-    const outcome = await sharePost(payload);
-    if (outcome === 'fallback') {
-      setSharePayload(payload);
-    }
+    onNotify('Meme posted to Fun Zone.');
   };
 
   const handleReactMeme = async (memeId: string, key: ReactionType) => {
     setPoppingReaction(`${memeId}-${key}`);
-    setTimeout(() => setPoppingReaction(null), 260);
+    setTimeout(() => setPoppingReaction(null), 240);
     setOpenMemeTrayId(null);
 
     const prevSnapshot = memes;
@@ -579,7 +921,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
       try {
         const res = await apiClient.voteBattle(battleId, side);
         setBattles((prev) => prev.map((b) => (b.id === battleId ? res.battle : b)));
-        onNotify('Battle vote recorded!');
+        onNotify('Battle vote recorded.');
       } catch (err) {
         setBattles(prevSnapshot);
         onNotify(err instanceof Error ? err.message : 'Failed to vote in battle.');
@@ -654,7 +996,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
         },
         ...prev,
       ]);
-      onNotify('Campus Shot shared!');
+      onNotify('Campus Shot shared.');
     }
 
     setShotCaption('');
@@ -716,11 +1058,6 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
     setActiveTab('creative');
   };
 
-  const handleNextBattle = () => {
-    if (battles.length <= 1) return;
-    setActiveBattleIdx((prev) => (prev + 1) % battles.length);
-  };
-
   const handleSuggestBattle = (e: React.FormEvent) => {
     e.preventDefault();
     if (!suggestBattleLeft.trim() || !suggestBattleRight.trim()) return;
@@ -741,286 +1078,507 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
     setSuggestBattleLeft('');
     setSuggestBattleRight('');
     setSuggestBattleOpen(false);
-    onNotify("Submitted to Admins for tomorrow's battle!");
+    onNotify("Submitted to Admins for tomorrow's battle.");
   };
 
-  const subTabs: Array<{
-    id: FunZoneTab;
-    emoji: string;
-    label: string;
-    activeClass: string;
-  }> = [
-    {
-      id: 'memes',
-      emoji: '😂',
-      label: 'Campus Memes',
-      activeClass:
-        'bg-gradient-to-r from-amber-500 to-rose-500 text-white border-transparent shadow-sm shadow-rose-500/20',
-    },
-    {
-      id: 'shots',
-      emoji: '📸',
-      label: 'Campus Shots',
-      activeClass:
-        'bg-gradient-to-r from-emerald-500 to-teal-500 text-white border-transparent shadow-sm shadow-emerald-500/20',
-    },
-    {
-      id: 'creative',
-      emoji: '🎨',
-      label: 'Creative Corner',
-      activeClass:
-        'bg-gradient-to-r from-purple-500 to-pink-500 text-white border-transparent shadow-sm shadow-purple-500/20',
-    },
-  ];
+  const activeTabIndex = Math.max(
+    0,
+    SUB_TABS.findIndex((t) => t.id === activeTab)
+  );
+
+  const visibleQotdAnswers = qotdAnswers.slice(0, qotdVisibleCount);
+  const hasMoreQotd = qotdAnswers.length > qotdVisibleCount;
 
   return (
-    <div className="space-y-4 pb-6 overflow-x-hidden">
+    <div className="space-y-4 pb-8 overflow-x-hidden text-[#F8FAFC]">
       {funZoneError && (
-        <div className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs font-medium text-amber-800">
+        <div className="rounded-xl border border-amber-500/40 bg-amber-950/40 px-4 py-2.5 text-xs font-medium text-amber-200">
           {funZoneError}
         </div>
       )}
 
-      {/* 1. Vibrant Fun Zone Header Banner */}
-      <section className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-indigo-600 via-violet-600 to-fuchsia-600 p-4 sm:p-5 text-white shadow-md">
-        <div
-          className="pointer-events-none absolute -right-8 -top-8 h-32 w-32 rounded-full bg-amber-400/25 blur-2xl"
-          aria-hidden="true"
-        />
-        <div
-          className="pointer-events-none absolute -bottom-10 left-1/3 h-28 w-28 rounded-full bg-cyan-300/20 blur-2xl"
-          aria-hidden="true"
-        />
-        <div className="relative z-10 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div className="space-y-1.5">
-            <div className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-2.5 py-0.5 text-[11px] font-semibold backdrop-blur-xs">
-              <span>🔥</span>
-              <span>{liveVibeCount}+ Campus Vibes Today</span>
-            </div>
-            <h1 className="font-display text-xl sm:text-2xl font-extrabold tracking-tight text-white">
-              Fun Zone
-            </h1>
-            <p className="text-xs sm:text-sm text-indigo-100">
-              Memes, campus battles, golden-hour shots &amp; creative drops.
-            </p>
+      {/* 1. Section 1 (Top): Question of the Day (Curiosity Loop + Progressive Responses) */}
+      <section className="rounded-2xl border border-[#334155] bg-[#111827] p-4 sm:p-5 space-y-3.5 shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="inline-flex items-center gap-1.5 rounded-md border border-[#334155] bg-[#1E293B] px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-[#06B6D4]">
+            <Zap className="h-3 w-3 text-[#F97316]" />
+            <span>QUESTION OF THE DAY • {qotdAnswers.length} responses</span>
           </div>
+
           <button
             type="button"
-            onClick={(e) => {
-              setComposerAnchorRect(e.currentTarget.getBoundingClientRect());
-              setDropVibeOpen(true);
-            }}
-            className="inline-flex items-center justify-center gap-1.5 self-start sm:self-center rounded-xl bg-white px-4 py-2.5 text-xs font-bold text-indigo-700 shadow-sm transition hover:bg-amber-50 active:scale-95 shrink-0 cursor-pointer"
+            onClick={() => setSuggestQotdOpen(true)}
+            className="inline-flex items-center gap-1 rounded-lg border border-[#334155] bg-[#1E293B]/70 px-2.5 py-1.5 text-xs font-medium text-[#E2E8F0] hover:border-[#2563EB] hover:text-white transition cursor-pointer"
           >
-            <Plus className="h-4 w-4 stroke-[2.5]" />
-            Drop a Vibe
+            <Plus className="h-3.5 w-3.5 text-[#06B6D4]" />
+            <span>Suggest a Question</span>
           </button>
         </div>
-      </section>
 
-      {/* 2. Top Hero Card: Campus Battles — This or That (Instant Open + Auto-Shrink on Vote) */}
-      <section className="rounded-2xl border border-[#E7E3DC] bg-white p-4 sm:p-5 shadow-xs transition-all duration-300">
-        <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-          <div className="flex items-center gap-2">
-            <span className="flex h-7 w-7 items-center justify-center rounded-xl bg-gradient-to-br from-amber-500 to-rose-500 text-white shadow-xs">
-              <Swords className="h-4 w-4" />
+        <div className="space-y-1">
+          <h2 className="font-display text-base sm:text-lg font-bold text-white leading-snug">
+            {qotdPrompt}
+          </h2>
+          <p className="text-[11px] text-[#94A3B8]">
+            Suggested by{' '}
+            <span className="font-semibold text-[#E2E8F0]">
+              {qotdSuggestedBy || 'Anonymous Student'}
             </span>
-            <div>
-              <h2 className="font-display text-sm sm:text-base font-bold text-[#20211F] leading-tight">
-                ⚔️ Campus Battles — This or That
-              </h2>
-            </div>
-          </div>
+          </p>
+        </div>
 
-          <div className="flex flex-wrap items-center gap-1.5">
+        <form onSubmit={handleQotdSubmit} className="space-y-2 border-t border-[#1E293B] pt-3">
+          <div className="flex gap-2">
+            <input
+              type="text"
+              value={qotdInput}
+              onChange={(e) => setQotdInput(e.target.value)}
+              placeholder="Drop your take..."
+              className="flex-1 rounded-xl border border-[#334155] bg-[#0B0F19] px-3.5 py-2 text-xs text-white placeholder:text-[#64748B] focus:border-[#2563EB] focus:outline-none"
+            />
             <button
-              type="button"
-              onClick={() => setSuggestBattleOpen(true)}
-              className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-[11px] font-bold text-amber-800 hover:bg-amber-100 transition active:scale-95"
+              type="submit"
+              disabled={!qotdInput.trim()}
+              className="inline-flex items-center justify-center rounded-xl bg-[#2563EB] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#1D4ED8] disabled:opacity-40 transition"
+              aria-label="Send QOTD response"
             >
-              <span>💡</span>
-              <span>Suggest a Battle</span>
+              <Send className="h-3.5 w-3.5" />
             </button>
-            {battles.length > 1 && (
-              <div className="flex items-center gap-1">
-                {battles.map((b, idx) => (
+          </div>
+          <IdentitySelectorPill
+            displayName={user.displayName}
+            isAnonymous={qotdAnon}
+            onChange={setQotdAnon}
+          />
+        </form>
+
+        {/* Progressive Responses Toggle */}
+        {qotdAnswers.length > 0 && (
+          <div className="pt-1">
+            {!qotdExpanded ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setQotdExpanded(true);
+                  setQotdVisibleCount(3);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#334155] bg-[#1E293B] px-3 py-1.5 text-xs font-semibold text-[#E2E8F0] hover:border-[#06B6D4] hover:text-white transition cursor-pointer"
+              >
+                <span>View responses ({qotdAnswers.length})</span>
+                <ChevronDown className="h-3.5 w-3.5 text-[#06B6D4]" />
+              </button>
+            ) : (
+              <div className="space-y-2.5 animate-fade-up">
+                {visibleQotdAnswers.map((ans) => {
+                  const replies = ans.replies ?? [];
+                  const repliesOpen = Boolean(qotdOpenReplies[ans.id]);
+                  const menuKey = `qotd-ans-${ans.id}`;
+
+                  return (
+                    <div
+                      key={ans.id}
+                      className="rounded-xl border border-[#334155] bg-[#0B0F19]/80 p-3 space-y-2"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-center gap-1.5 text-[11px]">
+                          {ans.isAnonymous ? (
+                            <span className="inline-flex items-center gap-1 font-semibold text-[#E2E8F0]">
+                              <VenetianMask className="h-3.5 w-3.5 text-[#06B6D4]" />
+                              Anonymous Student
+                            </span>
+                          ) : ans.author && onAuthorClick ? (
+                            <button
+                              type="button"
+                              onClick={() => onAuthorClick(ans.author!)}
+                              className="font-semibold text-white hover:text-[#06B6D4] hover:underline"
+                            >
+                              {ans.authorLabel}
+                            </button>
+                          ) : (
+                            <span className="font-semibold text-white">
+                              {ans.authorLabel}
+                            </span>
+                          )}
+                          <span className="text-[#64748B]">• {ans.timestamp}</span>
+                        </div>
+
+                        <div className="relative">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setQotdMenuId((prev) =>
+                                prev === menuKey ? null : menuKey
+                              )
+                            }
+                            className="rounded-lg p-1 text-[#94A3B8] hover:bg-[#1E293B] hover:text-white"
+                            aria-label="Answer options"
+                          >
+                            <MoreHorizontal className="h-3.5 w-3.5" />
+                          </button>
+                          {qotdMenuId === menuKey && (
+                            <div className="absolute right-0 top-full mt-1 w-32 rounded-xl border border-[#334155] bg-[#1E293B] p-1 shadow-xl z-20">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleReportQotd(ans.id, ans.text, ans.isAnonymous)
+                                }
+                                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-rose-400 hover:bg-rose-950/60"
+                              >
+                                <Flag className="h-3.5 w-3.5" />
+                                Report
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      <p className="text-xs sm:text-sm text-[#E2E8F0] leading-relaxed">
+                        {ans.text}
+                      </p>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {QOTD_QUICK_REACTIONS.map((rx) => {
+                            const count = ans.reactions?.[rx.key] ?? 0;
+                            const active = ans.myReaction === rx.key;
+                            return (
+                              <button
+                                key={rx.key}
+                                type="button"
+                                onClick={() =>
+                                  toggleQotdAnswerReaction(ans.id, rx.key)
+                                }
+                                title={rx.label}
+                                className={cn(
+                                  'inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium transition active:scale-95',
+                                  active
+                                    ? 'border-[#2563EB] bg-[#2563EB]/20 text-[#93C5FD]'
+                                    : 'border-[#334155] bg-[#1E293B] text-[#94A3B8] hover:text-white'
+                                )}
+                              >
+                                <span>{rx.emoji}</span>
+                                <span>{count}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        <div className="flex items-center gap-3 text-[11px] font-semibold text-[#94A3B8]">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setQotdReplyingToId((prev) =>
+                                prev === ans.id ? null : ans.id
+                              )
+                            }
+                            className="inline-flex items-center gap-1 hover:text-white"
+                          >
+                            <CornerDownRight className="h-3 w-3" />
+                            Reply
+                          </button>
+                          {replies.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setQotdOpenReplies((prev) => ({
+                                  ...prev,
+                                  [ans.id]: !prev[ans.id],
+                                }))
+                              }
+                              className="text-[#06B6D4] hover:underline"
+                            >
+                              {repliesOpen
+                                ? 'Hide Replies'
+                                : `Show Replies (${replies.length})`}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {qotdReplyingToId === ans.id && (
+                        <form
+                          onSubmit={(e) => handleQotdReplySubmit(e, ans.id)}
+                          className="space-y-2 border-t border-[#1E293B] pt-2 animate-fade-up"
+                        >
+                          <div className="flex gap-2">
+                            <input
+                              type="text"
+                              value={qotdReplyInput}
+                              onChange={(e) => setQotdReplyInput(e.target.value)}
+                              placeholder={`Replying to ${ans.authorLabel}...`}
+                              className="flex-1 rounded-lg border border-[#334155] bg-[#111827] px-3 py-1.5 text-xs text-white focus:border-[#2563EB] focus:outline-none"
+                              autoFocus
+                            />
+                            <button
+                              type="submit"
+                              disabled={!qotdReplyInput.trim()}
+                              className="rounded-lg bg-[#2563EB] px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-40"
+                            >
+                              Send
+                            </button>
+                          </div>
+                          <IdentitySelectorPill
+                            displayName={user.displayName}
+                            isAnonymous={qotdReplyAnon}
+                            onChange={setQotdReplyAnon}
+                          />
+                        </form>
+                      )}
+
+                      {replies.length > 0 && repliesOpen && (
+                        <div className="mt-2 space-y-2 border-l-2 border-[#334155] pl-3">
+                          {replies.map((rep) => {
+                            const repMenuKey = `qotd-rep-${rep.id}`;
+                            return (
+                              <div
+                                key={rep.id}
+                                className="rounded-xl border border-[#334155] bg-[#111827] p-2.5 space-y-1.5"
+                              >
+                                <div className="flex items-start justify-between gap-2">
+                                  <div className="flex items-center gap-1.5 text-[11px]">
+                                    {rep.isAnonymous ? (
+                                      <span className="inline-flex items-center gap-1 font-semibold text-[#E2E8F0]">
+                                        <VenetianMask className="h-3 w-3 text-[#06B6D4]" />
+                                        Anonymous Student
+                                      </span>
+                                    ) : rep.author && onAuthorClick ? (
+                                      <button
+                                        type="button"
+                                        onClick={() => onAuthorClick(rep.author!)}
+                                        className="font-semibold text-white hover:underline"
+                                      >
+                                        {rep.authorLabel}
+                                      </button>
+                                    ) : (
+                                      <span className="font-semibold text-white">
+                                        {rep.authorLabel}
+                                      </span>
+                                    )}
+                                    <span className="text-[#64748B]">
+                                      • {rep.timestamp}
+                                    </span>
+                                  </div>
+
+                                  <div className="relative">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setQotdMenuId((prev) =>
+                                          prev === repMenuKey ? null : repMenuKey
+                                        )
+                                      }
+                                      className="rounded-lg p-1 text-[#94A3B8] hover:bg-[#1E293B] hover:text-white"
+                                      aria-label="Reply options"
+                                    >
+                                      <MoreHorizontal className="h-3.5 w-3.5" />
+                                    </button>
+                                    {qotdMenuId === repMenuKey && (
+                                      <div className="absolute right-0 top-full mt-1 w-32 rounded-xl border border-[#334155] bg-[#1E293B] p-1 shadow-xl z-20">
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            handleReportQotd(
+                                              rep.id,
+                                              rep.text,
+                                              rep.isAnonymous
+                                            )
+                                          }
+                                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-rose-400 hover:bg-rose-950/60"
+                                        >
+                                          <Flag className="h-3.5 w-3.5" />
+                                          Report
+                                        </button>
+                                      </div>
+                                    )}
+                                  </div>
+                                </div>
+
+                                <p className="text-xs text-[#E2E8F0]">{rep.text}</p>
+
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  {QOTD_QUICK_REACTIONS.map((rx) => {
+                                    const count = rep.reactions?.[rx.key] ?? 0;
+                                    const active = rep.myReaction === rx.key;
+                                    return (
+                                      <button
+                                        key={rx.key}
+                                        type="button"
+                                        onClick={() =>
+                                          toggleQotdReplyReaction(
+                                            ans.id,
+                                            rep.id,
+                                            rx.key
+                                          )
+                                        }
+                                        className={cn(
+                                          'inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-medium transition active:scale-95',
+                                          active
+                                            ? 'border-[#2563EB] bg-[#2563EB]/20 text-[#93C5FD]'
+                                            : 'border-[#334155] bg-[#1E293B] text-[#94A3B8]'
+                                        )}
+                                      >
+                                        <span>{rx.emoji}</span>
+                                        <span>{count}</span>
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+
+                <div className="flex items-center justify-between pt-1">
+                  {hasMoreQotd ? (
+                    <button
+                      type="button"
+                      onClick={() => setQotdVisibleCount((c) => c + 5)}
+                      className="inline-flex items-center gap-1 text-xs font-semibold text-[#06B6D4] hover:underline cursor-pointer"
+                    >
+                      <span>View more</span>
+                      <ArrowRight className="h-3.5 w-3.5" />
+                    </button>
+                  ) : (
+                    <span />
+                  )}
                   <button
-                    key={b.id}
                     type="button"
-                    onClick={() => setActiveBattleIdx(idx)}
-                    className={cn(
-                      'inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold transition',
-                      idx === activeBattleIdx
-                        ? 'bg-[#20211F] text-white'
-                        : 'bg-[#F5F2EC] text-[#55544E] hover:bg-[#EDE8DF]'
-                    )}
+                    onClick={() => setQotdExpanded(false)}
+                    className="inline-flex items-center gap-1 text-xs font-medium text-[#94A3B8] hover:text-white cursor-pointer"
                   >
-                    <span>#{idx + 1}</span>
-                    {b.voted && <CheckCircle2 className="h-3 w-3 text-emerald-400" />}
+                    <span>Collapse</span>
+                    <ChevronUp className="h-3.5 w-3.5" />
                   </button>
-                ))}
+                </div>
               </div>
             )}
           </div>
+        )}
+      </section>
+
+      {/* 2. Section 2: Strictly 1 Featured Campus Battle ("This or That" Face-Off) */}
+      <section className="rounded-2xl border border-[#334155] bg-[#111827] p-4 sm:p-5 shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+          <div className="flex items-center gap-2">
+            <span className="flex h-7 w-7 items-center justify-center rounded-lg border border-[#334155] bg-[#1E293B] text-[#F97316]">
+              <Swords className="h-3.5 w-3.5" />
+            </span>
+            <h2 className="font-display text-sm sm:text-base font-bold text-white tracking-tight">
+              Campus Battle
+            </h2>
+            <span className="text-[11px] font-medium text-[#94A3B8]">
+              This or That
+            </span>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setSuggestBattleOpen(true)}
+            className="inline-flex items-center gap-1 rounded-lg border border-[#334155] bg-[#1E293B]/70 px-2.5 py-1.5 text-xs font-medium text-[#E2E8F0] hover:border-[#2563EB] hover:text-white transition cursor-pointer"
+          >
+            <Plus className="h-3.5 w-3.5 text-[#F97316]" />
+            <span>Suggest a Battle</span>
+          </button>
         </div>
 
         {!activeBattle ? (
-          <div className="rounded-xl bg-[#F5F2EC] p-4 text-center text-xs text-[#77766F]">
-            No active campus battles right now. Check back soon!
+          <div className="rounded-xl border border-[#334155] bg-[#0B0F19] p-4 text-center text-xs text-[#94A3B8]">
+            No active campus battle right now.
           </div>
-        ) : (() => {
-          const total = activeBattle.left.votes + activeBattle.right.votes;
-          const leftPct = total > 0 ? Math.round((activeBattle.left.votes / total) * 100) : 50;
-          const rightPct = 100 - leftPct;
-          const hasVoted = Boolean(activeBattle.voted);
-
-          return (
-            <div className="transition-all duration-300">
-              <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
-                <div className="flex flex-wrap items-center gap-2 min-w-0">
-                  <p className="text-xs sm:text-sm font-bold text-[#20211F]">
-                    {activeBattle.title}
-                  </p>
-                  <span className="inline-flex items-center gap-1 rounded-full border border-[#E7E3DC] bg-[#F5F2EC] px-2.5 py-0.5 text-[10px] font-semibold text-[#55544E]">
-                    Suggested by {activeBattle.suggestedBy || 'Anonymous Student'}
-                  </span>
-                </div>
-                <span className="shrink-0 rounded-full bg-[#F5F2EC] px-2.5 py-0.5 text-[11px] font-semibold text-[#55544E]">
-                  {total} votes
+        ) : (
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2 min-w-0">
+                <p className="text-xs sm:text-sm font-bold text-white">
+                  {activeBattle.title}
+                </p>
+                <span className="rounded-md border border-[#334155] bg-[#1E293B] px-2 py-0.5 text-[10px] font-medium text-[#94A3B8]">
+                  Suggested by {activeBattle.suggestedBy || 'Anonymous Student'}
                 </span>
               </div>
-
-              {!hasVoted ? (
-                /* Before voting: Side-by-side colorful tactile cards */
-                <div className="grid grid-cols-2 gap-2.5 sm:gap-3 transition-all duration-300">
-                  <button
-                    type="button"
-                    onClick={() => handleVoteBattle(activeBattle.id, 'left')}
-                    className="group relative flex flex-col justify-between rounded-2xl border border-amber-200 bg-gradient-to-br from-amber-50 via-orange-50 to-amber-100/80 p-3.5 sm:p-4 text-left transition-all duration-200 hover:scale-[1.02] hover:border-amber-400 hover:shadow-sm active:scale-[0.98]"
-                  >
-                    <span className="inline-flex w-fit items-center rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-amber-800">
-                      Option A
-                    </span>
-                    <p className="mt-2 font-display text-xs sm:text-sm font-extrabold text-amber-950 leading-snug">
-                      {activeBattle.left.label}
-                    </p>
-                    <p className="mt-2.5 text-[11px] font-semibold text-amber-700">
-                      {activeBattle.left.votes} votes
-                    </p>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => handleVoteBattle(activeBattle.id, 'right')}
-                    className="group relative flex flex-col justify-between rounded-2xl border border-indigo-200 bg-gradient-to-br from-sky-50 via-blue-50 to-indigo-100/80 p-3.5 sm:p-4 text-left transition-all duration-200 hover:scale-[1.02] hover:border-indigo-400 hover:shadow-sm active:scale-[0.98]"
-                  >
-                    <span className="inline-flex w-fit items-center rounded-full bg-indigo-500/15 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-indigo-800">
-                      Option B
-                    </span>
-                    <p className="mt-2 font-display text-xs sm:text-sm font-extrabold text-indigo-950 leading-snug">
-                      {activeBattle.right.label}
-                    </p>
-                    <p className="mt-2.5 text-[11px] font-semibold text-indigo-700">
-                      {activeBattle.right.votes} votes
-                    </p>
-                  </button>
-                </div>
-              ) : (
-                /* Immediately after voting: Compact slim result bar */
-                <div className="rounded-xl border border-[#E7E3DC] bg-[#F5F2EC]/70 p-3 space-y-2.5 transition-all duration-300 animate-fade-up">
-                  <div className="flex h-3 w-full overflow-hidden rounded-full bg-slate-200">
-                    <div
-                      className="h-full bg-gradient-to-r from-amber-500 to-orange-500 transition-all duration-500"
-                      style={{ width: `${leftPct}%` }}
-                    />
-                    <div
-                      className="h-full bg-gradient-to-r from-sky-500 to-indigo-600 transition-all duration-500"
-                      style={{ width: `${rightPct}%` }}
-                    />
-                  </div>
-
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 min-w-0">
-                      <span
-                        className={cn(
-                          'inline-flex items-center gap-1 font-semibold',
-                          activeBattle.voted === 'left'
-                            ? 'text-amber-800'
-                            : 'text-[#55544E]'
-                        )}
-                      >
-                        {activeBattle.voted === 'left' && <span>✅</span>}
-                        <span className="truncate max-w-[140px] sm:max-w-[190px]">
-                          {activeBattle.left.label}
-                        </span>
-                        <span className="font-mono font-bold text-amber-600">
-                          {leftPct}%
-                        </span>
-                      </span>
-                      <span className="text-[#B5AFA4]">vs</span>
-                      <span
-                        className={cn(
-                          'inline-flex items-center gap-1 font-semibold',
-                          activeBattle.voted === 'right'
-                            ? 'text-indigo-800'
-                            : 'text-[#55544E]'
-                        )}
-                      >
-                        {activeBattle.voted === 'right' && <span>✅</span>}
-                        <span className="truncate max-w-[140px] sm:max-w-[190px]">
-                          {activeBattle.right.label}
-                        </span>
-                        <span className="font-mono font-bold text-indigo-600">
-                          {rightPct}%
-                        </span>
-                      </span>
-                    </div>
-
-                    {battles.length > 1 && (
-                      <button
-                        type="button"
-                        onClick={handleNextBattle}
-                        className="inline-flex items-center gap-1 rounded-full bg-white border border-[#E7E3DC] px-3 py-1 text-[11px] font-bold text-[#20211F] hover:bg-[#20211F] hover:text-white transition shrink-0"
-                      >
-                        Next Battle <ChevronRight className="h-3 w-3" />
-                      </button>
-                    )}
-                  </div>
-                </div>
-              )}
+              <span className="shrink-0 text-[11px] font-semibold text-[#94A3B8]">
+                {activeBattle.left.votes + activeBattle.right.votes} votes
+              </span>
             </div>
-          );
-        })()}
-      </section>
 
-      {/* 3. Sticky Colorful Emoji Sub-Tab Filter Bar */}
-      <div className="sticky top-14 z-20 -mx-1 px-1 py-2 bg-[#F5F2EC]/90 backdrop-blur-md">
-        <div
-          className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5"
-          role="tablist"
-          aria-label="Fun Zone sections"
-        >
-          {subTabs.map((tab) => {
-            const isActive = activeTab === tab.id;
-            return (
+            {/* 2-Column Side-by-Side Card Layout */}
+            <div className="grid grid-cols-2 gap-3">
               <button
-                key={tab.id}
                 type="button"
-                role="tab"
-                aria-selected={isActive}
-                onClick={() => setActiveTab(tab.id)}
+                onClick={() => handleVoteBattle(activeBattle.id, 'left')}
                 className={cn(
-                  'inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3.5 py-2 text-xs font-bold transition-all active:scale-95',
-                  isActive
-                    ? tab.activeClass
-                    : 'border-[#E7E3DC] bg-white text-[#55544E] hover:border-[#D4CFC5] hover:text-[#20211F]'
+                  'flex flex-col justify-between rounded-xl border p-3.5 sm:p-4 text-left transition-all cursor-pointer active:scale-[0.99]',
+                  activeBattle.voted === 'left'
+                    ? 'border-[#D97706] bg-[#FDF8EE] text-[#20211F] ring-2 ring-[#F59E0B]/40'
+                    : 'border-[#EDE2CC] bg-[#FDF8EE] text-[#20211F] hover:border-[#D97706]'
                 )}
               >
-                <span className="text-sm leading-none">{tab.emoji}</span>
-                <span>{tab.label}</span>
+                <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[#92400E]">
+                  OPTION A
+                </span>
+                <p className="mt-2 font-display text-xs sm:text-sm font-bold text-[#20211F] leading-snug">
+                  {activeBattle.left.label}
+                </p>
+                <p className="mt-3 text-[11px] font-medium text-[#78716C]">
+                  {activeBattle.left.votes} {activeBattle.left.votes === 1 ? 'vote' : 'votes'}
+                </p>
               </button>
-            );
-          })}
+
+              <button
+                type="button"
+                onClick={() => handleVoteBattle(activeBattle.id, 'right')}
+                className={cn(
+                  'flex flex-col justify-between rounded-xl border p-3.5 sm:p-4 text-left transition-all cursor-pointer active:scale-[0.99]',
+                  activeBattle.voted === 'right'
+                    ? 'border-[#2563EB] bg-[#EFF6FF] text-[#0F172A] ring-2 ring-[#3B82F6]/40'
+                    : 'border-[#DBEAFE] bg-[#EFF6FF] text-[#0F172A] hover:border-[#2563EB]'
+                )}
+              >
+                <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[#1D4ED8]">
+                  OPTION B
+                </span>
+                <p className="mt-2 font-display text-xs sm:text-sm font-bold text-[#0F172A] leading-snug">
+                  {activeBattle.right.label}
+                </p>
+                <p className="mt-3 text-[11px] font-medium text-[#64748B]">
+                  {activeBattle.right.votes} {activeBattle.right.votes === 1 ? 'vote' : 'votes'}
+                </p>
+              </button>
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* 3. Sub-Navigation Matching Communities Tab Style (BouncingDotTabs) */}
+      <div className="border-b border-[#1E293B] px-1 pt-1">
+        <div className="min-w-0 overflow-x-auto no-scrollbar">
+          <div className="min-w-[320px]">
+            <BouncingDotTabs
+              labels={SUB_TABS.map((t) => t.label)}
+              activeIndex={activeTabIndex}
+              onChange={(idx) => {
+                const chosen = SUB_TABS[idx];
+                if (chosen) setActiveTab(chosen.id);
+              }}
+              background="transparent"
+              activeColor="#F8FAFC"
+              inactiveColor="#94A3B8"
+              dotColor="#06B6D4"
+              size={8}
+              arc={32}
+              font={{
+                fontFamily: '"Inter", system-ui, sans-serif',
+                fontWeight: 600,
+                fontSize: 13.5,
+                letterSpacing: '-0.01em',
+                lineHeight: '1.2em',
+              }}
+            />
+          </div>
         </div>
       </div>
 
@@ -1029,21 +1587,18 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
         <section className="space-y-3.5 animate-fade-up">
           <div className="flex items-center justify-between gap-2 px-0.5">
             <div>
-              <h2 className="font-display text-base font-bold text-[#20211F] flex items-center gap-1.5">
-                <Laugh className="h-4 w-4 text-rose-500" />
+              <h2 className="font-display text-sm sm:text-base font-bold text-white flex items-center gap-1.5">
+                <Laugh className="h-4 w-4 text-[#06B6D4]" />
                 Campus Memes
               </h2>
-              <p className="text-xs text-[#77766F]">
+              <p className="text-xs text-[#94A3B8]">
                 Relatable campus moments &amp; hostel humor.
               </p>
             </div>
             <button
               type="button"
-              onClick={(e) => {
-                setComposerAnchorRect(e.currentTarget.getBoundingClientRect());
-                setMemeModalOpen(true);
-              }}
-              className="inline-flex items-center gap-1.5 rounded-full bg-gradient-to-r from-amber-500 to-rose-500 px-3.5 py-2 text-xs font-bold text-white shadow-xs transition hover:opacity-95 active:scale-95 cursor-pointer"
+              onClick={() => setMemeModalOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#2563EB] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#1D4ED8] transition active:scale-95"
             >
               <Plus className="h-3.5 w-3.5" />
               Post Meme
@@ -1051,55 +1606,59 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
           </div>
 
           {memes.length === 0 ? (
-            <div className="rounded-2xl border border-[#E7E3DC] bg-white p-8 text-center space-y-2">
-              <p className="text-2xl">😂</p>
-              <p className="font-display text-sm font-bold text-[#20211F]">
+            <div className="rounded-2xl border border-[#334155] bg-[#111827] p-8 text-center space-y-1.5">
+              <p className="font-display text-sm font-bold text-white">
                 No memes yet today
               </p>
-              <p className="text-xs text-[#77766F]">
-                Be the first to drop a relatable campus meme!
+              <p className="text-xs text-[#94A3B8]">
+                Be the first to drop a relatable campus meme.
               </p>
             </div>
           ) : (
             <div className="space-y-3.5">
               {memes.map((meme) => {
-                const theme = MEME_THEMES[meme.theme || 'dark'];
+                const theme =
+                  MEME_THEMES[meme.theme || 'obsidian'] ?? MEME_THEMES.obsidian;
                 const isTopVibe = topMemeId === meme.id;
                 return (
                   <article
                     key={meme.id}
-                    className="rounded-2xl border border-[#E7E3DC] bg-white p-3.5 sm:p-4 shadow-xs space-y-3"
+                    className="rounded-2xl border border-[#334155] bg-[#111827] p-3.5 sm:p-4 shadow-sm space-y-3"
                   >
                     {isTopVibe && (
-                      <div className="inline-flex items-center gap-1 rounded-full bg-gradient-to-r from-amber-500 via-orange-500 to-rose-500 px-2.5 py-0.5 text-[11px] font-bold text-white shadow-xs">
+                      <div className="inline-flex items-center gap-1 rounded-md border border-[#F97316]/40 bg-[#F97316]/15 px-2 py-0.5 text-[11px] font-semibold text-[#FB923C]">
                         <Trophy className="h-3 w-3" />
-                        🏆 Top Campus Vibe
+                        Top Campus Vibe
                       </div>
                     )}
 
-                    <div className={cn('overflow-hidden rounded-2xl', theme.cardClass)}>
+                    <div className={cn('overflow-hidden rounded-xl', theme.cardClass)}>
                       {meme.imageUrl && (
                         <ImageWithFallback
                           src={meme.imageUrl}
                           alt={meme.tag}
                           locationLabel={meme.tag}
-                          gradientClass="from-amber-500 via-rose-500 to-violet-600"
                           className="h-56 w-full object-cover"
                         />
                       )}
                       <div className="p-4 sm:p-5">
                         <span
                           className={cn(
-                            'inline-flex items-center rounded-full border px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider',
+                            'inline-flex items-center rounded-md border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider',
                             theme.tagClass
                           )}
                         >
                           {meme.tag}
                         </span>
-                        <p className="mt-2.5 font-display text-sm sm:text-base font-bold leading-snug text-white">
+                        <p
+                          className={cn(
+                            'mt-2.5 font-display text-sm sm:text-base font-bold leading-snug',
+                            theme.textClass
+                          )}
+                        >
                           {meme.caption}
                         </p>
-                        <p className="mt-3 text-[11px] text-white/75 font-medium">
+                        <p className={cn('mt-3 text-[11px] font-medium', theme.metaClass)}>
                           By {meme.authorLabel}
                         </p>
                       </div>
@@ -1122,17 +1681,15 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                                 type="button"
                                 onClick={() => handleReactMeme(meme.id, def.type)}
                                 className={cn(
-                                  'inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-bold transition-all duration-200 active:scale-90',
+                                  'inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold transition-all duration-200 active:scale-95',
                                   isSelected
-                                    ? def.activeClass
-                                    : 'border-[#E7E3DC] bg-[#F5F2EC] text-[#55544E] hover:bg-[#EDE8DF]',
-                                  isPopping && 'scale-110'
+                                    ? 'border-[#2563EB] bg-[#2563EB]/20 text-[#93C5FD]'
+                                    : 'border-[#334155] bg-[#1E293B] text-[#CBD5E1] hover:text-white',
+                                  isPopping && 'scale-105'
                                 )}
                                 title={def.label}
                               >
-                                <span className={cn('transition-transform', isPopping && 'scale-125')}>
-                                  {def.emoji}
-                                </span>
+                                <span>{def.emoji}</span>
                                 <span>{count}</span>
                               </button>
                             );
@@ -1147,18 +1704,18 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                               )
                             }
                             className={cn(
-                              'inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-semibold transition active:scale-95',
+                              'inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold transition active:scale-95',
                               openMemeTrayId === meme.id
-                                ? 'border-[#20211F] bg-[#20211F] text-white'
-                                : 'border-[#E7E3DC] bg-white text-[#55544E] hover:bg-[#F5F2EC]'
+                                ? 'border-[#2563EB] bg-[#2563EB] text-white'
+                                : 'border-[#334155] bg-[#0B0F19] text-[#94A3B8] hover:text-white'
                             )}
-                            aria-label="Open 10-emoji reaction picker"
+                            aria-label="Open reaction picker"
                           >
                             <SmilePlus className="h-3.5 w-3.5" />
                           </button>
 
                           {openMemeTrayId === meme.id && (
-                            <div className="absolute bottom-full left-0 mb-2 grid grid-cols-5 gap-1 rounded-2xl border border-[#E7E3DC] bg-white p-1.5 shadow-xl z-20 w-52 animate-fade-up">
+                            <div className="absolute bottom-full left-0 mb-2 grid grid-cols-5 gap-1 rounded-2xl border border-[#334155] bg-[#1E293B] p-1.5 shadow-2xl z-20 w-52 animate-fade-up">
                               {CAMPUS_REACTIONS.map((r) => (
                                 <button
                                   key={r.type}
@@ -1166,9 +1723,9 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                                   title={r.label}
                                   onClick={() => handleReactMeme(meme.id, r.type)}
                                   className={cn(
-                                    'flex h-8 w-8 items-center justify-center rounded-xl text-base transition hover:scale-120 hover:bg-[#F5F2EC]',
+                                    'flex h-8 w-8 items-center justify-center rounded-xl text-base transition hover:scale-115 hover:bg-[#334155]',
                                     meme.myReaction === r.type &&
-                                      'bg-[#EDF1EE] ring-1 ring-[#526457]'
+                                      'bg-[#2563EB]/30 ring-1 ring-[#2563EB]'
                                   )}
                                 >
                                   {r.emoji}
@@ -1188,7 +1745,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                             url: `${window.location.origin}/fun-zone?meme=${encodeURIComponent(meme.id)}`,
                           })
                         }
-                        className="inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-medium text-[#55544E] hover:bg-[#F5F2EC] hover:text-[#20211F] transition active:scale-95 shrink-0"
+                        className="inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-medium text-[#94A3B8] hover:bg-[#1E293B] hover:text-white transition active:scale-95 shrink-0"
                         aria-label="Share meme"
                       >
                         <Share2 className="h-4 w-4" />
@@ -1207,21 +1764,18 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
         <section className="space-y-3.5 animate-fade-up">
           <div className="flex items-center justify-between gap-2 px-0.5">
             <div>
-              <h2 className="font-display text-base font-bold text-[#20211F] flex items-center gap-1.5">
-                <Camera className="h-4 w-4 text-emerald-600" />
+              <h2 className="font-display text-sm sm:text-base font-bold text-white flex items-center gap-1.5">
+                <Camera className="h-4 w-4 text-[#06B6D4]" />
                 Campus Shots
               </h2>
-              <p className="text-xs text-[#77766F]">
-                Sunsets, monsoon skies, hostel life &amp; favorite corners.
+              <p className="text-xs text-[#94A3B8]">
+                Sunsets, monsoon skies, hostel life &amp; campus corners.
               </p>
             </div>
             <button
               type="button"
-              onClick={(e) => {
-                setComposerAnchorRect(e.currentTarget.getBoundingClientRect());
-                setShotModalOpen(true);
-              }}
-              className="inline-flex items-center gap-1.5 rounded-full bg-gradient-to-r from-emerald-500 to-teal-500 px-3.5 py-2 text-xs font-bold text-white shadow-xs transition hover:opacity-95 active:scale-95 cursor-pointer"
+              onClick={() => setShotModalOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#2563EB] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#1D4ED8] transition active:scale-95"
             >
               <Plus className="h-3.5 w-3.5" />
               Share Shot
@@ -1229,13 +1783,12 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
           </div>
 
           {allShots.length === 0 ? (
-            <div className="rounded-2xl border border-[#E7E3DC] bg-white p-8 text-center space-y-2">
-              <p className="text-2xl">📸</p>
-              <p className="font-display text-sm font-bold text-[#20211F]">
+            <div className="rounded-2xl border border-[#334155] bg-[#111827] p-8 text-center space-y-1.5">
+              <p className="font-display text-sm font-bold text-white">
                 No campus shots yet
               </p>
-              <p className="text-xs text-[#77766F]">
-                Share a sunset, monsoon click, or cozy hostel corner!
+              <p className="text-xs text-[#94A3B8]">
+                Share a sunset, monsoon click, or cozy hostel corner.
               </p>
             </div>
           ) : (
@@ -1245,7 +1798,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                 return (
                   <article
                     key={shot.id}
-                    className="overflow-hidden rounded-2xl border border-[#E7E3DC] bg-white shadow-xs"
+                    className="overflow-hidden rounded-2xl border border-[#334155] bg-[#111827] shadow-sm"
                   >
                     <div className="relative">
                       <ImageWithFallback
@@ -1256,28 +1809,29 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                         className="h-56 sm:h-64 w-full object-cover"
                       />
                       <div className="absolute top-3 left-3 flex flex-wrap items-center gap-1.5">
-                        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-600/90 backdrop-blur-xs px-2.5 py-1 text-[11px] font-bold text-white shadow-xs">
-                          <MapPin className="h-3 w-3" />
-                          📍 {shot.location}
+                        <span className="inline-flex items-center gap-1 rounded-lg border border-white/15 bg-[#0B0F19]/80 backdrop-blur-xs px-2.5 py-1 text-[11px] font-semibold text-white">
+                          <MapPin className="h-3 w-3 text-[#06B6D4]" />
+                          {shot.location}
                         </span>
                         {isTopVibe && (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-gradient-to-r from-amber-500 to-rose-500 px-2.5 py-1 text-[11px] font-bold text-white shadow-xs">
-                            🏆 Top Campus Vibe
+                          <span className="inline-flex items-center gap-1 rounded-lg border border-[#F97316]/40 bg-[#0B0F19]/85 px-2.5 py-1 text-[11px] font-semibold text-[#FB923C]">
+                            <Trophy className="h-3 w-3" />
+                            Top Vibe
                           </span>
                         )}
                       </div>
                     </div>
 
                     <div className="p-4 space-y-3">
-                      <p className="text-xs sm:text-sm font-medium text-[#20211F] leading-relaxed">
+                      <p className="text-xs sm:text-sm font-medium text-[#E2E8F0] leading-relaxed">
                         {shot.caption}
                       </p>
-                      <div className="flex items-center justify-between gap-2 pt-1 border-t border-[#F0ECE5]">
-                        <div className="flex items-center gap-1.5 text-[11px] text-[#77766F]">
+                      <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#1E293B]">
+                        <div className="flex items-center gap-1.5 text-[11px] text-[#94A3B8]">
                           {shot.isAnonymous && (
-                            <VenetianMask className="h-3.5 w-3.5 text-emerald-600" />
+                            <VenetianMask className="h-3.5 w-3.5 text-[#06B6D4]" />
                           )}
-                          <span className="font-semibold text-[#20211F]">
+                          <span className="font-semibold text-white">
                             {shot.authorLabel}
                           </span>
                           <span>•</span>
@@ -1288,14 +1842,14 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                             type="button"
                             onClick={() => handleToggleShotLike(shot)}
                             className={cn(
-                              'inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-bold transition active:scale-90',
+                              'inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold transition active:scale-95',
                               shot.likedByMe
-                                ? 'border-rose-200 bg-rose-50 text-rose-600'
-                                : 'border-[#E7E3DC] bg-[#F5F2EC] text-[#55544E] hover:bg-[#EDE8DF]'
+                                ? 'border-rose-500/40 bg-rose-950/50 text-rose-400'
+                                : 'border-[#334155] bg-[#1E293B] text-[#CBD5E1] hover:text-white'
                             )}
                           >
                             <Heart
-                              className={cn('h-3.5 w-3.5', shot.likedByMe && 'fill-rose-500')}
+                              className={cn('h-3.5 w-3.5', shot.likedByMe && 'fill-rose-400')}
                             />
                             <span>{shot.likes}</span>
                           </button>
@@ -1303,12 +1857,12 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                             type="button"
                             onClick={() =>
                               handleTriggerShare({
-                                title: `📍 ${shot.location} — Campus Shot`,
+                                title: `${shot.location} — Campus Shot`,
                                 text: shot.caption,
                                 url: `${window.location.origin}/fun-zone?shot=${encodeURIComponent(shot.id)}`,
                               })
                             }
-                            className="inline-flex items-center gap-1 rounded-full border border-[#E7E3DC] bg-white px-2.5 py-1 text-xs font-semibold text-[#55544E] hover:bg-[#F5F2EC] transition active:scale-95"
+                            className="inline-flex items-center gap-1 rounded-lg border border-[#334155] bg-[#0B0F19] px-2.5 py-1 text-xs font-semibold text-[#94A3B8] hover:text-white transition active:scale-95"
                             aria-label="Share campus shot"
                           >
                             <Share2 className="h-3.5 w-3.5" />
@@ -1328,44 +1882,40 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
         <section className="space-y-3.5 animate-fade-up">
           <div className="flex items-center justify-between gap-2 px-0.5">
             <div>
-              <h2 className="font-display text-base font-bold text-[#20211F] flex items-center gap-1.5">
-                <Feather className="h-4 w-4 text-purple-600" />
+              <h2 className="font-display text-sm sm:text-base font-bold text-white flex items-center gap-1.5">
+                <Feather className="h-4 w-4 text-[#06B6D4]" />
                 Creative Corner
               </h2>
-              <p className="text-xs text-[#77766F]">
+              <p className="text-xs text-[#94A3B8]">
                 Student poetry, short stories, sketches &amp; art.
               </p>
             </div>
             <button
               type="button"
-              onClick={(e) => {
-                setComposerAnchorRect(e.currentTarget.getBoundingClientRect());
-                setMicModalOpen(true);
-              }}
-              className="inline-flex items-center gap-1.5 rounded-full bg-gradient-to-r from-purple-500 to-pink-500 px-3.5 py-2 text-xs font-bold text-white shadow-xs transition hover:opacity-95 active:scale-95 cursor-pointer"
+              onClick={() => setMicModalOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#2563EB] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#1D4ED8] transition active:scale-95"
             >
               <Plus className="h-3.5 w-3.5" />
               Share
             </button>
           </div>
 
-          {/* Emoji Filter Chips */}
-          <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
             {[
-              { id: 'all' as const, label: '✨ All' },
-              { id: 'poetry' as const, label: '✍️ Poetry' },
-              { id: 'stories' as const, label: '📖 Stories' },
-              { id: 'art' as const, label: '🖌️ Art & Sketches' },
+              { id: 'all' as const, label: 'All' },
+              { id: 'poetry' as const, label: 'Poetry' },
+              { id: 'stories' as const, label: 'Stories' },
+              { id: 'art' as const, label: 'Art & Sketches' },
             ].map((chip) => (
               <button
                 key={chip.id}
                 type="button"
                 onClick={() => setCreativeFilter(chip.id)}
                 className={cn(
-                  'shrink-0 rounded-full border px-3 py-1.5 text-xs font-semibold transition',
+                  'shrink-0 rounded-lg border px-3 py-1 text-xs font-semibold transition',
                   creativeFilter === chip.id
-                    ? 'border-purple-300 bg-purple-50 text-purple-700'
-                    : 'border-[#E7E3DC] bg-white text-[#55544E] hover:bg-[#F5F2EC]'
+                    ? 'border-[#2563EB] bg-[#2563EB] text-white'
+                    : 'border-[#334155] bg-[#111827] text-[#94A3B8] hover:text-white'
                 )}
               >
                 {chip.label}
@@ -1374,13 +1924,12 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
           </div>
 
           {filteredCreativeEntries.length === 0 ? (
-            <div className="rounded-2xl border border-[#E7E3DC] bg-white p-8 text-center space-y-2">
-              <p className="text-2xl">🎨</p>
-              <p className="font-display text-sm font-bold text-[#20211F]">
+            <div className="rounded-2xl border border-[#334155] bg-[#111827] p-8 text-center space-y-1.5">
+              <p className="font-display text-sm font-bold text-white">
                 Nothing in this filter yet
               </p>
-              <p className="text-xs text-[#77766F]">
-                Share a poem, short story, or sketch with campus!
+              <p className="text-xs text-[#94A3B8]">
+                Share a poem, short story, or sketch with campus.
               </p>
             </div>
           ) : (
@@ -1388,7 +1937,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
               {filteredCreativeEntries.map((entry) => (
                 <article
                   key={entry.id}
-                  className="rounded-2xl border border-[#E7E3DC] bg-white p-4 sm:p-5 space-y-3 shadow-xs"
+                  className="rounded-2xl border border-[#334155] bg-[#111827] p-4 sm:p-5 space-y-3 shadow-sm"
                 >
                   <div className="flex items-start justify-between gap-2">
                     <AuthorIdentity
@@ -1397,14 +1946,14 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                       timestamp={entry.timestamp}
                       compact
                     />
-                    <span className="rounded-full border border-purple-200 bg-purple-50 px-2.5 py-0.5 text-[10px] font-bold text-purple-700 shrink-0">
+                    <span className="rounded-md border border-[#334155] bg-[#1E293B] px-2 py-0.5 text-[10px] font-semibold text-[#06B6D4] shrink-0">
                       {entry.kind}
                     </span>
                   </div>
-                  <h3 className="font-display text-sm sm:text-base font-bold text-[#20211F]">
+                  <h3 className="font-display text-sm sm:text-base font-bold text-white">
                     {entry.title}
                   </h3>
-                  <p className="whitespace-pre-line text-xs sm:text-sm text-[#1E293B] italic leading-relaxed">
+                  <p className="whitespace-pre-line text-xs sm:text-sm text-[#CBD5E1] italic leading-relaxed">
                     {entry.content}
                   </p>
                   {entry.imageUrl && (
@@ -1412,8 +1961,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                       src={entry.imageUrl}
                       alt={entry.title}
                       locationLabel={entry.title}
-                      gradientClass="from-purple-500 via-pink-500 to-rose-500"
-                      className="h-48 w-full rounded-xl object-cover border border-[#E7E3DC]"
+                      className="h-48 w-full rounded-xl object-cover border border-[#334155]"
                     />
                   )}
                   <div className="flex justify-end gap-2 pt-1">
@@ -1421,14 +1969,14 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                       type="button"
                       onClick={() => onToggleOpenMicLike(entry.id)}
                       className={cn(
-                        'inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-bold transition active:scale-90',
+                        'inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold transition active:scale-95',
                         entry.likedByMe
-                          ? 'border-rose-200 bg-rose-50 text-rose-600'
-                          : 'border-[#E7E3DC] bg-[#F5F2EC] text-[#55544E] hover:bg-[#EDE8DF]'
+                          ? 'border-rose-500/40 bg-rose-950/50 text-rose-400'
+                          : 'border-[#334155] bg-[#1E293B] text-[#CBD5E1] hover:text-white'
                       )}
                     >
                       <Heart
-                        className={cn('h-3.5 w-3.5', entry.likedByMe && 'fill-rose-500')}
+                        className={cn('h-3.5 w-3.5', entry.likedByMe && 'fill-rose-400')}
                       />
                       <span>{entry.likes}</span>
                     </button>
@@ -1441,7 +1989,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                           url: `${window.location.origin}/fun-zone?creative=${encodeURIComponent(entry.id)}`,
                         })
                       }
-                      className="inline-flex items-center gap-1 rounded-full border border-[#E7E3DC] bg-white px-2.5 py-1 text-xs font-semibold text-[#55544E] hover:bg-[#F5F2EC] transition active:scale-95"
+                      className="inline-flex items-center gap-1 rounded-lg border border-[#334155] bg-[#0B0F19] px-2.5 py-1 text-xs font-semibold text-[#94A3B8] hover:text-white transition active:scale-95"
                       aria-label="Share creative piece"
                     >
                       <Share2 className="h-3.5 w-3.5" />
@@ -1454,91 +2002,16 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
         </section>
       )}
 
-      {/* Drop a Vibe Quick Launcher Liquid-Glass Composer */}
-      <GlassComposerPopover
-        open={dropVibeOpen}
-        onClose={() => setDropVibeOpen(false)}
-        title="Drop a Vibe"
-        subtitle="Pick what you want to share with campus right now."
-        anchorRect={composerAnchorRect}
-      >
-        <div className="grid grid-cols-1 gap-2.5">
-          <button
-            type="button"
-            onClick={() => {
-              setDropVibeOpen(false);
-              setMemeModalOpen(true);
-            }}
-            className="flex items-center gap-3.5 rounded-2xl border border-amber-200 bg-gradient-to-r from-amber-50 to-rose-50 p-3.5 text-left transition hover:border-amber-400 active:scale-[0.99]"
-          >
-            <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-amber-500 to-rose-500 text-lg text-white shadow-xs">
-              😂
-            </span>
-            <div>
-              <p className="font-display text-sm font-bold text-[#20211F]">
-                Post a Campus Meme
-              </p>
-              <p className="text-xs text-[#55544E]">
-                Quote-card or image meme for the feed
-              </p>
-            </div>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              setDropVibeOpen(false);
-              setShotModalOpen(true);
-            }}
-            className="flex items-center gap-3.5 rounded-2xl border border-emerald-200 bg-gradient-to-r from-emerald-50 to-teal-50 p-3.5 text-left transition hover:border-emerald-400 active:scale-[0.99]"
-          >
-            <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-emerald-500 to-teal-500 text-lg text-white shadow-xs">
-              📸
-            </span>
-            <div>
-              <p className="font-display text-sm font-bold text-[#20211F]">
-                Share a Campus Shot
-              </p>
-              <p className="text-xs text-[#55544E]">
-                Sunsets, monsoon clicks, or favorite spots
-              </p>
-            </div>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              setDropVibeOpen(false);
-              setMicModalOpen(true);
-            }}
-            className="flex items-center gap-3.5 rounded-2xl border border-purple-200 bg-gradient-to-r from-purple-50 to-pink-50 p-3.5 text-left transition hover:border-purple-400 active:scale-[0.99]"
-          >
-            <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-purple-500 to-pink-500 text-lg text-white shadow-xs">
-              🎨
-            </span>
-            <div>
-              <p className="font-display text-sm font-bold text-[#20211F]">
-                Share in Creative Corner
-              </p>
-              <p className="text-xs text-[#55544E]">
-                Poetry, short stories, sketches &amp; art
-              </p>
-            </div>
-          </button>
-        </div>
-      </GlassComposerPopover>
-
-      {/* Post Meme Liquid-Glass Composer */}
-      <GlassComposerPopover
+      {/* Post Meme Modal */}
+      <Modal
         open={memeModalOpen}
         onClose={() => setMemeModalOpen(false)}
         title="Post a Campus Meme"
-        subtitle="Drop a bold quote-card or upload a meme image."
-        anchorRect={composerAnchorRect}
+        subtitle="Drop a quote-card or upload a meme image."
       >
-        <form onSubmit={handleAddMeme} className="space-y-3.5">
+        <form onSubmit={handleAddMeme} className="space-y-3.5 text-[#0F172A]">
           <div className="space-y-1.5">
-            <label className="text-[11px] font-bold uppercase tracking-wide text-[#55544E]">
+            <label className="text-[11px] font-bold uppercase tracking-wide text-[#475569]">
               Meme Tag
             </label>
             <input
@@ -1546,12 +2019,12 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
               value={memeTag}
               onChange={(e) => setMemeTag(e.target.value)}
               placeholder="e.g. POV: 8:30 AM Lecture"
-              className="w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3.5 py-2 text-xs focus:border-rose-400 focus:bg-white focus:outline-none"
+              className="w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2 text-xs focus:border-[#2563EB] focus:bg-white focus:outline-none"
             />
           </div>
 
           <div className="space-y-1.5">
-            <label className="text-[11px] font-bold uppercase tracking-wide text-[#55544E]">
+            <label className="text-[11px] font-bold uppercase tracking-wide text-[#475569]">
               Card Style
             </label>
             <div className="grid grid-cols-4 gap-2">
@@ -1563,8 +2036,8 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                   className={cn(
                     'flex flex-col items-center gap-1 rounded-xl border p-2 text-[11px] font-semibold transition',
                     memeTheme === key
-                      ? 'border-[#20211F] bg-[#F5F2EC]'
-                      : 'border-[#E7E3DC] bg-white'
+                      ? 'border-[#2563EB] bg-[#EFF6FF] text-[#0F172A]'
+                      : 'border-[#E2E8F0] bg-white text-[#475569]'
                   )}
                 >
                   <span
@@ -1580,7 +2053,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
           </div>
 
           <div className="space-y-1.5">
-            <label className="text-[11px] font-bold uppercase tracking-wide text-[#55544E]">
+            <label className="text-[11px] font-bold uppercase tracking-wide text-[#475569]">
               Caption
             </label>
             <textarea
@@ -1588,13 +2061,13 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
               value={memeCaption}
               onChange={(e) => setMemeCaption(e.target.value)}
               placeholder="Write your campus meme caption..."
-              className="w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] p-3 text-xs focus:border-rose-400 focus:bg-white focus:outline-none resize-none"
+              className="w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3 text-xs focus:border-[#2563EB] focus:bg-white focus:outline-none resize-none"
               required
             />
           </div>
 
           <div className="space-y-1.5">
-            <label className="text-[11px] font-bold uppercase tracking-wide text-[#55544E]">
+            <label className="text-[11px] font-bold uppercase tracking-wide text-[#475569]">
               Optional Image
             </label>
             <div className="flex items-center gap-2">
@@ -1603,10 +2076,10 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                 value={memeImageUrl}
                 onChange={(e) => setMemeImageUrl(e.target.value)}
                 placeholder="Paste image URL or upload..."
-                className="flex-1 rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3 py-2 text-xs focus:border-rose-400 focus:bg-white focus:outline-none"
+                className="flex-1 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs focus:border-[#2563EB] focus:bg-white focus:outline-none"
               />
-              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-[#E7E3DC] bg-white px-3 py-2 text-xs font-semibold text-[#20211F] hover:bg-[#F5F2EC] shrink-0">
-                <ImagePlus className="h-3.5 w-3.5 text-rose-500" />
+              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-[#E2E8F0] bg-white px-3 py-2 text-xs font-semibold text-[#0F172A] hover:bg-[#F8FAFC] shrink-0">
+                <ImagePlus className="h-3.5 w-3.5 text-[#2563EB]" />
                 <span>Upload</span>
                 <input
                   type="file"
@@ -1628,25 +2101,24 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
             />
             <button
               type="submit"
-              className="rounded-xl bg-gradient-to-r from-amber-500 to-rose-500 px-4 py-2 text-xs font-bold text-white shadow-xs hover:opacity-95"
+              className="rounded-xl bg-[#2563EB] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1D4ED8]"
             >
               Publish Meme
             </button>
           </div>
         </form>
-      </GlassComposerPopover>
+      </Modal>
 
-      {/* Share Campus Shot Liquid-Glass Composer */}
-      <GlassComposerPopover
+      {/* Share Campus Shot Modal */}
+      <Modal
         open={shotModalOpen}
         onClose={() => setShotModalOpen(false)}
         title="Share a Campus Shot"
-        subtitle="Post your favorite sunset, monsoon view, or campus corner."
-        anchorRect={composerAnchorRect}
+        subtitle="Post a sunset, monsoon view, or campus corner."
       >
-        <form onSubmit={handleAddShot} className="space-y-3.5">
+        <form onSubmit={handleAddShot} className="space-y-3.5 text-[#0F172A]">
           <div className="space-y-1.5">
-            <label className="text-[11px] font-bold uppercase tracking-wide text-[#55544E]">
+            <label className="text-[11px] font-bold uppercase tracking-wide text-[#475569]">
               Location Tag
             </label>
             <input
@@ -1654,13 +2126,13 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
               value={shotLocation}
               onChange={(e) => setShotLocation(e.target.value)}
               placeholder="e.g. Library Terrace, Main Gate"
-              className="w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3.5 py-2 text-xs focus:border-emerald-500 focus:bg-white focus:outline-none"
+              className="w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2 text-xs focus:border-[#2563EB] focus:bg-white focus:outline-none"
               required
             />
           </div>
 
           <div className="space-y-1.5">
-            <label className="text-[11px] font-bold uppercase tracking-wide text-[#55544E]">
+            <label className="text-[11px] font-bold uppercase tracking-wide text-[#475569]">
               Photo
             </label>
             <div className="flex items-center gap-2">
@@ -1669,10 +2141,10 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                 value={shotImageUrl}
                 onChange={(e) => setShotImageUrl(e.target.value)}
                 placeholder="Paste image URL or upload..."
-                className="flex-1 rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3 py-2 text-xs focus:border-emerald-500 focus:bg-white focus:outline-none"
+                className="flex-1 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs focus:border-[#2563EB] focus:bg-white focus:outline-none"
               />
-              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-[#E7E3DC] bg-white px-3 py-2 text-xs font-semibold text-[#20211F] hover:bg-[#F5F2EC] shrink-0">
-                <Camera className="h-3.5 w-3.5 text-emerald-600" />
+              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-[#E2E8F0] bg-white px-3 py-2 text-xs font-semibold text-[#0F172A] hover:bg-[#F8FAFC] shrink-0">
+                <Camera className="h-3.5 w-3.5 text-[#2563EB]" />
                 <span>Upload</span>
                 <input
                   type="file"
@@ -1687,15 +2159,15 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
           </div>
 
           <div className="space-y-1.5">
-            <label className="text-[11px] font-bold uppercase tracking-wide text-[#55544E]">
-              Vibe Caption
+            <label className="text-[11px] font-bold uppercase tracking-wide text-[#475569]">
+              Caption
             </label>
             <textarea
               rows={2}
               value={shotCaption}
               onChange={(e) => setShotCaption(e.target.value)}
-              placeholder="What makes this moment special?"
-              className="w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] p-3 text-xs focus:border-emerald-500 focus:bg-white focus:outline-none resize-none"
+              placeholder="What makes this moment worth sharing?"
+              className="w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3 text-xs focus:border-[#2563EB] focus:bg-white focus:outline-none resize-none"
               required
             />
           </div>
@@ -1708,27 +2180,26 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
             />
             <button
               type="submit"
-              className="rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 px-4 py-2 text-xs font-bold text-white shadow-xs hover:opacity-95"
+              className="rounded-xl bg-[#2563EB] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1D4ED8]"
             >
               Post Shot
             </button>
           </div>
         </form>
-      </GlassComposerPopover>
+      </Modal>
 
-      {/* Creative Corner Liquid-Glass Composer */}
-      <GlassComposerPopover
+      {/* Creative Corner Modal */}
+      <Modal
         open={micModalOpen}
         onClose={() => setMicModalOpen(false)}
         title="Share in Creative Corner"
         subtitle="Poetry, short stories, sketches & creative writing."
-        anchorRect={composerAnchorRect}
       >
-        <form onSubmit={handleMicSubmit} className="space-y-3">
+        <form onSubmit={handleMicSubmit} className="space-y-3 text-[#0F172A]">
           <select
             value={micKind}
             onChange={(e) => setMicKind(e.target.value as OpenMicEntry['kind'])}
-            className="w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3 py-2 text-xs"
+            className="w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs"
           >
             {['Poetry', 'Story', 'Artwork', 'Creative Writing'].map((k) => (
               <option key={k} value={k}>
@@ -1741,7 +2212,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
             value={micTitle}
             onChange={(e) => setMicTitle(e.target.value)}
             placeholder="Title of your piece..."
-            className="w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3.5 py-2 text-xs"
+            className="w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2 text-xs"
             required
           />
           <textarea
@@ -1749,7 +2220,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
             value={micContent}
             onChange={(e) => setMicContent(e.target.value)}
             placeholder="Write your poem, story, or creative note..."
-            className="w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3.5 py-2 text-xs resize-none"
+            className="w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2 text-xs resize-none"
             required
           />
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
@@ -1760,90 +2231,62 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
             />
             <button
               type="submit"
-              className="rounded-xl bg-gradient-to-r from-purple-500 to-pink-500 px-4 py-2 text-xs font-bold text-white shadow-xs hover:opacity-95"
+              className="rounded-xl bg-[#2563EB] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1D4ED8]"
             >
               Publish
             </button>
           </div>
         </form>
-      </GlassComposerPopover>
+      </Modal>
 
-      {/* Suggest a Battle Modal */}
+      {/* Suggest a Question Modal */}
       <Modal
-        open={suggestBattleOpen}
-        onClose={() => setSuggestBattleOpen(false)}
-        title="💡 Suggest a Battle"
-        subtitle="Pitch a fun This or That matchup for tomorrow's campus battle."
+        open={suggestQotdOpen}
+        onClose={() => setSuggestQotdOpen(false)}
+        title="Suggest a Question"
+        subtitle="Pitch a Question of the Day prompt for campus review."
         maxWidthClass="max-w-md"
       >
-        <form onSubmit={handleSuggestBattle} className="space-y-3.5">
+        <form onSubmit={handleSuggestQotd} className="space-y-3.5 text-[#0F172A]">
           <div className="space-y-1.5">
-            <label className="text-[11px] font-bold uppercase tracking-wide text-[#55544E]">
-              Battle Question (optional)
+            <label className="text-[11px] font-bold uppercase tracking-wide text-[#475569]">
+              Question Prompt
             </label>
-            <input
-              type="text"
-              value={suggestBattleTitle}
-              onChange={(e) => setSuggestBattleTitle(e.target.value)}
-              placeholder="e.g. Best rainy day campus spot?"
-              className="w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3.5 py-2 text-xs focus:border-amber-400 focus:bg-white focus:outline-none"
+            <textarea
+              rows={3}
+              value={suggestQotdText}
+              onChange={(e) => setSuggestQotdText(e.target.value)}
+              placeholder="e.g. What's the most underrated study spot on campus?"
+              className="w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3 text-xs focus:border-[#2563EB] focus:bg-white focus:outline-none resize-none"
+              required
             />
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <div className="space-y-1.5">
-              <label className="text-[11px] font-bold uppercase tracking-wide text-amber-700">
-                Option A
-              </label>
-              <input
-                type="text"
-                value={suggestBattleLeft}
-                onChange={(e) => setSuggestBattleLeft(e.target.value)}
-                placeholder="e.g. Canteen Samosa"
-                className="w-full rounded-xl border border-amber-200 bg-amber-50/50 px-3 py-2 text-xs focus:border-amber-400 focus:bg-white focus:outline-none"
-                required
-              />
-            </div>
-            <div className="space-y-1.5">
-              <label className="text-[11px] font-bold uppercase tracking-wide text-indigo-700">
-                Option B
-              </label>
-              <input
-                type="text"
-                value={suggestBattleRight}
-                onChange={(e) => setSuggestBattleRight(e.target.value)}
-                placeholder="e.g. Hostel Maggi"
-                className="w-full rounded-xl border border-indigo-200 bg-indigo-50/50 px-3 py-2 text-xs focus:border-indigo-400 focus:bg-white focus:outline-none"
-                required
-              />
-            </div>
-          </div>
-
           <div className="space-y-1.5">
-            <label className="text-[11px] font-bold uppercase tracking-wide text-[#55544E]">
+            <label className="text-[11px] font-bold uppercase tracking-wide text-[#475569]">
               Attribution
             </label>
             <div className="grid grid-cols-2 gap-2">
               <button
                 type="button"
-                onClick={() => setSuggestBattleAnon(false)}
+                onClick={() => setSuggestQotdAnon(false)}
                 className={cn(
                   'rounded-xl border px-3 py-2 text-xs font-semibold transition',
-                  !suggestBattleAnon
-                    ? 'border-[#20211F] bg-[#20211F] text-white'
-                    : 'border-[#E7E3DC] bg-[#F5F2EC] text-[#55544E]'
+                  !suggestQotdAnon
+                    ? 'border-[#0F172A] bg-[#0F172A] text-white'
+                    : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#475569]'
                 )}
               >
-                Post with my name
+                Credit my name
               </button>
               <button
                 type="button"
-                onClick={() => setSuggestBattleAnon(true)}
+                onClick={() => setSuggestQotdAnon(true)}
                 className={cn(
                   'rounded-xl border px-3 py-2 text-xs font-semibold transition',
-                  suggestBattleAnon
-                    ? 'border-[#20211F] bg-[#20211F] text-white'
-                    : 'border-[#E7E3DC] bg-[#F5F2EC] text-[#55544E]'
+                  suggestQotdAnon
+                    ? 'border-[#0F172A] bg-[#0F172A] text-white'
+                    : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#475569]'
                 )}
               >
                 Anonymous Student
@@ -1854,7 +2297,101 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
           <div className="flex justify-end pt-1">
             <button
               type="submit"
-              className="rounded-xl bg-gradient-to-r from-amber-500 to-rose-500 px-4 py-2 text-xs font-bold text-white shadow-xs hover:opacity-95"
+              className="rounded-xl bg-[#2563EB] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1D4ED8]"
+            >
+              Send for Approval
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Suggest a Battle Modal */}
+      <Modal
+        open={suggestBattleOpen}
+        onClose={() => setSuggestBattleOpen(false)}
+        title="Suggest a Battle"
+        subtitle="Pitch a This or That matchup for tomorrow's campus vote."
+        maxWidthClass="max-w-md"
+      >
+        <form onSubmit={handleSuggestBattle} className="space-y-3.5 text-[#0F172A]">
+          <div className="space-y-1.5">
+            <label className="text-[11px] font-bold uppercase tracking-wide text-[#475569]">
+              Battle Question (optional)
+            </label>
+            <input
+              type="text"
+              value={suggestBattleTitle}
+              onChange={(e) => setSuggestBattleTitle(e.target.value)}
+              placeholder="e.g. Best rainy day campus spot?"
+              className="w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2 text-xs focus:border-[#2563EB] focus:bg-white focus:outline-none"
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div className="space-y-1.5">
+              <label className="text-[11px] font-bold uppercase tracking-wide text-[#475569]">
+                Option A
+              </label>
+              <input
+                type="text"
+                value={suggestBattleLeft}
+                onChange={(e) => setSuggestBattleLeft(e.target.value)}
+                placeholder="e.g. Canteen Samosa"
+                className="w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs focus:border-[#2563EB] focus:bg-white focus:outline-none"
+                required
+              />
+            </div>
+            <div className="space-y-1.5">
+              <label className="text-[11px] font-bold uppercase tracking-wide text-[#475569]">
+                Option B
+              </label>
+              <input
+                type="text"
+                value={suggestBattleRight}
+                onChange={(e) => setSuggestBattleRight(e.target.value)}
+                placeholder="e.g. Hostel Maggi"
+                className="w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs focus:border-[#2563EB] focus:bg-white focus:outline-none"
+                required
+              />
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="text-[11px] font-bold uppercase tracking-wide text-[#475569]">
+              Attribution
+            </label>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setSuggestBattleAnon(false)}
+                className={cn(
+                  'rounded-xl border px-3 py-2 text-xs font-semibold transition',
+                  !suggestBattleAnon
+                    ? 'border-[#0F172A] bg-[#0F172A] text-white'
+                    : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#475569]'
+                )}
+              >
+                Post with my name
+              </button>
+              <button
+                type="button"
+                onClick={() => setSuggestBattleAnon(true)}
+                className={cn(
+                  'rounded-xl border px-3 py-2 text-xs font-semibold transition',
+                  suggestBattleAnon
+                    ? 'border-[#0F172A] bg-[#0F172A] text-white'
+                    : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#475569]'
+                )}
+              >
+                Anonymous Student
+              </button>
+            </div>
+          </div>
+
+          <div className="flex justify-end pt-1">
+            <button
+              type="submit"
+              className="rounded-xl bg-[#2563EB] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1D4ED8]"
             >
               Submit Battle Idea
             </button>

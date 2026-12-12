@@ -6,20 +6,20 @@
   --font-serif: "Fraunces", Georgia, serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
 
-  /* DLink V1 Warm Ivory Design System Tokens */
-  --color-dlink-canvas: #f5f2ec;
+  /* DLink Editorial Light & Midnight Obsidian Design System Tokens */
+  --color-dlink-canvas: #f8fafc;
   --color-dlink-surface: #ffffff;
-  --color-dlink-subtle: #ede8df;
-  --color-dlink-border: #e7e3dc;
-  --color-dlink-ink: #20211f;
-  --color-dlink-secondary: #55544e;
-  --color-dlink-muted: #77766f;
-  --color-dlink-primary: #526457;
-  --color-dlink-primary-hover: #435348;
-  --color-dlink-primary-soft: #edf1ee;
-  --color-dlink-clay: #a56f52;
-  --color-dlink-clay-soft: #f7efea;
-  --color-dlink-anon: #20211f;
+  --color-dlink-subtle: #f1f5f9;
+  --color-dlink-border: #e2e8f0;
+  --color-dlink-ink: #0f172a;
+  --color-dlink-secondary: #475569;
+  --color-dlink-muted: #64748b;
+  --color-dlink-primary: #2563eb;
+  --color-dlink-primary-hover: #1d4ed8;
+  --color-dlink-primary-soft: #eff6ff;
+  --color-dlink-teal: #0d9488;
+  --color-dlink-indigo: #4f46e5;
+  --color-dlink-anon: #0f172a;
 }
 
 @layer base {
