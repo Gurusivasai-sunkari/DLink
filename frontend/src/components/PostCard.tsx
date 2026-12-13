@@ -456,8 +456,7 @@ export const PostCard: React.FC<PostCardProps> = ({
   return (
     <article
       className={cn(
-        'rounded-2xl border bg-white p-4 sm:p-5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] transition-all hover:border-slate-300/90',
-        post.isAnonymous ? 'border-[#E7E3DC]' : 'border-[#E7E3DC]'
+        'rounded-2xl border border-slate-100 bg-white/95 backdrop-blur-md p-4 sm:p-5 shadow-[0_4px_20px_-4px_rgba(99,102,241,0.08)] transition-all duration-200 hover:border-indigo-100'
       )}
     >
       {/* Header */}

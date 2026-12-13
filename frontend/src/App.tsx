@@ -19,7 +19,6 @@ import type {
   Community,
   CommunityMessage,
   CommunityPost,
-  ForYouHighlight,
   ModerationKeyword,
   ModerationReport,
   ModerationStatus,
@@ -365,7 +364,6 @@ export function App() {
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const [backendLoading, setBackendLoading] = useState(false);
   const [backendError, setBackendError] = useState<string | null>(null);
-  const [forYouHighlights, setForYouHighlights] = useState<ForYouHighlight[]>([]);
   const [postsPage, setPostsPage] = useState(1);
   const [feedFilter, setFeedFilter] = useState<FeedFilter>('for_you');
   const [hasMorePosts, setHasMorePosts] = useState(false);
@@ -392,7 +390,6 @@ export function App() {
       if (epoch !== sessionEpoch.current) return;
       if (postsRes.status === 'fulfilled') {
         setPosts(postsRes.value.posts.map((p) => mapBackendPost(p, currentUid)));
-        setForYouHighlights(postsRes.value.highlights ?? []);
         setPostsPage(1);
         setHasMorePosts(postsRes.value.posts.length === 20);
       } else {
@@ -587,7 +584,6 @@ export function App() {
       try {
         const res = await apiClient.listPosts({ page: 1, limit: 20, filter: nextFilter });
         setPosts(res.posts.map((p) => mapBackendPost(p, user.id)));
-        setForYouHighlights(nextFilter === 'for_you' ? (res.highlights ?? []) : []);
         setPostsPage(1);
         setHasMorePosts(res.posts.length === 20);
       } catch (err) {
@@ -1979,8 +1975,6 @@ export function App() {
         <HomePage
           user={user}
           posts={visiblePosts}
-          highlights={forYouHighlights}
-          onNavigateToSection={(sec) => navigate(sec)}
           isLoading={backendLoading}
           loadError={backendError}
           onRetry={() => hydrateFromBackend(user.role, user.id)}
@@ -2001,28 +1995,13 @@ export function App() {
           onAddReply={handleAddReply}
           onToggleCommentLike={handleToggleCommentLike}
           onReportPost={setReportTarget}
-          onReportQotdContent={(payload) => {
-            setReports((prev) => [
-              {
-                id: `rep-qotd-${Date.now()}`,
-                targetType: payload.targetType,
-                targetId: payload.targetId,
-                targetSnippet: payload.targetSnippet,
-                reason: 'Reported Question of the Day response',
-                reportedAt: 'Just now',
-                status: 'Pending',
-                isAnonymousTarget: payload.isAnonymousTarget,
-              },
-              ...prev,
-            ]);
-            showToast('Response reported to moderation queue', 'warning');
-          }}
           onBlockAuthor={handleBlockAuthor}
           onAuthorClick={(author) => {
             setViewingStudent(author);
             navigate('profile');
           }}
           onOpenPostDetail={openPostDetail}
+          onNavigateFunZone={() => navigate('fun-zone', 'qotd')}
         />
       )}
 
@@ -2351,6 +2330,7 @@ export function App() {
         <FunZonePage
           user={user}
           isDemoMode={demoActive && !hasBackendAuth()}
+          initialFocus={subTabHint}
           openMic={openMic}
           onAddOpenMic={(entry) => {
             if (hasBackendAuth()) {
@@ -2406,6 +2386,26 @@ export function App() {
             }
           }}
           onNotify={(m) => showToast(m)}
+          onAuthorClick={(author) => {
+            setViewingStudent(author);
+            navigate('profile');
+          }}
+          onReportQotdContent={(payload) => {
+            setReports((prev) => [
+              {
+                id: `rep-qotd-${Date.now()}`,
+                targetType: payload.targetType,
+                targetId: payload.targetId,
+                targetSnippet: payload.targetSnippet,
+                reason: 'Reported Question of the Day response',
+                reportedAt: 'Just now',
+                status: 'Pending',
+                isAnonymousTarget: payload.isAnonymousTarget,
+              },
+              ...prev,
+            ]);
+            showToast('Response reported to moderation queue', 'warning');
+          }}
         />
       )}
 
