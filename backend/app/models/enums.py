@@ -32,6 +32,7 @@ class ReportStatus(str, enum.Enum):
     PENDING = "PENDING"
     REVIEWED = "REVIEWED"
     RESOLVED = "RESOLVED"
+    ESCALATED = "ESCALATED"
     DISMISSED = "DISMISSED"
 
 

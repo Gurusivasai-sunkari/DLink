@@ -1,4 +1,5 @@
-from typing import Literal
+from datetime import datetime, timezone
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field, field_validator
@@ -7,13 +8,20 @@ from sqlalchemy.orm import Session, selectinload
 
 from app.database.session import get_db
 from app.models import (
+    Announcement,
     Appeal,
     AuditLog,
     Comment,
+    Community,
+    CommunityMember,
     CommunityMessage,
+    DisplayNameRequest,
+    GovernanceSetting,
     KeywordSeverity,
     ModerationKeyword,
     ModerationStatus,
+    Notification,
+    PinkSlip,
     Post,
     Report,
     ReportStatus,
@@ -21,45 +29,89 @@ from app.models import (
     UserRole,
 )
 from app.security.jwt import AuthPayload
+from app.security.passwords import hash_password
 from app.security.rbac import require_roles
-from app.security.sanitize import clean_name, clean_text
+from app.security.sanitize import clean_name, clean_text, require_text
 
 # Role tiers, lowest to highest privilege. Every endpoint below states its tier explicitly.
-STAFF_ROLES = (
-    UserRole.COMMUNITY_MODERATOR,
-    UserRole.MODERATOR,
-    UserRole.ADMIN,
-    UserRole.SUPER_ADMIN,
-)
-MOD_ROLES = (UserRole.MODERATOR, UserRole.ADMIN, UserRole.SUPER_ADMIN)
+# Global /api/admin routes are strictly restricted to ADMIN and SUPER_ADMIN.
+# MODERATOR has community-chat-only authority via /api/communities/{id}/messages.
 ADMIN_ROLES = (UserRole.ADMIN, UserRole.SUPER_ADMIN)
 SUPER_ROLES = (UserRole.SUPER_ADMIN,)
 
-# Router-level gate: nothing under /api/admin is reachable without a staff role.
+# Router-level gate: nothing under /api/admin is reachable without ADMIN or SUPER_ADMIN.
 # Endpoints then narrow it further (dependencies are ANDed, never ORed).
 router = APIRouter(
     prefix="/api/admin",
     tags=["Admin & Moderation"],
-    dependencies=[Depends(require_roles(*STAFF_ROLES))],
+    dependencies=[Depends(require_roles(*ADMIN_ROLES))],
 )
 
 MAX_KEYWORDS_PER_IMPORT = 6500
 
 
 class RoleChangeRequest(BaseModel):
-    role: Literal["STUDENT", "COMMUNITY_MODERATOR", "MODERATOR", "ADMIN"]
+    role: Literal["STUDENT", "MODERATOR", "COMMUNITY_MODERATOR", "ADMIN"]
+    reason: str = Field(default="Governance role update", min_length=3, max_length=400)
+    temporaryPassword: str | None = Field(default=None, min_length=10, max_length=200)
 
 
 class SuspendRequest(BaseModel):
     suspend: bool
+    reason: str = Field(default="Super Admin governance action", min_length=3, max_length=500)
 
 
 class UpdateReportRequest(BaseModel):
+    status: Literal["REVIEWED", "RESOLVED", "ESCALATED", "DISMISSED"]
+    reason: str | None = Field(default=None, max_length=500)
+    action: str | None = Field(default=None, max_length=80)
+
+
+class OverrideReportRequest(BaseModel):
     status: Literal["REVIEWED", "RESOLVED", "DISMISSED"]
+    reason: str = Field(min_length=3, max_length=500)
 
 
 class ModeratePostRequest(BaseModel):
     status: Literal["PUBLISHED", "REMOVED"]
+    reason: str | None = Field(default=None, max_length=500)
+
+
+class ModerateCommentRequest(BaseModel):
+    reason: str = Field(default="Removed by administrator", min_length=3, max_length=400)
+
+
+class IssuePinkSlipRequest(BaseModel):
+    userId: str = Field(min_length=1, max_length=64)
+    slipNumber: Literal[1, 2] = 1
+    reason: str = Field(min_length=5, max_length=500)
+    reportId: str | None = Field(default=None, max_length=64)
+
+
+class ReversePinkSlipRequest(BaseModel):
+    reason: str = Field(min_length=5, max_length=500)
+
+
+class ReviewDisplayNameRequest(BaseModel):
+    status: Literal["APPROVED", "REJECTED"]
+    decisionReason: str = Field(min_length=3, max_length=400)
+
+
+class CreateAnnouncementRequest(BaseModel):
+    title: str = Field(min_length=2, max_length=180)
+    content: str = Field(min_length=2, max_length=4000)
+    communityId: str | None = Field(default=None, max_length=64)
+    status: Literal["DRAFT", "PUBLISHED", "ARCHIVED"] = "PUBLISHED"
+
+
+class UpdateAnnouncementRequest(BaseModel):
+    title: str | None = Field(default=None, min_length=2, max_length=180)
+    content: str | None = Field(default=None, min_length=2, max_length=4000)
+    status: Literal["DRAFT", "PUBLISHED", "ARCHIVED"] | None = None
+
+
+class GovernanceSettingsUpdate(BaseModel):
+    settings: dict[str, Any]
 
 
 class AddKeywordRequest(BaseModel):
@@ -207,12 +259,27 @@ def change_student_role(
 
     old_role = user.role.value
     user.role = UserRole(body.role)
+    if body.temporaryPassword and body.role in {"ADMIN", "MODERATOR"}:
+        try:
+            user.passwordHash = hash_password(body.temporaryPassword)
+            user.mustChangePassword = True
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+
+    clean_reason = clean_text(body.reason, max_length=400) or "Governance role update"
     db.add(
         AuditLog(
             adminId=auth.user_id,
             action="ROLE_UPDATED",
             targetId=user.id,
-            details=f"Changed {user.displayName} role from {old_role} to {body.role}",
+            details=f"Changed {user.displayName} role from {old_role} to {body.role} ({clean_reason})",
+            metadataJson={
+                "previousRole": old_role,
+                "newRole": body.role,
+                "reason": clean_reason,
+                "grantedBy": auth.user_id,
+                "portalCredentialsProvisioned": bool(body.temporaryPassword),
+            },
         )
     )
     db.commit()
@@ -231,7 +298,7 @@ def change_student_role(
 def suspend_student(
     student_id: str,
     body: SuspendRequest,
-    auth: AuthPayload = Depends(require_roles(*ADMIN_ROLES)),
+    auth: AuthPayload = Depends(require_roles(*SUPER_ROLES)),
     db: Session = Depends(get_db),
 ):
     if student_id == auth.user_id:
@@ -244,22 +311,21 @@ def suspend_student(
     if user is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Student not found.")
 
-    # Privilege hierarchy: nobody suspends a super admin; only a super admin touches an admin.
-    if user.role == UserRole.SUPER_ADMIN or (
-        user.role == UserRole.ADMIN and auth.role != UserRole.SUPER_ADMIN
-    ):
+    if user.role == UserRole.SUPER_ADMIN:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="You do not have permission to change this account's suspension.",
+            detail="A super admin account cannot be suspended here.",
         )
 
+    clean_reason = clean_text(body.reason, max_length=500) or "Super Admin governance action"
     user.isSuspended = body.suspend
     db.add(
         AuditLog(
             adminId=auth.user_id,
             action="USER_SUSPENDED" if body.suspend else "USER_RESTORED",
             targetId=user.id,
-            details=f"{'Suspended' if body.suspend else 'Restored'} {user.displayName}",
+            details=f"{'Suspended' if body.suspend else 'Restored'} {user.displayName}: {clean_reason}",
+            metadataJson={"reason": clean_reason, "suspend": body.suspend},
         )
     )
     db.commit()
@@ -267,8 +333,23 @@ def suspend_student(
 
 
 @router.get("/reports")
-def list_reports(db: Session = Depends(get_db)):
-    rows = db.query(Report).order_by(Report.createdAt.desc()).limit(100).all()
+def list_reports(
+    status_filter: str | None = Query(default=None, alias="status"),
+    target_type: str | None = Query(default=None, alias="targetType"),
+    severity: str | None = Query(default=None),
+    db: Session = Depends(get_db),
+):
+    q = db.query(Report).options(selectinload(Report.reporter))
+    if status_filter:
+        try:
+            q = q.filter(Report.status == ReportStatus(status_filter.upper()))
+        except ValueError:
+            pass
+    if target_type:
+        q = q.filter(Report.targetType == target_type)
+    if severity:
+        q = q.filter(Report.severity == severity.upper())
+    rows = q.order_by(Report.createdAt.desc()).limit(200).all()
     return {
         "reports": [
             {
@@ -278,6 +359,14 @@ def list_reports(db: Session = Depends(get_db)):
                 "snippet": r.snippet,
                 "reason": r.reason,
                 "status": r.status.value,
+                "severity": r.severity,
+                "communityId": r.communityId,
+                "reportedUserId": r.reportedUserId,
+                "assignedAdminId": r.assignedAdminId,
+                "resolvedById": r.resolvedById,
+                "resolutionAction": r.resolutionAction,
+                "resolutionReason": r.resolutionReason,
+                "resolvedAt": r.resolvedAt.isoformat() if r.resolvedAt else None,
                 "createdAt": r.createdAt.isoformat(),
             }
             for r in rows
@@ -289,7 +378,7 @@ def list_reports(db: Session = Depends(get_db)):
 def update_report_status(
     report_id: str,
     body: UpdateReportRequest,
-    auth: AuthPayload = Depends(require_roles(*STAFF_ROLES)),
+    auth: AuthPayload = Depends(require_roles(*ADMIN_ROLES)),
     db: Session = Depends(get_db),
 ):
     report = db.query(Report).filter(Report.id == report_id).first()
@@ -297,29 +386,104 @@ def update_report_status(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Report not found.")
 
     report.status = ReportStatus(body.status)
-    # Only an explicit RESOLVED removes content. Previously REVIEWED/DISMISSED forced the post
-    # back to PUBLISHED, which could resurrect posts removed by moderators or deleted by authors.
-    # Use PATCH /moderation/posts/{id} to deliberately re-publish a post.
+    report.assignedAdminId = report.assignedAdminId or auth.user_id
+    clean_reason = clean_text(body.reason or "", max_length=500)
+    if body.status in {"RESOLVED", "DISMISSED", "ESCALATED"}:
+        report.resolvedById = auth.user_id
+        report.resolvedAt = datetime.now(timezone.utc)
+        report.resolutionAction = body.action or body.status
+        if clean_reason:
+            report.resolutionReason = clean_reason
+
     if body.status == "RESOLVED" and report.targetType == "Post":
         target_post = db.query(Post).filter(Post.id == report.targetId).first()
         if target_post:
             target_post.moderationStatus = ModerationStatus.REMOVED
+
+    # Notify relevant parties: Super Admins on escalation, reporter on final resolution/dismissal.
+    if body.status == "ESCALATED":
+        super_admins = (
+            db.query(User)
+            .filter(User.role == UserRole.SUPER_ADMIN, User.isSuspended.is_(False))
+            .all()
+        )
+        for sa in super_admins:
+            if sa.id != auth.user_id:
+                db.add(
+                    Notification(
+                        userId=sa.id,
+                        category="moderation_report",
+                        title=f"Report Escalated ({report.targetType})",
+                        body=clean_reason or f"Report {report.id} escalated for Super Admin review.",
+                        targetSection="admin",
+                    )
+                )
+    elif body.status in {"RESOLVED", "DISMISSED"} and report.reporterId != auth.user_id:
+        db.add(
+            Notification(
+                userId=report.reporterId,
+                category="moderation",
+                title=f"Report {body.status.title()}",
+                body=f"Your {report.targetType.lower()} report has been reviewed and marked {body.status.lower()}.",
+                targetSection="notifications",
+            )
+        )
 
     db.add(
         AuditLog(
             adminId=auth.user_id,
             action=f"REPORT_{body.status}",
             targetId=report.targetId,
-            details=f"Marked report {report.id} as {body.status}",
+            details=f"Marked report {report.id} as {body.status}" + (f": {clean_reason}" if clean_reason else ""),
+            metadataJson={"reportId": report.id, "status": body.status, "reason": clean_reason},
         )
     )
     db.commit()
-    return {"report": {"id": report.id, "status": report.status.value}}
+    return {
+        "report": {
+            "id": report.id,
+            "status": report.status.value,
+            "resolutionReason": report.resolutionReason,
+            "resolvedAt": report.resolvedAt.isoformat() if report.resolvedAt else None,
+        }
+    }
+
+
+@router.post("/reports/{report_id}/override")
+def override_report_decision(
+    report_id: str,
+    body: OverrideReportRequest,
+    auth: AuthPayload = Depends(require_roles(*SUPER_ROLES)),
+    db: Session = Depends(get_db),
+):
+    report = db.query(Report).filter(Report.id == report_id).first()
+    if report is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Report not found.")
+
+    clean_reason = require_text(body.reason, max_length=500)
+    prev_status = report.status.value
+    report.status = ReportStatus(body.status)
+    report.resolvedById = auth.user_id
+    report.resolvedAt = datetime.now(timezone.utc)
+    report.resolutionAction = f"SUPER_ADMIN_OVERRIDE_{body.status}"
+    report.resolutionReason = clean_reason
+
+    db.add(
+        AuditLog(
+            adminId=auth.user_id,
+            action="REPORT_OVERRIDDEN",
+            targetId=report.id,
+            details=f"Overrode report {report.id} from {prev_status} to {body.status}: {clean_reason}",
+            metadataJson={"previousStatus": prev_status, "newStatus": body.status, "reason": clean_reason},
+        )
+    )
+    db.commit()
+    return {"report": {"id": report.id, "status": report.status.value, "resolutionReason": report.resolutionReason}}
 
 
 @router.get("/moderation/queue")
 def get_moderation_queue(
-    auth: AuthPayload = Depends(require_roles(*STAFF_ROLES)),
+    auth: AuthPayload = Depends(require_roles(*ADMIN_ROLES)),
     db: Session = Depends(get_db),
 ):
     posts = (
@@ -389,7 +553,7 @@ def get_moderation_queue(
 def moderate_post(
     post_id: str,
     body: ModeratePostRequest,
-    auth: AuthPayload = Depends(require_roles(*STAFF_ROLES)),
+    auth: AuthPayload = Depends(require_roles(*ADMIN_ROLES)),
     db: Session = Depends(get_db),
 ):
     post = db.query(Post).filter(Post.id == post_id).first()
@@ -397,16 +561,66 @@ def moderate_post(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Post not found.")
 
     post.moderationStatus = ModerationStatus(body.status)
+    reason_text = clean_text(body.reason or "", max_length=500)
     db.add(
         AuditLog(
             adminId=auth.user_id,
             action="POST_APPROVED" if body.status == "PUBLISHED" else "POST_REMOVED",
             targetId=post_id,
-            details=f"Set post moderationStatus={body.status}",
+            details=f"Set post moderationStatus={body.status}" + (f" ({reason_text})" if reason_text else ""),
+            metadataJson={"status": body.status, "reason": reason_text},
         )
     )
     db.commit()
     return {"post": {"id": post.id, "moderationStatus": post.moderationStatus.value}}
+
+
+@router.patch("/posts/{post_id}/restore")
+def restore_post(
+    post_id: str,
+    body: ModerateCommentRequest,
+    auth: AuthPayload = Depends(require_roles(*ADMIN_ROLES)),
+    db: Session = Depends(get_db),
+):
+    post = db.query(Post).filter(Post.id == post_id).first()
+    if post is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Post not found.")
+    post.moderationStatus = ModerationStatus.PUBLISHED
+    db.add(
+        AuditLog(
+            adminId=auth.user_id,
+            action="POST_RESTORED",
+            targetId=post_id,
+            details=f"Restored post: {clean_text(body.reason, max_length=400)}",
+        )
+    )
+    db.commit()
+    return {"post": {"id": post.id, "moderationStatus": post.moderationStatus.value}}
+
+
+@router.delete("/comments/{comment_id}")
+def admin_remove_comment(
+    comment_id: str,
+    reason: str = Query(default="Removed by administrator", max_length=400),
+    auth: AuthPayload = Depends(require_roles(*ADMIN_ROLES)),
+    db: Session = Depends(get_db),
+):
+    comment = db.query(Comment).filter(Comment.id == comment_id).first()
+    if comment is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Comment not found.")
+    clean_reason = clean_text(reason, max_length=400) or "Removed by administrator"
+    comment.moderationStatus = ModerationStatus.REMOVED
+    db.add(
+        AuditLog(
+            adminId=auth.user_id,
+            action="COMMENT_REMOVED",
+            targetId=comment_id,
+            details=f"Removed comment on post {comment.postId}: {clean_reason}",
+            metadataJson={"postId": comment.postId, "reason": clean_reason},
+        )
+    )
+    db.commit()
+    return {"ok": True}
 
 
 @router.get("/dictionary")
@@ -435,7 +649,7 @@ def list_dictionary(db: Session = Depends(get_db)):
 @router.post("/dictionary", status_code=status.HTTP_201_CREATED)
 def add_keyword(
     body: AddKeywordRequest,
-    auth: AuthPayload = Depends(require_roles(*MOD_ROLES)),
+    auth: AuthPayload = Depends(require_roles(*SUPER_ROLES)),
     db: Session = Depends(get_db),
 ):
     word = body.word  # already cleaned and lower-cased by the request model
@@ -472,7 +686,7 @@ def add_keyword(
 def update_keyword(
     keyword_id: str,
     body: UpdateKeywordRequest,
-    auth: AuthPayload = Depends(require_roles(*MOD_ROLES)),
+    auth: AuthPayload = Depends(require_roles(*SUPER_ROLES)),
     db: Session = Depends(get_db),
 ):
     kw = db.query(ModerationKeyword).filter(ModerationKeyword.id == keyword_id).first()
@@ -498,7 +712,7 @@ def update_keyword(
 @router.delete("/dictionary/{keyword_id}")
 def delete_keyword(
     keyword_id: str,
-    auth: AuthPayload = Depends(require_roles(*ADMIN_ROLES)),
+    auth: AuthPayload = Depends(require_roles(*SUPER_ROLES)),
     db: Session = Depends(get_db),
 ):
     kw = db.query(ModerationKeyword).filter(ModerationKeyword.id == keyword_id).first()
@@ -520,7 +734,7 @@ def delete_keyword(
 @router.post("/dictionary/bulk", status_code=status.HTTP_201_CREATED)
 def bulk_import_keywords(
     body: BulkKeywordsRequest,
-    auth: AuthPayload = Depends(require_roles(*MOD_ROLES)),
+    auth: AuthPayload = Depends(require_roles(*SUPER_ROLES)),
     db: Session = Depends(get_db),
 ):
     clean = body.words  # already cleaned, lower-cased, de-duplicated and capped by the model
@@ -618,16 +832,16 @@ def resolve_appeal(
 
 @router.get(
     "/audit-logs",
-    dependencies=[Depends(require_roles(*ADMIN_ROLES))],
+    dependencies=[Depends(require_roles(*SUPER_ROLES))],
 )
-def list_audit_logs(db: Session = Depends(get_db)):
-    rows = (
-        db.query(AuditLog)
-        .options(selectinload(AuditLog.admin))
-        .order_by(AuditLog.createdAt.desc())
-        .limit(200)
-        .all()
-    )
+def list_audit_logs(
+    action: str | None = Query(default=None, max_length=80),
+    db: Session = Depends(get_db),
+):
+    q = db.query(AuditLog).options(selectinload(AuditLog.admin))
+    if action:
+        q = q.filter(AuditLog.action == action)
+    rows = q.order_by(AuditLog.createdAt.desc()).limit(250).all()
     return {
         "logs": [
             {
@@ -637,8 +851,426 @@ def list_audit_logs(db: Session = Depends(get_db)):
                 "action": l.action,
                 "targetId": l.targetId,
                 "details": l.details,
+                "metadata": l.metadataJson,
                 "createdAt": l.createdAt.isoformat(),
             }
             for l in rows
         ]
     }
+
+
+@router.get(
+    "/governance/overview",
+    dependencies=[Depends(require_roles(*SUPER_ROLES))],
+)
+def governance_overview(db: Session = Depends(get_db)):
+    recent_logs = (
+        db.query(AuditLog)
+        .options(selectinload(AuditLog.admin))
+        .order_by(AuditLog.createdAt.desc())
+        .limit(8)
+        .all()
+    )
+    return {
+        "pendingReports": db.query(Report).filter(Report.status == ReportStatus.PENDING).count(),
+        "escalatedReports": db.query(Report).filter(Report.status == ReportStatus.ESCALATED).count(),
+        "resolvedReports": db.query(Report).filter(Report.status == ReportStatus.RESOLVED).count(),
+        "activeAdmins": db.query(User).filter(User.role == UserRole.ADMIN, User.isSuspended.is_(False)).count(),
+        "activeModerators": db.query(User)
+        .filter(User.role.in_([UserRole.MODERATOR, UserRole.COMMUNITY_MODERATOR]), User.isSuspended.is_(False))
+        .count(),
+        "pendingDisplayNameRequests": db.query(DisplayNameRequest)
+        .filter(DisplayNameRequest.status == "PENDING")
+        .count(),
+        "activePinkSlips": db.query(PinkSlip).filter(PinkSlip.status == "ACTIVE").count(),
+        "pendingAppeals": db.query(Appeal).filter(Appeal.status == "Pending").count(),
+        "dictionaryCount": db.query(ModerationKeyword).filter(ModerationKeyword.isEnabled.is_(True)).count(),
+        "recentActions": [
+            {
+                "id": l.id,
+                "adminName": l.admin.displayName if l.admin else "System",
+                "action": l.action,
+                "details": l.details,
+                "createdAt": l.createdAt.isoformat(),
+            }
+            for l in recent_logs
+        ],
+    }
+
+
+@router.get(
+    "/staff",
+    dependencies=[Depends(require_roles(*SUPER_ROLES))],
+)
+def list_staff_accounts(db: Session = Depends(get_db)):
+    staff_users = (
+        db.query(User)
+        .filter(User.role.in_([UserRole.ADMIN, UserRole.MODERATOR, UserRole.COMMUNITY_MODERATOR, UserRole.SUPER_ADMIN]))
+        .order_by(User.createdAt.desc())
+        .all()
+    )
+    staff_ids = [u.id for u in staff_users]
+    memberships = (
+        db.query(CommunityMember)
+        .options(selectinload(CommunityMember.community))
+        .filter(CommunityMember.userId.in_(staff_ids), CommunityMember.isModerator.is_(True))
+        .all()
+        if staff_ids
+        else []
+    )
+    comms_by_user: dict[str, list[dict[str, str]]] = {}
+    for m in memberships:
+        if m.community:
+            comms_by_user.setdefault(m.userId, []).append(
+                {"communityId": m.communityId, "communityName": m.community.name, "role": m.role}
+            )
+    return {
+        "staff": [
+            {
+                "id": u.id,
+                "displayName": u.displayName,
+                "registrationNumber": u.registrationNumber,
+                "department": u.department,
+                "role": u.role.value,
+                "isSuspended": u.isSuspended,
+                "hasPortalPassword": bool(u.passwordHash),
+                "createdAt": u.createdAt.isoformat(),
+                "updatedAt": u.updatedAt.isoformat(),
+                "assignedCommunities": comms_by_user.get(u.id, []),
+            }
+            for u in staff_users
+        ]
+    }
+
+
+@router.get("/pink-slips")
+def list_pink_slips(db: Session = Depends(get_db)):
+    rows = (
+        db.query(PinkSlip)
+        .options(selectinload(PinkSlip.user), selectinload(PinkSlip.issuedBy))
+        .order_by(PinkSlip.createdAt.desc())
+        .limit(200)
+        .all()
+    )
+    return {
+        "pinkSlips": [
+            {
+                "id": s.id,
+                "userId": s.userId,
+                "userName": s.user.displayName if s.user else "Unknown",
+                "userRegNo": s.user.registrationNumber if s.user else None,
+                "userSuspended": s.user.isSuspended if s.user else False,
+                "issuedById": s.issuedById,
+                "issuedByName": s.issuedBy.displayName if s.issuedBy else "Admin",
+                "slipNumber": s.slipNumber,
+                "reason": s.reason,
+                "status": s.status,
+                "reportId": s.reportId,
+                "reversedReason": s.reversedReason,
+                "createdAt": s.createdAt.isoformat(),
+            }
+            for s in rows
+        ]
+    }
+
+
+@router.post("/pink-slips", status_code=status.HTTP_201_CREATED)
+def issue_pink_slip(
+    body: IssuePinkSlipRequest,
+    auth: AuthPayload = Depends(require_roles(*ADMIN_ROLES)),
+    db: Session = Depends(get_db),
+):
+    target = db.query(User).filter(User.id == body.userId).first()
+    if target is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Student not found.")
+    if target.role in {UserRole.ADMIN, UserRole.SUPER_ADMIN}:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cannot issue a Pink Slip to an Admin or Super Admin.")
+
+    reason = require_text(body.reason, max_length=500)
+    slip = PinkSlip(
+        userId=target.id,
+        issuedById=auth.user_id,
+        slipNumber=body.slipNumber,
+        reason=reason,
+        status="ACTIVE",
+        reportId=body.reportId,
+    )
+    target.strikeCount = (target.strikeCount or 0) + 1
+    db.add(slip)
+    db.add(
+        Notification(
+            userId=target.id,
+            category="moderation",
+            title=f"Pink Slip #{body.slipNumber} Issued",
+            body=f"A moderation notice was issued: {reason}",
+            targetSection="settings",
+        )
+    )
+    db.add(
+        AuditLog(
+            adminId=auth.user_id,
+            action=f"PINK_SLIP_{body.slipNumber}_ISSUED",
+            targetId=target.id,
+            details=f"Issued Pink Slip #{body.slipNumber} to {target.displayName}: {reason}",
+            metadataJson={"slipNumber": body.slipNumber, "reason": reason, "reportId": body.reportId},
+        )
+    )
+    db.commit()
+    db.refresh(slip)
+    return {
+        "pinkSlip": {
+            "id": slip.id,
+            "userId": slip.userId,
+            "slipNumber": slip.slipNumber,
+            "reason": slip.reason,
+            "status": slip.status,
+            "createdAt": slip.createdAt.isoformat(),
+        }
+    }
+
+
+@router.post("/pink-slips/{slip_id}/reverse")
+def reverse_pink_slip(
+    slip_id: str,
+    body: ReversePinkSlipRequest,
+    auth: AuthPayload = Depends(require_roles(*SUPER_ROLES)),
+    db: Session = Depends(get_db),
+):
+    slip = db.query(PinkSlip).filter(PinkSlip.id == slip_id).first()
+    if slip is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Pink slip not found.")
+    if slip.status == "REVERSED":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Pink slip already reversed.")
+
+    reason = require_text(body.reason, max_length=500)
+    slip.status = "REVERSED"
+    slip.reversedById = auth.user_id
+    slip.reversedReason = reason
+    slip.reversedAt = datetime.now(timezone.utc)
+    target = db.query(User).filter(User.id == slip.userId).first()
+    if target and target.strikeCount > 0:
+        target.strikeCount -= 1
+
+    db.add(
+        AuditLog(
+            adminId=auth.user_id,
+            action="PINK_SLIP_REVERSED",
+            targetId=slip.userId,
+            details=f"Reversed Pink Slip {slip.id}: {reason}",
+        )
+    )
+    db.commit()
+    return {"ok": True}
+
+
+@router.get("/display-name-requests")
+def list_display_name_requests(
+    status_filter: str | None = Query(default=None, alias="status"),
+    db: Session = Depends(get_db),
+):
+    q = db.query(DisplayNameRequest).options(selectinload(DisplayNameRequest.user))
+    if status_filter:
+        q = q.filter(DisplayNameRequest.status == status_filter.upper())
+    rows = q.order_by(DisplayNameRequest.createdAt.desc()).limit(150).all()
+    return {
+        "requests": [
+            {
+                "id": r.id,
+                "userId": r.userId,
+                "userHandle": r.user.handle if r.user else None,
+                "registrationNumber": r.user.registrationNumber if r.user else None,
+                "previousName": r.previousName,
+                "requestedName": r.requestedName,
+                "reason": r.reason,
+                "status": r.status,
+                "decisionReason": r.decisionReason,
+                "createdAt": r.createdAt.isoformat(),
+                "reviewedAt": r.reviewedAt.isoformat() if r.reviewedAt else None,
+            }
+            for r in rows
+        ]
+    }
+
+
+@router.patch("/display-name-requests/{req_id}")
+def review_display_name_request(
+    req_id: str,
+    body: ReviewDisplayNameRequest,
+    auth: AuthPayload = Depends(require_roles(*ADMIN_ROLES)),
+    db: Session = Depends(get_db),
+):
+    req = db.query(DisplayNameRequest).filter(DisplayNameRequest.id == req_id).first()
+    if req is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Request not found.")
+    if req.status != "PENDING":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Request has already been reviewed.")
+
+    reason = require_text(body.decisionReason, max_length=400)
+    req.status = body.status
+    req.reviewedById = auth.user_id
+    req.decisionReason = reason
+    req.reviewedAt = datetime.now(timezone.utc)
+
+    user = db.query(User).filter(User.id == req.userId).first()
+    if user and body.status == "APPROVED":
+        user.displayName = req.requestedName
+        user.displayNameChangeCount = (user.displayNameChangeCount or 0) + 1
+
+    db.add(
+        Notification(
+            userId=req.userId,
+            category="account",
+            title=f"Display Name Request {body.status.title()}",
+            body=f'Your request to change display name to "{req.requestedName}" was {body.status.lower()}: {reason}',
+            targetSection="settings",
+        )
+    )
+    db.add(
+        AuditLog(
+            adminId=auth.user_id,
+            action=f"DISPLAY_NAME_{body.status}",
+            targetId=req.userId,
+            details=f'{body.status} display name "{req.previousName}" -> "{req.requestedName}": {reason}',
+        )
+    )
+    db.commit()
+    return {"request": {"id": req.id, "status": req.status, "decisionReason": req.decisionReason}}
+
+
+@router.get("/announcements")
+def list_announcements(db: Session = Depends(get_db)):
+    rows = (
+        db.query(Announcement)
+        .options(selectinload(Announcement.author))
+        .order_by(Announcement.createdAt.desc())
+        .limit(100)
+        .all()
+    )
+    return {
+        "announcements": [
+            {
+                "id": a.id,
+                "title": a.title,
+                "content": a.content,
+                "communityId": a.communityId,
+                "authorName": a.author.displayName if a.author else "Admin",
+                "status": a.status,
+                "publishedAt": a.publishedAt.isoformat() if a.publishedAt else None,
+                "createdAt": a.createdAt.isoformat(),
+            }
+            for a in rows
+        ]
+    }
+
+
+@router.post("/announcements", status_code=status.HTTP_201_CREATED)
+def create_announcement(
+    body: CreateAnnouncementRequest,
+    auth: AuthPayload = Depends(require_roles(*ADMIN_ROLES)),
+    db: Session = Depends(get_db),
+):
+    now = datetime.now(timezone.utc)
+    ann = Announcement(
+        title=require_text(body.title, max_length=180),
+        content=require_text(body.content, max_length=4000, multiline=True),
+        communityId=body.communityId,
+        authorId=auth.user_id,
+        status=body.status,
+        publishedAt=now if body.status == "PUBLISHED" else None,
+    )
+    db.add(ann)
+    db.add(
+        AuditLog(
+            adminId=auth.user_id,
+            action="ANNOUNCEMENT_CREATED",
+            targetId=ann.id or "announcement",
+            details=f"Created announcement ({body.status}): {ann.title}",
+        )
+    )
+    db.commit()
+    db.refresh(ann)
+    return {
+        "announcement": {
+            "id": ann.id,
+            "title": ann.title,
+            "content": ann.content,
+            "status": ann.status,
+            "createdAt": ann.createdAt.isoformat(),
+        }
+    }
+
+
+@router.patch("/announcements/{ann_id}")
+def update_announcement(
+    ann_id: str,
+    body: UpdateAnnouncementRequest,
+    auth: AuthPayload = Depends(require_roles(*ADMIN_ROLES)),
+    db: Session = Depends(get_db),
+):
+    ann = db.query(Announcement).filter(Announcement.id == ann_id).first()
+    if ann is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Announcement not found.")
+    if body.title is not None:
+        ann.title = require_text(body.title, max_length=180)
+    if body.content is not None:
+        ann.content = require_text(body.content, max_length=4000, multiline=True)
+    if body.status is not None:
+        ann.status = body.status
+        if body.status == "PUBLISHED" and ann.publishedAt is None:
+            ann.publishedAt = datetime.now(timezone.utc)
+    db.add(
+        AuditLog(
+            adminId=auth.user_id,
+            action="ANNOUNCEMENT_UPDATED",
+            targetId=ann.id,
+            details=f"Updated announcement {ann.title} (status={ann.status})",
+        )
+    )
+    db.commit()
+    return {"announcement": {"id": ann.id, "title": ann.title, "content": ann.content, "status": ann.status}}
+
+
+@router.get(
+    "/governance/settings",
+    dependencies=[Depends(require_roles(*SUPER_ROLES))],
+)
+def get_governance_settings(db: Session = Depends(get_db)):
+    rows = db.query(GovernanceSetting).all()
+    defaults = {
+        "freeDisplayNameChanges": 3,
+        "requireReasonForModeration": True,
+        "notifyAdminsOnNewReport": True,
+        "notifySuperAdminsOnNewReport": True,
+        "dictionaryAutoHoldOnly": True,
+    }
+    for r in rows:
+        defaults[r.key] = r.valueJson.get("value") if isinstance(r.valueJson, dict) and "value" in r.valueJson else r.valueJson
+    return {"settings": defaults}
+
+
+@router.patch("/governance/settings")
+def update_governance_settings(
+    body: GovernanceSettingsUpdate,
+    auth: AuthPayload = Depends(require_roles(*SUPER_ROLES)),
+    db: Session = Depends(get_db),
+):
+    for key, val in body.settings.items():
+        clean_k = clean_name(key, max_length=80)
+        if not clean_k:
+            continue
+        existing = db.query(GovernanceSetting).filter(GovernanceSetting.key == clean_k).first()
+        if existing:
+            existing.valueJson = {"value": val}
+            existing.updatedById = auth.user_id
+        else:
+            db.add(GovernanceSetting(key=clean_k, valueJson={"value": val}, updatedById=auth.user_id))
+    db.add(
+        AuditLog(
+            adminId=auth.user_id,
+            action="GOVERNANCE_SETTINGS_UPDATED",
+            targetId="governance",
+            details=f"Updated governance settings: {', '.join(sorted(body.settings.keys()))}",
+        )
+    )
+    db.commit()
+    return {"ok": True}

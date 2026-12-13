@@ -98,6 +98,9 @@ const SettingsPage = lazy(() =>
   import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage }))
 );
 const AdminPage = lazy(() => import('./pages/AdminPage').then((m) => ({ default: m.AdminPage })));
+const SuperAdminConsole = lazy(() =>
+  import('./pages/SuperAdminConsole').then((m) => ({ default: m.SuperAdminConsole }))
+);
 const AdminLoginPage = lazy(() =>
   import('./pages/AdminLoginPage').then((m) => ({ default: m.AdminLoginPage }))
 );
@@ -348,6 +351,7 @@ export function App() {
   );
 
   // Ephemeral UI states
+  const [adminMode, setAdminMode] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [createOpen, setCreateOpen] = useState(false);
   const [composerPreset, setComposerPreset] = useState<{
@@ -428,13 +432,14 @@ export function App() {
       }
 
       if (isAdminRole(activeRole)) {
+        const isSuper = activeRole === 'super_admin';
         const [studentsRes, reportsRes, dictRes, appealsRes, logsRes, queueRes] =
           await Promise.allSettled([
             apiClient.listStudents(),
             apiClient.listReports(),
-            apiClient.listDictionary(),
+            isSuper ? apiClient.listDictionary() : Promise.resolve({ keywords: [] }),
             apiClient.listAppeals(),
-            apiClient.listAuditLogs(),
+            isSuper ? apiClient.listAuditLogs() : Promise.resolve({ logs: [] }),
             apiClient.getModerationQueue(),
           ]);
         if (epoch !== sessionEpoch.current) return;
@@ -1786,6 +1791,138 @@ export function App() {
     );
   }
 
+  if (user.role === 'super_admin') {
+    return (
+      <Suspense fallback={<PageFallback />}>
+        <SuperAdminConsole
+          currentUser={user}
+          students={studentDirectory}
+          reports={reports}
+          communities={communities}
+          keywords={keywords}
+          auditLogs={auditLogs}
+          appeals={appeals}
+          onUpdateReportStatus={(id, status, reason) => {
+            if (hasBackendAuth()) {
+              const apiStatus = status.toUpperCase() as 'REVIEWED' | 'RESOLVED' | 'ESCALATED' | 'DISMISSED';
+              apiClient
+                .updateReportStatus(id, apiStatus, reason)
+                .then(() => {
+                  setReports((prev) => prev.map((r) => (r.id === id ? { ...r, status } : r)));
+                  showToast(`Report marked as ${status}`, 'info');
+                })
+                .catch((err) => showToast(err instanceof Error ? err.message : 'Report update failed', 'warning'));
+              return;
+            }
+            setReports((prev) => prev.map((r) => (r.id === id ? { ...r, status } : r)));
+            showToast(`Report marked as ${status}`, 'info');
+          }}
+          onAddKeyword={(word, severity, category) => {
+            const normalized = word.trim().toLowerCase();
+            if (!normalized || keywords.some((k) => k.word.toLowerCase() === normalized)) {
+              showToast('Keyword already exists', 'info');
+              return;
+            }
+            if (hasBackendAuth()) {
+              apiClient
+                .addKeyword({
+                  word: normalized,
+                  category,
+                  severity: severity.toUpperCase() as 'LOW' | 'MEDIUM' | 'HIGH',
+                })
+                .then((res) => {
+                  setKeywords((prev) => [mapBackendKeyword(res.keyword), ...prev]);
+                  showToast(`Added "${normalized}" to dictionary`);
+                })
+                .catch((err) => showToast(err instanceof Error ? err.message : 'Add keyword failed', 'warning'));
+              return;
+            }
+          }}
+          onToggleKeyword={(id) => {
+            const target = keywords.find((k) => k.id === id);
+            setKeywords((prev) => prev.map((k) => (k.id === id ? { ...k, isEnabled: !k.isEnabled } : k)));
+            if (hasBackendAuth() && target) {
+              apiClient.toggleKeyword(id, !target.isEnabled).catch(() => {});
+            }
+          }}
+          onRemoveKeyword={(id) => {
+            setKeywords((prev) => prev.filter((k) => k.id !== id));
+            if (hasBackendAuth()) {
+              apiClient.deleteKeyword(id).catch(() => {});
+            }
+          }}
+          onImportKeywordsCsv={(csvText) => {
+            const existingSet = new Set(keywords.map((k) => k.word.toLowerCase()));
+            const parsedWords = Array.from(
+              new Set(
+                csvText
+                  .split(/[\r\n,]+/)
+                  .map((w) => w.trim().toLowerCase())
+                  .filter((w) => w.length >= 2 && !existingSet.has(w))
+              )
+            ).slice(0, 6000);
+            if (hasBackendAuth() && parsedWords.length > 0) {
+              apiClient
+                .bulkImportKeywords(parsedWords)
+                .then(() => {
+                  apiClient.listDictionary().then((d) => setKeywords(d.keywords.map(mapBackendKeyword))).catch(() => {});
+                  showToast('Keywords imported!');
+                })
+                .catch((err) => showToast(err instanceof Error ? err.message : 'Bulk import failed', 'warning'));
+            }
+          }}
+          onChangeStudentRole={(studentId, nextRole, reason, temporaryPassword) => {
+            if (hasBackendAuth()) {
+              apiClient
+                .changeStudentRole(studentId, nextRole, reason, temporaryPassword)
+                .then(() => {
+                  setStudentDirectory((prev) =>
+                    prev.map((s) => (s.id === studentId ? { ...s, role: nextRole } : s))
+                  );
+                  showToast(`Role updated to ${nextRole}`);
+                })
+                .catch((err) => showToast(err instanceof Error ? err.message : 'Role update failed', 'warning'));
+            }
+          }}
+          onToggleSuspendStudent={(studentId, reason) => {
+            const target = studentDirectory.find((s) => s.id === studentId);
+            const nextSuspend = !(target?.isSuspended);
+            if (hasBackendAuth()) {
+              apiClient
+                .toggleSuspendStudent(studentId, nextSuspend, reason)
+                .then(() => {
+                  setStudentDirectory((prev) =>
+                    prev.map((s) => (s.id === studentId ? { ...s, isSuspended: nextSuspend } : s))
+                  );
+                  showToast('Account suspension status updated', 'warning');
+                })
+                .catch((err) => showToast(err instanceof Error ? err.message : 'Suspend failed', 'warning'));
+            }
+          }}
+          onResolveAppeal={(appealId, status) => {
+            if (hasBackendAuth()) {
+              apiClient
+                .resolveAppeal(appealId, status)
+                .then(() => {
+                  setAppeals((prev) => prev.map((a) => (a.id === appealId ? { ...a, status } : a)));
+                  showToast(`Appeal ${status.toLowerCase()}`, 'info');
+                })
+                .catch((err) => showToast(err instanceof Error ? err.message : 'Resolve appeal failed', 'warning'));
+            }
+          }}
+          onSignOut={() => {
+            setAdminMode(false);
+            endSession();
+            clearAllUserState();
+            navigate('home', undefined, true);
+            showToast('Signed out', 'info');
+          }}
+        />
+        <ToastBanner toast={toast} onDismiss={() => setToast(null)} />
+      </Suspense>
+    );
+  }
+
   return (
     <AppLayout
       activeSection={activeSection}
@@ -1797,8 +1934,11 @@ export function App() {
       onSearchChange={setSearchQuery}
       isAuthenticated={hasBackendAuth()}
       isDemoMode={demoActive && !hasBackendAuth()}
+      adminMode={adminMode}
+      onToggleAdminMode={() => setAdminMode((v) => !v)}
       onGoogleSignIn={handleGoogleSignIn}
       onSignOut={() => {
+        setAdminMode(false);
         endSession();
         clearAllUserState();
         navigate('home', undefined, true);

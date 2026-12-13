@@ -264,17 +264,26 @@ export function mapBackendReport(raw: any): ModerationReport {
     PENDING: 'Pending',
     REVIEWED: 'Reviewed',
     RESOLVED: 'Resolved',
+    ESCALATED: 'Escalated',
     DISMISSED: 'Dismissed',
   };
   return {
     id: raw.id,
-    targetType: (raw.targetType === 'Resource' ? 'Resource' : 'Post') as ModerationReport['targetType'],
+    targetType: (raw.targetType || 'Post') as ModerationReport['targetType'],
     targetId: raw.targetId,
     targetSnippet: raw.snippet || '',
     reason: raw.reason || '',
     reportedAt: formatTimeLabel(raw.createdAt),
     status: statusMap[String(raw.status || 'PENDING').toUpperCase()] || 'Pending',
     isAnonymousTarget: false,
+    severity: raw.severity || 'MEDIUM',
+    communityId: raw.communityId ?? null,
+    reportedUserId: raw.reportedUserId ?? null,
+    assignedAdminId: raw.assignedAdminId ?? null,
+    resolvedById: raw.resolvedById ?? null,
+    resolutionAction: raw.resolutionAction ?? null,
+    resolutionReason: raw.resolutionReason ?? null,
+    resolvedAt: raw.resolvedAt ?? null,
   };
 }
 
@@ -328,5 +337,6 @@ export function mapBackendUser(raw: any): UserProfile {
     skills: Array.isArray(raw.skills) ? raw.skills : [],
     discoverable: raw.discoverable ?? true,
     defaultAnonymous: Boolean(raw.defaultAnonymous),
+    displayNameChangeCount: Number(raw.displayNameChangeCount ?? 0),
   };
 }

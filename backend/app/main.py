@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.exc import IntegrityError, OperationalError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from app.api.routes import admin, auth, communities, events, fun_zone, media, posts, study, users
+from app.api.routes import admin, auth, communities, events, fun_zone, media, posts, reports, study, users
 from app.core.config import get_settings
 from app.database.session import check_database_readiness, get_session_factory
 from app.integrations.realtime.socketio_server import sio
@@ -167,6 +167,7 @@ def create_fastapi_app() -> FastAPI:
     app.include_router(events.router)
     app.include_router(fun_zone.router)
     app.include_router(media.router)
+    app.include_router(reports.router)
     app.include_router(admin.router)
 
     return app

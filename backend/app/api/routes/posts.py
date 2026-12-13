@@ -39,6 +39,7 @@ from app.recommendations.ranker import (
 from app.security.jwt import AuthPayload
 from app.security.rbac import get_current_user
 from app.security.sanitize import clean_name, clean_text, require_text, validate_https_url
+from app.services.notifications import emit_report_notifications, notify_staff_on_new_report
 
 router = APIRouter(prefix="/api/posts", tags=["Posts"])
 
@@ -962,7 +963,7 @@ def react_to_post(
 
 
 @router.post("/{post_id}/report", status_code=status.HTTP_201_CREATED, dependencies=[Depends(report_rate_limiter)])
-def report_post(
+async def report_post(
     post_id: str,
     body: ReportRequest,
     auth: AuthPayload = Depends(get_current_user),
@@ -976,17 +977,23 @@ def report_post(
         targetId=post.id,
         snippet=post.content[:120],
         reason=body.reason,
+        communityId=post.communityId,
+        reportedUserId=post.authorId,
     )
     db.add(report)
     try:
-        db.commit()
-        db.refresh(report)
+        db.flush()
     except IntegrityError:
         db.rollback()
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="You have already reported this post.",
         )
+
+    recipient_ids = notify_staff_on_new_report(db, report)
+    db.commit()
+    db.refresh(report)
+    await emit_report_notifications(report, recipient_ids)
 
     return {"report": {"id": report.id, "status": report.status.value}}
 

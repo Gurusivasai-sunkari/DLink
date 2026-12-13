@@ -378,13 +378,98 @@ export interface AppNotification {
 
 export interface ModerationReport {
   id: string;
-  targetType: 'Post' | 'Comment' | 'Message' | 'Resource' | 'User';
+  targetType: 'Post' | 'Comment' | 'Message' | 'CommunityMessage' | 'Resource' | 'User';
   targetId: string;
   targetSnippet: string;
   reason: string;
   reportedAt: string;
-  status: 'Pending' | 'Reviewed' | 'Resolved' | 'Dismissed';
+  status: 'Pending' | 'Reviewed' | 'Resolved' | 'Escalated' | 'Dismissed';
   isAnonymousTarget: boolean;
+  severity?: 'LOW' | 'MEDIUM' | 'HIGH';
+  communityId?: string | null;
+  reportedUserId?: string | null;
+  assignedAdminId?: string | null;
+  resolvedById?: string | null;
+  resolutionAction?: string | null;
+  resolutionReason?: string | null;
+  resolvedAt?: string | null;
+}
+
+export interface DisplayNameRequest {
+  id: string;
+  userId: string;
+  userHandle?: string | null;
+  registrationNumber?: string | null;
+  previousName: string;
+  requestedName: string;
+  reason: string;
+  status: 'PENDING' | 'APPROVED' | 'REJECTED';
+  decisionReason?: string | null;
+  createdAt: string;
+  reviewedAt?: string | null;
+}
+
+export interface PinkSlip {
+  id: string;
+  userId: string;
+  userName?: string;
+  userRegNo?: string | null;
+  userSuspended?: boolean;
+  issuedById: string;
+  issuedByName?: string;
+  slipNumber: 1 | 2;
+  reason: string;
+  status: 'ACTIVE' | 'EXPIRED' | 'REVERSED';
+  reportId?: string | null;
+  reversedReason?: string | null;
+  createdAt: string;
+}
+
+export interface PlatformAnnouncement {
+  id: string;
+  title: string;
+  content: string;
+  communityId?: string | null;
+  authorName?: string;
+  status: 'DRAFT' | 'PUBLISHED' | 'ARCHIVED';
+  publishedAt?: string | null;
+  createdAt: string;
+}
+
+export interface GovernanceOverview {
+  pendingReports: number;
+  escalatedReports: number;
+  resolvedReports: number;
+  activeAdmins: number;
+  activeModerators: number;
+  pendingDisplayNameRequests: number;
+  activePinkSlips: number;
+  pendingAppeals: number;
+  dictionaryCount: number;
+  recentActions: {
+    id: string;
+    adminName: string;
+    action: string;
+    details: string;
+    createdAt: string;
+  }[];
+}
+
+export interface StaffAccount {
+  id: string;
+  displayName: string;
+  registrationNumber?: string | null;
+  department: string;
+  role: string;
+  isSuspended: boolean;
+  hasPortalPassword: boolean;
+  createdAt: string;
+  updatedAt: string;
+  assignedCommunities: {
+    communityId: string;
+    communityName: string;
+    role: string;
+  }[];
 }
 
 export interface UserAppeal {
@@ -422,4 +507,5 @@ export interface UserProfile {
   skills: string[];
   discoverable: boolean;
   defaultAnonymous: boolean;
+  displayNameChangeCount?: number;
 }

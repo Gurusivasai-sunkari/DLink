@@ -118,6 +118,7 @@ def _serialize_self_user(user: User) -> dict:
         "termsAcceptedVersion": user.termsAcceptedVersion,
         "termsAcceptedAt": user.termsAcceptedAt.isoformat() if user.termsAcceptedAt else None,
         "defaultAnonymous": user.defaultAnonymous,
+        "displayNameChangeCount": user.displayNameChangeCount,
         "discoverable": user.discoverable,
     }
 

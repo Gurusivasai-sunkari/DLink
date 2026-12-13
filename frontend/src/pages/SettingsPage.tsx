@@ -8,6 +8,7 @@ import {
   VenetianMask,
 } from 'lucide-react';
 import type { PublicAuthor, UserProfile } from '../types';
+import { apiClient, isBackendConfigured } from '../services/api';
 import { cn } from '../utils/cn';
 
 const AVAILABLE_INTERESTS = [
@@ -45,6 +46,50 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const [appealSubmitting, setAppealSubmitting] = useState(false);
   const [appealError, setAppealError] = useState<string | null>(null);
   const [appealSuccess, setAppealSuccess] = useState(false);
+
+  const [requestedName, setRequestedName] = useState(user.displayName);
+  const [nameChangeReason, setNameChangeReason] = useState('');
+  const [nameFeedback, setNameFeedback] = useState<string | null>(null);
+  const [nameError, setNameError] = useState<string | null>(null);
+  const usedNameChanges = user.displayNameChangeCount ?? 0;
+  const freeRemaining = Math.max(0, 3 - usedNameChanges);
+
+  const handleDisplayNameSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setNameFeedback(null);
+    setNameError(null);
+    const trimmed = requestedName.trim();
+    if (trimmed.length < 2) {
+      setNameError('Display name must be at least 2 characters.');
+      return;
+    }
+    if (trimmed === user.displayName) {
+      setNameError('Enter a different display name.');
+      return;
+    }
+    if (freeRemaining > 0) {
+      onUpdateProfile({
+        ...user,
+        displayName: trimmed,
+        displayNameChangeCount: usedNameChanges + 1,
+      });
+      setNameFeedback(`Display name updated (${freeRemaining - 1} free changes remaining).`);
+      return;
+    }
+    if (nameChangeReason.trim().length < 5) {
+      setNameError('Free allowance exhausted. Please provide a reason (min 5 characters) for Admin approval.');
+      return;
+    }
+    if (isBackendConfigured()) {
+      try {
+        await apiClient.submitDisplayNameRequest(trimmed, nameChangeReason.trim());
+        setNameChangeReason('');
+        setNameFeedback('Display name change request submitted for Admin review.');
+      } catch (err) {
+        setNameError(err instanceof Error ? err.message : 'Unable to submit request.');
+      }
+    }
+  };
 
   const handleAppealSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -142,6 +187,44 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               {user.discoverable ? 'Discoverable' : 'Hidden'}
             </button>
           </div>
+
+          <form onSubmit={handleDisplayNameSubmit} className="rounded-xl border border-[#EFEFF4] bg-[#F5F2EC] p-3.5 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-xs font-bold text-[#20211F]">Display Name</p>
+              <span className="text-[11px] font-semibold text-[#526457]">
+                {freeRemaining > 0
+                  ? `${freeRemaining} of 3 free changes left`
+                  : 'Approval required (3 free changes used)'}
+              </span>
+            </div>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                type="text"
+                value={requestedName}
+                onChange={(e) => setRequestedName(e.target.value)}
+                className="flex-1 rounded-lg border border-[#E7E3DC] bg-white px-3 py-1.5 text-xs"
+                minLength={2}
+                maxLength={80}
+              />
+              <button
+                type="submit"
+                className="rounded-lg bg-[#20211F] px-3.5 py-1.5 text-xs font-semibold text-white"
+              >
+                {freeRemaining > 0 ? 'Update Name' : 'Request Approval'}
+              </button>
+            </div>
+            {freeRemaining === 0 && (
+              <input
+                type="text"
+                value={nameChangeReason}
+                onChange={(e) => setNameChangeReason(e.target.value)}
+                placeholder="Reason for 4th+ display name change..."
+                className="w-full rounded-lg border border-[#E7E3DC] bg-white px-3 py-1.5 text-xs"
+              />
+            )}
+            {nameError && <p className="text-[11px] text-rose-600">{nameError}</p>}
+            {nameFeedback && <p className="text-[11px] text-emerald-700">{nameFeedback}</p>}
+          </form>
         </div>
       </section>
 

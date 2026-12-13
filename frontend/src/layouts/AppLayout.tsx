@@ -15,7 +15,7 @@ import type { NavSection, UserProfile } from '../types';
 import { DLinkLogo } from '../components/DLinkLogo';
 import GooeySearch from '../components/ui/GooeySearch';
 import { GlassProfileMenu } from '../components/ui/GlassProfileMenu';
-import { isAdminRole } from '../features/auth/roleAccess';
+import { isPureAdminRole, isSuperAdminRole } from '../features/auth/roleAccess';
 import { cn } from '../utils/cn';
 
 interface PrimaryNavItem {
@@ -47,6 +47,8 @@ interface AppLayoutProps {
   isDemoMode?: boolean;
   onGoogleSignIn?: (idToken: string) => Promise<void> | void;
   onSignOut?: () => void;
+  adminMode?: boolean;
+  onToggleAdminMode?: () => void;
   children: React.ReactNode;
 }
 
@@ -62,6 +64,8 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
   isDemoMode = false,
   onGoogleSignIn,
   onSignOut,
+  adminMode = false,
+  onToggleAdminMode,
   children,
 }) => {
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
@@ -80,7 +84,8 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
     return () => mq.removeEventListener('change', sync);
   }, []);
 
-  const isStaff = isAdminRole(user.role);
+  const showAdminShield = isPureAdminRole(user.role);
+  const isSuperAdmin = isSuperAdminRole(user.role);
 
   useEffect(() => {
     if (!profileMenuOpen) return;
@@ -210,7 +215,25 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
               )}
             </button>
 
-            {isStaff && (
+            {showAdminShield && (
+              <button
+                type="button"
+                onClick={() => onToggleAdminMode?.()}
+                aria-pressed={adminMode}
+                className={cn(
+                  'flex h-9 w-9 items-center justify-center rounded-xl border transition focus:outline-none focus-visible:ring-2 focus-visible:ring-[#526457]',
+                  adminMode
+                    ? 'border-[#20211F] bg-[#20211F] text-white shadow-xs'
+                    : 'border-[#E7E3DC] bg-white text-[#526457] hover:bg-[#EDF1EE]'
+                )}
+                aria-label={adminMode ? 'Deactivate Admin Mode' : 'Activate Admin Mode'}
+                title={adminMode ? 'Admin Mode Active — Click to deactivate' : 'Activate Admin Mode'}
+              >
+                <Shield className="h-[18px] w-[18px]" strokeWidth={2} />
+              </button>
+            )}
+
+            {isSuperAdmin && (
               <button
                 type="button"
                 onClick={() => handleNavClick('admin')}
@@ -220,8 +243,8 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
                     ? 'bg-[#20211F] text-white shadow-xs'
                     : 'bg-[#EDF1EE] text-[#526457] hover:bg-[#DFE7E1]'
                 )}
-                aria-label="Admin Workspace"
-                title="Admin Workspace"
+                aria-label="Super Admin Console"
+                title="Super Admin Governance Console"
               >
                 <Shield className="h-[18px] w-[18px]" strokeWidth={2} />
               </button>
@@ -270,6 +293,36 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
           </div>
         </div>
       </header>
+
+      {showAdminShield && adminMode && (
+        <div className="border-b border-[#D4CFC5] bg-[#20211F] text-white">
+          <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-2 px-4 py-2 text-xs">
+            <div className="flex items-center gap-2">
+              <span className="inline-flex h-2 w-2 rounded-full bg-emerald-400" />
+              <span className="font-semibold">Admin Mode Active</span>
+              <span className="hidden sm:inline text-slate-300">
+                Contextual moderation controls are visible across feeds, comments, and community chats.
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => handleNavClick('admin')}
+                className="rounded-lg bg-[#526457] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#435347] transition"
+              >
+                Admin Operations
+              </button>
+              <button
+                type="button"
+                onClick={() => onToggleAdminMode?.()}
+                className="rounded-lg border border-slate-600 px-2.5 py-1 text-[11px] font-semibold text-slate-200 hover:bg-slate-800 transition"
+              >
+                Exit Admin Mode
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Responsive Shell: Compact Desktop Sidebar + Spacious Mobile-First Content */}
       <div className="mx-auto flex w-full max-w-5xl flex-1 gap-6 px-4 pt-4 pb-24 lg:py-6">

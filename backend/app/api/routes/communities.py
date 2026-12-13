@@ -126,7 +126,9 @@ def _is_portal_admin(role: UserRole) -> bool:
 
 
 def _is_portal_staff(role: UserRole) -> bool:
-    return role in {UserRole.ADMIN, UserRole.SUPER_ADMIN, UserRole.MODERATOR}
+    # Only global ADMIN / SUPER_ADMIN have cross-community portal bypass.
+    # MODERATOR must be explicitly assigned to a community via CommunityMember.
+    return role in {UserRole.ADMIN, UserRole.SUPER_ADMIN}
 
 
 def _safe_member_payload(member: CommunityMember) -> dict:
@@ -865,15 +867,17 @@ def react_community_message(
 def delete_community_message(
     community_id: str,
     message_id: str,
+    reason: str = Query(default="Inappropriate chat message", max_length=300),
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    if auth.role == UserRole.COMMUNITY_MODERATOR:
+    if auth.role in {UserRole.COMMUNITY_MODERATOR, UserRole.MODERATOR}:
         mod_membership = (
             db.query(CommunityMember)
             .filter(
                 CommunityMember.communityId == community_id,
                 CommunityMember.userId == auth.user_id,
+                CommunityMember.status == "JOINED",
                 CommunityMember.isModerator.is_(True),
             )
             .first()
@@ -881,7 +885,7 @@ def delete_community_message(
         if mod_membership is None:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail="Community moderator privileges are restricted to assigned communities.",
+                detail="Moderator privileges are restricted to explicitly assigned communities.",
             )
 
     msg = (
@@ -895,13 +899,21 @@ def delete_community_message(
     if msg is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Message not found.")
 
+    clean_reason = clean_text(reason, max_length=300) or "Inappropriate chat message"
     msg.moderationStatus = ModerationStatus.REMOVED
     db.add(
         AuditLog(
             adminId=auth.user_id,
             action="MESSAGE_REMOVED",
             targetId=message_id,
-            details="Removed community chat message",
+            details=f"Removed chat message in community {community_id}: {clean_reason}",
+            metadataJson={
+                "moderatorId": auth.user_id,
+                "communityId": community_id,
+                "messageId": message_id,
+                "reason": clean_reason,
+                "originalContentRef": (msg.text or "")[:160],
+            },
         )
     )
     db.commit()

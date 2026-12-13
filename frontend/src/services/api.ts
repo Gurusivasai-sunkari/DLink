@@ -6,12 +6,17 @@ import type {
   Community,
   CommunityMember,
   CommunityMessage,
+  DisplayNameRequest,
   ForYouHighlight,
+  GovernanceOverview,
   ModerationKeyword,
   ModerationReport,
   ModerationStatus,
   OpenMicEntry,
+  PinkSlip,
+  PlatformAnnouncement,
   ReactionType,
+  StaffAccount,
   StudyDoubt,
   StudyNote,
   UserAppeal,
@@ -590,25 +595,135 @@ export const apiClient = {
     const qs = search ? `?q=${encodeURIComponent(search)}` : '';
     return request<{ students: UserProfile[] }>(`/api/admin/students${qs}`);
   },
-  changeStudentRole(studentId: string, role: UserRole) {
+  changeStudentRole(studentId: string, role: UserRole, reason?: string, temporaryPassword?: string) {
     return request<{ user: UserProfile }>(`/api/admin/students/${encodeURIComponent(studentId)}/role`, {
       method: 'PATCH',
-      body: JSON.stringify({ role: role.toUpperCase() }),
+      body: JSON.stringify({
+        role: role.toUpperCase(),
+        ...(reason ? { reason } : {}),
+        ...(temporaryPassword ? { temporaryPassword } : {}),
+      }),
     });
   },
-  toggleSuspendStudent(studentId: string, suspend: boolean) {
+  toggleSuspendStudent(studentId: string, suspend: boolean, reason?: string) {
     return request<{ user: { id: string; isSuspended: boolean } }>(
       `/api/admin/students/${encodeURIComponent(studentId)}/suspend`,
-      { method: 'PATCH', body: JSON.stringify({ suspend }) }
+      { method: 'PATCH', body: JSON.stringify({ suspend, ...(reason ? { reason } : {}) }) }
     );
   },
   listReports() {
     return request<{ reports: ModerationReport[] }>('/api/admin/reports');
   },
-  updateReportStatus(reportId: string, status: 'REVIEWED' | 'RESOLVED' | 'DISMISSED') {
+  createReport(
+    targetType: 'Post' | 'Comment' | 'CommunityMessage' | 'User',
+    targetId: string,
+    reason: string,
+    severity: 'LOW' | 'MEDIUM' | 'HIGH' = 'MEDIUM'
+  ) {
+    return request<{ report: { id: string; status: string } }>('/api/reports', {
+      method: 'POST',
+      body: JSON.stringify({ targetType, targetId, reason, severity }),
+    });
+  },
+  updateReportStatus(
+    reportId: string,
+    status: 'REVIEWED' | 'RESOLVED' | 'ESCALATED' | 'DISMISSED',
+    reason?: string,
+    action?: string
+  ) {
     return request<{ report: ModerationReport }>(`/api/admin/reports/${encodeURIComponent(reportId)}`, {
       method: 'PATCH',
-      body: JSON.stringify({ status }),
+      body: JSON.stringify({ status, ...(reason ? { reason } : {}), ...(action ? { action } : {}) }),
+    });
+  },
+  overrideReport(reportId: string, status: 'REVIEWED' | 'RESOLVED' | 'DISMISSED', reason: string) {
+    return request<{ report: { id: string; status: string } }>(
+      `/api/admin/reports/${encodeURIComponent(reportId)}/override`,
+      { method: 'POST', body: JSON.stringify({ status, reason }) }
+    );
+  },
+  restorePost(postId: string, reason: string) {
+    return request<{ post: { id: string; moderationStatus: string } }>(
+      `/api/admin/posts/${encodeURIComponent(postId)}/restore`,
+      { method: 'PATCH', body: JSON.stringify({ reason }) }
+    );
+  },
+  adminRemoveComment(commentId: string, reason: string) {
+    return request<{ ok: boolean }>(
+      `/api/admin/comments/${encodeURIComponent(commentId)}?reason=${encodeURIComponent(reason)}`,
+      { method: 'DELETE' }
+    );
+  },
+  getGovernanceOverview() {
+    return request<GovernanceOverview>('/api/admin/governance/overview');
+  },
+  listStaffAccounts() {
+    return request<{ staff: StaffAccount[] }>('/api/admin/staff');
+  },
+  listPinkSlips() {
+    return request<{ pinkSlips: PinkSlip[] }>('/api/admin/pink-slips');
+  },
+  issuePinkSlip(userId: string, slipNumber: 1 | 2, reason: string, reportId?: string) {
+    return request<{ pinkSlip: PinkSlip }>('/api/admin/pink-slips', {
+      method: 'POST',
+      body: JSON.stringify({ userId, slipNumber, reason, ...(reportId ? { reportId } : {}) }),
+    });
+  },
+  reversePinkSlip(slipId: string, reason: string) {
+    return request<{ ok: boolean }>(`/api/admin/pink-slips/${encodeURIComponent(slipId)}/reverse`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    });
+  },
+  listAdminDisplayNameRequests(status?: string) {
+    const qs = status ? `?status=${encodeURIComponent(status)}` : '';
+    return request<{ requests: DisplayNameRequest[] }>(`/api/admin/display-name-requests${qs}`);
+  },
+  reviewDisplayNameRequest(reqId: string, status: 'APPROVED' | 'REJECTED', decisionReason: string) {
+    return request<{ request: DisplayNameRequest }>(
+      `/api/admin/display-name-requests/${encodeURIComponent(reqId)}`,
+      { method: 'PATCH', body: JSON.stringify({ status, decisionReason }) }
+    );
+  },
+  listMyDisplayNameRequests() {
+    return request<{ requests: DisplayNameRequest[] }>('/api/users/display-name-requests');
+  },
+  submitDisplayNameRequest(requestedName: string, reason: string) {
+    return request<{ request: DisplayNameRequest }>('/api/users/display-name-requests', {
+      method: 'POST',
+      body: JSON.stringify({ requestedName, reason }),
+    });
+  },
+  listAnnouncements() {
+    return request<{ announcements: PlatformAnnouncement[] }>('/api/admin/announcements');
+  },
+  createAnnouncement(payload: {
+    title: string;
+    content: string;
+    communityId?: string;
+    status?: 'DRAFT' | 'PUBLISHED' | 'ARCHIVED';
+  }) {
+    return request<{ announcement: PlatformAnnouncement }>('/api/admin/announcements', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  updateAnnouncement(
+    annId: string,
+    payload: { title?: string; content?: string; status?: 'DRAFT' | 'PUBLISHED' | 'ARCHIVED' }
+  ) {
+    return request<{ announcement: PlatformAnnouncement }>(`/api/admin/announcements/${encodeURIComponent(annId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  },
+  getGovernanceSettings() {
+    return request<{ settings: Record<string, unknown> }>('/api/admin/governance/settings');
+  },
+  updateGovernanceSettings(settings: Record<string, unknown>) {
+    return request<{ ok: boolean }>('/api/admin/governance/settings', {
+      method: 'PATCH',
+      body: JSON.stringify({ settings }),
     });
   },
   getModerationQueue() {

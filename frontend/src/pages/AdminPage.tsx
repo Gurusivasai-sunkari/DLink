@@ -308,14 +308,16 @@ export const AdminPage: React.FC<AdminPageProps> = ({
       {/* Admin Tabs */}
       <div className="flex gap-1.5 overflow-x-auto no-scrollbar pb-1">
         {[
-          { id: 'queue' as const, label: `Moderation (${pendingReviewPosts.length + pendingCount})` },
-          { id: 'communities' as const, label: `Communities (${adminCommunities.length || communities.length})` },
-          { id: 'students' as const, label: `Students & Roles (${students.length})` },
-          { id: 'dictionary' as const, label: `Dictionary (${keywords.length})` },
-          { id: 'appeals' as const, label: `Appeals (${appeals.length})` },
-          { id: 'audit' as const, label: `Audit Logs (${auditLogs.length})` },
-          { id: 'announcements' as const, label: 'Announcements' },
-        ].map((t) => (
+          { id: 'queue' as const, label: `Moderation (${pendingReviewPosts.length + pendingCount})`, show: true },
+          { id: 'communities' as const, label: `Communities (${adminCommunities.length || communities.length})`, show: true },
+          { id: 'students' as const, label: isSuperAdmin ? `Students & Roles (${students.length})` : `Students & Pink Slips (${students.length})`, show: true },
+          { id: 'dictionary' as const, label: `Dictionary (${keywords.length})`, show: isSuperAdmin },
+          { id: 'appeals' as const, label: `Appeals (${appeals.length})`, show: true },
+          { id: 'audit' as const, label: `Audit Logs (${auditLogs.length})`, show: isSuperAdmin },
+          { id: 'announcements' as const, label: 'Announcements', show: true },
+        ]
+          .filter((t) => t.show)
+          .map((t) => (
           <button
             key={t.id}
             type="button"
@@ -436,6 +438,13 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                     className="rounded-lg border border-[#E7E3DC] px-3 py-1.5 text-xs font-semibold text-[#55544E] hover:bg-slate-50"
                   >
                     Restore / Dismiss
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onUpdateReportStatus(rep.id, 'Escalated' as ModerationReport['status'])}
+                    className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-800 hover:bg-amber-100"
+                  >
+                    Escalate to Super Admin
                   </button>
                 </div>
               </div>
@@ -728,20 +737,39 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                     onClick={() => setSelectedStudent(stu)}
                     className="rounded-lg border border-[#E7E3DC] bg-[#F5F2EC] px-3 py-1.5 text-xs font-semibold text-[#20211F] hover:bg-slate-100"
                   >
-                    Manage
+                    {isSuperAdmin ? 'Manage' : 'Details'}
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => onToggleSuspendStudent(stu.id)}
-                    className={cn(
-                      'rounded-lg px-3 py-1.5 text-xs font-semibold',
-                      stu.isSuspended
-                        ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                        : 'bg-rose-50 text-rose-700 border border-rose-200'
-                    )}
-                  >
-                    {stu.isSuspended ? 'Unsuspend' : 'Suspend'}
-                  </button>
+                  {isSuperAdmin ? (
+                    <button
+                      type="button"
+                      onClick={() => onToggleSuspendStudent(stu.id)}
+                      className={cn(
+                        'rounded-lg px-3 py-1.5 text-xs font-semibold',
+                        stu.isSuspended
+                          ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                          : 'bg-rose-50 text-rose-700 border border-rose-200'
+                      )}
+                    >
+                      {stu.isSuspended ? 'Unsuspend' : 'Suspend'}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const reason = window.prompt(`Issue Pink Slip #1 warning to ${stu.displayName} — enter reason:`);
+                        if (!reason || reason.trim().length < 5) return;
+                        try {
+                          await apiClient.issuePinkSlip(stu.id, 1, reason.trim());
+                          window.alert(`Pink Slip #1 issued to ${stu.displayName}.`);
+                        } catch (err) {
+                          window.alert(err instanceof Error ? err.message : 'Unable to issue Pink Slip.');
+                        }
+                      }}
+                      className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-800 hover:bg-amber-100"
+                    >
+                      Issue Pink Slip
+                    </button>
+                  )}
                 </div>
               </div>
             ))}

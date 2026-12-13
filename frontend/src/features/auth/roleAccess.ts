@@ -15,8 +15,6 @@ const ALL_ROLES: UserRole[] = [
 ];
 
 const STAFF_ROLES: UserRole[] = [
-  'community_moderator',
-  'moderator',
   'admin',
   'super_admin',
 ];
@@ -44,12 +42,15 @@ export function canAccessSection(section: NavSection, role: UserRole): boolean {
 }
 
 export function isAdminRole(role: UserRole | undefined | null): boolean {
-  return (
-    role === 'super_admin' ||
-    role === 'admin' ||
-    role === 'moderator' ||
-    role === 'community_moderator'
-  );
+  return role === 'super_admin' || role === 'admin';
+}
+
+export function isPureAdminRole(role: UserRole | undefined | null): boolean {
+  return role === 'admin';
+}
+
+export function isModeratorRole(role: UserRole | undefined | null): boolean {
+  return role === 'moderator' || role === 'community_moderator';
 }
 
 export function isSuperAdminRole(role: UserRole | undefined | null): boolean {

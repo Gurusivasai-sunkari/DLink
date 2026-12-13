@@ -63,6 +63,7 @@ class User(Base):
     termsAcceptedAt: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     defaultAnonymous: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     discoverable: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    displayNameChangeCount: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     createdAt: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
     updatedAt: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False)
 
@@ -72,7 +73,11 @@ class User(Base):
     bookmarks: Mapped[list["Bookmark"]] = relationship(back_populates="user", cascade="all, delete-orphan")
     memberships: Mapped[list["CommunityMember"]] = relationship(back_populates="user", cascade="all, delete-orphan")
     messages: Mapped[list["CommunityMessage"]] = relationship(back_populates="author", cascade="all, delete-orphan")
-    reports: Mapped[list["Report"]] = relationship(back_populates="reporter", cascade="all, delete-orphan")
+    reports: Mapped[list["Report"]] = relationship(
+        back_populates="reporter",
+        cascade="all, delete-orphan",
+        foreign_keys="Report.reporterId",
+    )
     appeals: Mapped[list["Appeal"]] = relationship(back_populates="user", cascade="all, delete-orphan")
     auditLogs: Mapped[list["AuditLog"]] = relationship(back_populates="admin", cascade="all, delete-orphan")
     doubts: Mapped[list["StudyDoubt"]] = relationship(back_populates="author", cascade="all, delete-orphan")
@@ -303,10 +308,18 @@ class Report(Base):
     status: Mapped[ReportStatus] = mapped_column(
         Enum(ReportStatus, name="ReportStatus"), default=ReportStatus.PENDING, nullable=False
     )
+    severity: Mapped[str] = mapped_column(String(20), default="MEDIUM", nullable=False)
+    communityId: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    reportedUserId: Mapped[str | None] = mapped_column(ForeignKey("User.id", ondelete="SET NULL"), nullable=True)
+    assignedAdminId: Mapped[str | None] = mapped_column(ForeignKey("User.id", ondelete="SET NULL"), nullable=True)
+    resolvedById: Mapped[str | None] = mapped_column(ForeignKey("User.id", ondelete="SET NULL"), nullable=True)
+    resolutionAction: Mapped[str | None] = mapped_column(String(60), nullable=True)
+    resolutionReason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    resolvedAt: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     createdAt: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
     updatedAt: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False)
 
-    reporter: Mapped["User"] = relationship(back_populates="reports")
+    reporter: Mapped["User"] = relationship(back_populates="reports", foreign_keys=[reporterId])
 
     __table_args__ = (
         UniqueConstraint("reporterId", "targetType", "targetId", name="Report_reporterId_targetType_targetId_key"),
@@ -338,6 +351,7 @@ class AuditLog(Base):
     action: Mapped[str] = mapped_column(String(80), nullable=False)
     targetId: Mapped[str] = mapped_column(String(80), nullable=False)
     details: Mapped[str] = mapped_column(Text, nullable=False)
+    metadataJson: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     createdAt: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
 
     admin: Mapped["User"] = relationship(back_populates="auditLogs")
@@ -699,3 +713,79 @@ class CreativeEntryLike(Base):
         UniqueConstraint("entryId", "userId", name="CreativeEntryLike_entryId_userId_key"),
         Index("CreativeEntryLike_entryId_idx", "entryId"),
     )
+
+
+class DisplayNameRequest(Base):
+    __tablename__ = "DisplayNameRequest"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_id)
+    userId: Mapped[str] = mapped_column(ForeignKey("User.id", ondelete="CASCADE"), nullable=False)
+    previousName: Mapped[str] = mapped_column(String(120), nullable=False)
+    requestedName: Mapped[str] = mapped_column(String(120), nullable=False)
+    reason: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="PENDING", nullable=False)
+    reviewedById: Mapped[str | None] = mapped_column(ForeignKey("User.id", ondelete="SET NULL"), nullable=True)
+    decisionReason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    createdAt: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
+    reviewedAt: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    user: Mapped["User"] = relationship(foreign_keys=[userId])
+    reviewedBy: Mapped["User | None"] = relationship(foreign_keys=[reviewedById])
+
+    __table_args__ = (
+        Index("DisplayNameRequest_status_createdAt_idx", "status", "createdAt"),
+        Index("DisplayNameRequest_userId_idx", "userId"),
+    )
+
+
+class PinkSlip(Base):
+    __tablename__ = "PinkSlip"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_id)
+    userId: Mapped[str] = mapped_column(ForeignKey("User.id", ondelete="CASCADE"), nullable=False)
+    issuedById: Mapped[str] = mapped_column(ForeignKey("User.id", ondelete="CASCADE"), nullable=False)
+    slipNumber: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="ACTIVE", nullable=False)
+    reportId: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    expiresAt: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    reversedById: Mapped[str | None] = mapped_column(ForeignKey("User.id", ondelete="SET NULL"), nullable=True)
+    reversedReason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    reversedAt: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    createdAt: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
+
+    user: Mapped["User"] = relationship(foreign_keys=[userId])
+    issuedBy: Mapped["User"] = relationship(foreign_keys=[issuedById])
+    reversedBy: Mapped["User | None"] = relationship(foreign_keys=[reversedById])
+
+    __table_args__ = (
+        Index("PinkSlip_userId_status_idx", "userId", "status"),
+        Index("PinkSlip_createdAt_idx", "createdAt"),
+    )
+
+
+class Announcement(Base):
+    __tablename__ = "Announcement"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_id)
+    title: Mapped[str] = mapped_column(String(180), nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    communityId: Mapped[str | None] = mapped_column(ForeignKey("Community.id", ondelete="SET NULL"), nullable=True)
+    authorId: Mapped[str] = mapped_column(ForeignKey("User.id", ondelete="CASCADE"), nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="PUBLISHED", nullable=False)
+    publishedAt: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    createdAt: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
+    updatedAt: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False)
+
+    author: Mapped["User"] = relationship(foreign_keys=[authorId])
+
+    __table_args__ = (Index("Announcement_status_createdAt_idx", "status", "createdAt"),)
+
+
+class GovernanceSetting(Base):
+    __tablename__ = "GovernanceSetting"
+
+    key: Mapped[str] = mapped_column(String(80), primary_key=True)
+    valueJson: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    updatedById: Mapped[str | None] = mapped_column(ForeignKey("User.id", ondelete="SET NULL"), nullable=True)
+    updatedAt: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False)
