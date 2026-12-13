@@ -3,6 +3,7 @@ import {
   ArrowRight,
   ChevronDown,
   ChevronUp,
+  Gamepad2,
   MessageSquare,
   Sparkles,
   Swords,
@@ -20,7 +21,7 @@ export const HaveFunWidget: React.FC<HaveFunWidgetProps> = ({
 }) => {
   const [expanded, setExpanded] = useState(false);
   const [qotdPrompt, setQotdPrompt] = useState(
-    "8:00 AM lecture with 74% attendance vs. 2 extra hours of sleep — what's your move?"
+    "What's one unwritten campus rule every fresher learns in Week 1?"
   );
   const [qotdAnswers] = useLocalStorage<Array<{ id: string }>>(
     'dlink_v1_qotd_home',
@@ -39,8 +40,8 @@ export const HaveFunWidget: React.FC<HaveFunWidgetProps> = ({
     {
       id: 'b-1',
       title: 'Which is better?',
-      left: { label: 'Morning Labs (8:30 AM)', votes: 134 },
-      right: { label: 'Afternoon Labs (2:00 PM)', votes: 187 },
+      left: { label: 'Morning Labs (8:30 AM)', votes: 68 },
+      right: { label: 'Afternoon Labs (2:00 PM)', votes: 214 },
     },
   ]);
 
@@ -81,34 +82,41 @@ export const HaveFunWidget: React.FC<HaveFunWidgetProps> = ({
   const rightPct = 100 - leftPct;
 
   return (
-    <section className="rounded-3xl border border-indigo-100/80 bg-white/95 backdrop-blur-md shadow-[0_4px_20px_-4px_rgba(99,102,241,0.1)] overflow-hidden transition-all duration-200">
+    <section className="rounded-3xl border border-[#E2DFD7] bg-[#FDFCFA] shadow-[0_10px_28px_-8px_rgba(99,102,241,0.22)] overflow-hidden transition-all duration-200">
       <button
         type="button"
         onClick={() => setExpanded((v) => !v)}
         aria-expanded={expanded}
-        className="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left bg-gradient-to-r from-indigo-50/70 via-purple-50/50 to-pink-50/60 hover:from-indigo-50 hover:via-purple-50 hover:to-pink-50 transition-all duration-200 active:scale-[0.99] cursor-pointer"
+        className="relative flex w-full items-center justify-between gap-3 overflow-hidden bg-gradient-to-r from-indigo-600 via-fuchsia-600 to-orange-500 px-4 py-3.5 text-left text-white transition-all duration-200 active:scale-[0.99] cursor-pointer"
       >
-        <div className="flex items-center gap-3 min-w-0">
-          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-indigo-500 via-purple-500 to-pink-500 text-white shadow-sm">
-            <Sparkles className="h-4 w-4" />
+        {/* Subtle decorative floating icons */}
+        <Gamepad2
+          className="pointer-events-none absolute -right-2 -top-2 h-14 w-14 rotate-12 text-white/10"
+          aria-hidden="true"
+        />
+        <Sparkles
+          className="pointer-events-none absolute right-24 bottom-1 h-5 w-5 text-amber-200/40 animate-pulse"
+          aria-hidden="true"
+        />
+
+        <div className="relative z-10 flex items-center gap-3 min-w-0">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-white/20 backdrop-blur-md border border-white/30 text-white shadow-inner">
+            <Gamepad2 className="h-5 w-5" />
           </div>
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <span className="font-display text-sm sm:text-base font-bold tracking-tight text-slate-900">
-                Let&apos;s Have Fun
+          <div className="min-w-0 space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-display text-sm sm:text-base font-extrabold tracking-tight text-white">
+                Let&apos;s Have Fun ⚡
               </span>
-              <span className="inline-flex items-center gap-1 rounded-full bg-indigo-100/80 px-2 py-0.5 text-[10px] font-semibold text-indigo-700">
-                <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                Live
+              <span className="inline-flex items-center gap-1 rounded-full bg-white/20 backdrop-blur-md border border-white/30 px-2.5 py-0.5 text-[10px] font-bold text-white shadow-xs">
+                <span className="h-1.5 w-1.5 rounded-full bg-amber-300 animate-pulse" />
+                Vote &amp; Drop • 99+ Active
               </span>
             </div>
-            <p className="text-[11px] sm:text-xs text-slate-500 truncate">
-              Question of the Day &amp; Campus Battle • Tap to open
-            </p>
           </div>
         </div>
 
-        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-indigo-100 bg-white text-indigo-600 shadow-xs">
+        <span className="relative z-10 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-white/20 backdrop-blur-md border border-white/30 text-white shadow-xs">
           {expanded ? (
             <ChevronUp className="h-4 w-4" />
           ) : (
@@ -118,56 +126,56 @@ export const HaveFunWidget: React.FC<HaveFunWidgetProps> = ({
       </button>
 
       {expanded && (
-        <div className="border-t border-slate-100 p-3 space-y-2.5 bg-white/80 animate-fade-up">
-          {/* Item 1: Question of the Day */}
+        <div className="border-t border-[#E2DFD7] p-3 space-y-2.5 bg-[#FDFCFA]/95 backdrop-blur-md animate-fade-up">
+          {/* Preview 1: Question of the Day */}
           <button
             type="button"
             onClick={onNavigateFunZone}
-            className="block w-full rounded-2xl border border-indigo-100/80 bg-gradient-to-br from-indigo-50/70 via-purple-50/50 to-pink-50/50 p-3.5 text-left hover:border-indigo-200 hover:shadow-sm active:scale-[0.99] transition-all duration-200 cursor-pointer space-y-2"
+            className="block w-full rounded-2xl border border-[#E2DFD7] bg-[#F3F1EC]/70 p-3.5 text-left hover:border-indigo-300 hover:bg-indigo-50/40 active:scale-[0.99] transition-all duration-200 cursor-pointer space-y-1.5"
           >
             <div className="flex items-center justify-between gap-2">
               <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-indigo-600">
                 <MessageSquare className="h-3.5 w-3.5" />
                 Question of the Day
               </span>
-              <span className="rounded-full bg-white border border-indigo-100 px-2.5 py-0.5 text-[11px] font-semibold text-indigo-700 shadow-2xs">
+              <span className="rounded-full bg-[#FDFCFA] border border-[#E2DFD7] px-2.5 py-0.5 text-[11px] font-semibold text-[#111827]">
                 {qotdCount} {qotdCount === 1 ? 'response' : 'responses'}
               </span>
             </div>
             <div className="flex items-center justify-between gap-3">
-              <p className="font-display text-xs sm:text-sm font-semibold text-slate-900 leading-snug">
+              <p className="font-display text-xs sm:text-sm font-bold text-[#111827] leading-snug">
                 {qotdPrompt}
               </p>
-              <ArrowRight className="h-4 w-4 shrink-0 text-indigo-500" />
+              <ArrowRight className="h-4 w-4 shrink-0 text-indigo-600" />
             </div>
           </button>
 
-          {/* Item 2: Campus Battle */}
+          {/* Preview 2: Active Campus Battle */}
           <button
             type="button"
             onClick={onNavigateFunZone}
-            className="block w-full rounded-2xl border border-slate-100 bg-gradient-to-br from-violet-50/60 via-white to-sky-50/70 p-3.5 text-left hover:border-indigo-200 hover:shadow-sm active:scale-[0.99] transition-all duration-200 cursor-pointer space-y-2.5"
+            className="block w-full rounded-2xl border border-[#E2DFD7] bg-[#F3F1EC]/70 p-3.5 text-left hover:border-purple-300 hover:bg-purple-50/40 active:scale-[0.99] transition-all duration-200 cursor-pointer space-y-2"
           >
             <div className="flex items-center justify-between gap-2">
               <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-purple-600">
                 <Swords className="h-3.5 w-3.5" />
                 Campus Battle
               </span>
-              <span className="rounded-full bg-white border border-slate-100 px-2.5 py-0.5 text-[11px] font-semibold text-slate-700 shadow-2xs">
-                {battleTotal} {battleTotal === 1 ? 'response' : 'responses'}
+              <span className="rounded-full bg-[#FDFCFA] border border-[#E2DFD7] px-2.5 py-0.5 text-[11px] font-semibold text-[#111827]">
+                {battleTotal} votes
               </span>
             </div>
 
             {featuredBattle ? (
               <div className="space-y-2">
-                <div className="flex items-center justify-between gap-2 text-xs font-semibold text-slate-900">
+                <div className="flex items-center justify-between gap-2 text-xs font-bold text-[#111827]">
                   <span className="truncate">{featuredBattle.left.label}</span>
-                  <span className="shrink-0 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-extrabold text-amber-700">
+                  <span className="shrink-0 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-extrabold text-amber-800">
                     VS
                   </span>
                   <span className="truncate text-right">{featuredBattle.right.label}</span>
                 </div>
-                <div className="flex h-2 w-full overflow-hidden rounded-full bg-slate-100">
+                <div className="flex h-2 w-full overflow-hidden rounded-full bg-[#E2DFD7]">
                   <div
                     className="h-full bg-gradient-to-r from-indigo-500 to-purple-500"
                     style={{ width: `${leftPct}%` }}
@@ -179,7 +187,7 @@ export const HaveFunWidget: React.FC<HaveFunWidgetProps> = ({
                 </div>
               </div>
             ) : (
-              <p className="text-xs font-semibold text-slate-800">
+              <p className="text-xs font-semibold text-[#111827]">
                 Open Fun Zone to vote in today&apos;s battle
               </p>
             )}

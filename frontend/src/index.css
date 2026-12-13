@@ -6,20 +6,20 @@
   --font-serif: "Fraunces", Georgia, serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
 
-  /* DLink Bright Pastel Glassmorphic Design System Tokens */
-  --color-dlink-canvas: #f8fafc;
-  --color-dlink-surface: #ffffff;
-  --color-dlink-subtle: #f1f5f9;
-  --color-dlink-border: #f1f5f9;
-  --color-dlink-ink: #0f172a;
-  --color-dlink-secondary: #475569;
-  --color-dlink-muted: #64748b;
+  /* DLink Warm Stone & Crisp Ink Design System Tokens */
+  --color-dlink-canvas: #f3f1ec;
+  --color-dlink-surface: #fdfcfa;
+  --color-dlink-subtle: #eae7e0;
+  --color-dlink-border: #e2dfd7;
+  --color-dlink-ink: #111827;
+  --color-dlink-secondary: #374151;
+  --color-dlink-muted: #6b7280;
   --color-dlink-primary: #6366f1;
-  --color-dlink-primary-hover: #7c3aed;
+  --color-dlink-primary-hover: #4f46e5;
   --color-dlink-primary-soft: #eef2ff;
   --color-dlink-teal: #0d9488;
   --color-dlink-indigo: #6366f1;
-  --color-dlink-anon: #0f172a;
+  --color-dlink-anon: #111827;
 }
 
 @layer base {
@@ -30,11 +30,8 @@
 
   body {
     font-family: var(--font-sans);
-    background:
-      radial-gradient(circle at 10% 8%, #f5f3ff 0%, transparent 45%),
-      radial-gradient(circle at 90% 14%, #fff8f3 0%, transparent 45%),
-      #f8fafc;
-    color: var(--color-dlink-ink);
+    background-color: #f3f1ec;
+    color: #111827;
     overflow-x: hidden;
     line-height: 1.5;
   }
