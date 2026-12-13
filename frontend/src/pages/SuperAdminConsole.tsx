@@ -2,10 +2,8 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   AlertTriangle,
   BookX,
-  CheckCircle2,
   ClipboardList,
   FileWarning,
-  KeyRound,
   LayoutDashboard,
   LogOut,
   Menu,
