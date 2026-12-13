@@ -157,8 +157,10 @@ export const HomePage: React.FC<HomePageProps> = ({
         </div>
       </nav>
 
-      {/* Expandable Let's Have Fun Accordion */}
-      <HaveFunWidget onNavigateFunZone={onNavigateFunZone} />
+      {/* Compact Let's Have Fun Expandable Bar (Strictly on "For You" tab) */}
+      {feedFilter === 'for_you' && (
+        <HaveFunWidget onNavigateFunZone={onNavigateFunZone} />
+      )}
 
       {/* Clean Campus Feed */}
       <div className="space-y-3.5">
