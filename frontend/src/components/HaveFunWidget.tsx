@@ -4,6 +4,7 @@ import {
   ChevronDown,
   ChevronUp,
   MessageSquare,
+  Sparkles,
   Swords,
 } from 'lucide-react';
 import { useLocalStorage } from '../hooks/useLocalStorage';
@@ -19,7 +20,7 @@ export const HaveFunWidget: React.FC<HaveFunWidgetProps> = ({
 }) => {
   const [expanded, setExpanded] = useState(false);
   const [qotdPrompt, setQotdPrompt] = useState(
-    'What campus spot or ritual makes your week better?'
+    "8:00 AM lecture with 74% attendance vs. 2 extra hours of sleep — what's your move?"
   );
   const [qotdAnswers] = useLocalStorage<Array<{ id: string }>>(
     'dlink_v1_qotd_home',
@@ -38,8 +39,8 @@ export const HaveFunWidget: React.FC<HaveFunWidgetProps> = ({
     {
       id: 'b-1',
       title: 'Which is better?',
-      left: { label: 'Morning Labs (8:30 AM)', votes: 68 },
-      right: { label: 'Afternoon Labs (2:00 PM)', votes: 214 },
+      left: { label: 'Morning Labs (8:30 AM)', votes: 134 },
+      right: { label: 'Afternoon Labs (2:00 PM)', votes: 187 },
     },
   ]);
 
@@ -80,34 +81,34 @@ export const HaveFunWidget: React.FC<HaveFunWidgetProps> = ({
   const rightPct = 100 - leftPct;
 
   return (
-    <section className="rounded-2xl border border-[#1E293B] bg-[#0F172A] text-white shadow-sm overflow-hidden transition-all">
+    <section className="rounded-3xl border border-indigo-100/80 bg-white/95 backdrop-blur-md shadow-[0_4px_20px_-4px_rgba(99,102,241,0.1)] overflow-hidden transition-all duration-200">
       <button
         type="button"
         onClick={() => setExpanded((v) => !v)}
         aria-expanded={expanded}
-        className="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left hover:bg-[#1E293B]/60 transition cursor-pointer"
+        className="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left bg-gradient-to-r from-indigo-50/70 via-purple-50/50 to-pink-50/60 hover:from-indigo-50 hover:via-purple-50 hover:to-pink-50 transition-all duration-200 active:scale-[0.99] cursor-pointer"
       >
         <div className="flex items-center gap-3 min-w-0">
-          <span className="relative flex h-2.5 w-2.5 shrink-0">
-            <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
-            <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-emerald-400" />
-          </span>
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-indigo-500 via-purple-500 to-pink-500 text-white shadow-sm">
+            <Sparkles className="h-4 w-4" />
+          </div>
           <div className="min-w-0">
             <div className="flex items-center gap-2">
-              <span className="font-display text-sm font-bold tracking-tight text-white">
-                Have Fun
+              <span className="font-display text-sm sm:text-base font-bold tracking-tight text-slate-900">
+                Let&apos;s Have Fun
               </span>
-              <span className="rounded-md bg-[#2563EB]/20 border border-[#2563EB]/40 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-[#60A5FA]">
+              <span className="inline-flex items-center gap-1 rounded-full bg-indigo-100/80 px-2 py-0.5 text-[10px] font-semibold text-indigo-700">
+                <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
                 Live
               </span>
             </div>
-            <p className="text-[11px] text-[#94A3B8] truncate">
-              Today&apos;s campus debate &amp; live drop • Tap to peek
+            <p className="text-[11px] sm:text-xs text-slate-500 truncate">
+              Question of the Day &amp; Campus Battle • Tap to open
             </p>
           </div>
         </div>
 
-        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[#334155] bg-[#1E293B] text-[#94A3B8]">
+        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-indigo-100 bg-white text-indigo-600 shadow-xs">
           {expanded ? (
             <ChevronUp className="h-4 w-4" />
           ) : (
@@ -117,68 +118,68 @@ export const HaveFunWidget: React.FC<HaveFunWidgetProps> = ({
       </button>
 
       {expanded && (
-        <div className="border-t border-[#1E293B] divide-y divide-[#1E293B] animate-fade-up">
+        <div className="border-t border-slate-100 p-3 space-y-2.5 bg-white/80 animate-fade-up">
           {/* Item 1: Question of the Day */}
           <button
             type="button"
             onClick={onNavigateFunZone}
-            className="block w-full p-4 text-left hover:bg-[#1E293B]/50 transition cursor-pointer space-y-2"
+            className="block w-full rounded-2xl border border-indigo-100/80 bg-gradient-to-br from-indigo-50/70 via-purple-50/50 to-pink-50/50 p-3.5 text-left hover:border-indigo-200 hover:shadow-sm active:scale-[0.99] transition-all duration-200 cursor-pointer space-y-2"
           >
             <div className="flex items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#06B6D4]">
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-indigo-600">
                 <MessageSquare className="h-3.5 w-3.5" />
                 Question of the Day
               </span>
-              <span className="rounded-md border border-[#334155] bg-[#1E293B] px-2 py-0.5 text-[11px] font-semibold text-[#E2E8F0]">
+              <span className="rounded-full bg-white border border-indigo-100 px-2.5 py-0.5 text-[11px] font-semibold text-indigo-700 shadow-2xs">
                 {qotdCount} {qotdCount === 1 ? 'response' : 'responses'}
               </span>
             </div>
             <div className="flex items-center justify-between gap-3">
-              <p className="font-display text-xs sm:text-sm font-semibold text-white leading-snug">
+              <p className="font-display text-xs sm:text-sm font-semibold text-slate-900 leading-snug">
                 {qotdPrompt}
               </p>
-              <ArrowRight className="h-4 w-4 shrink-0 text-[#94A3B8]" />
+              <ArrowRight className="h-4 w-4 shrink-0 text-indigo-500" />
             </div>
           </button>
 
-          {/* Item 2: Strictly ONLY 1 Featured Campus Battle */}
+          {/* Item 2: Campus Battle */}
           <button
             type="button"
             onClick={onNavigateFunZone}
-            className="block w-full p-4 text-left hover:bg-[#1E293B]/50 transition cursor-pointer space-y-2.5"
+            className="block w-full rounded-2xl border border-slate-100 bg-gradient-to-br from-violet-50/60 via-white to-sky-50/70 p-3.5 text-left hover:border-indigo-200 hover:shadow-sm active:scale-[0.99] transition-all duration-200 cursor-pointer space-y-2.5"
           >
             <div className="flex items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#F97316]">
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-purple-600">
                 <Swords className="h-3.5 w-3.5" />
                 Campus Battle
               </span>
-              {featuredBattle && (
-                <span className="text-[11px] font-medium text-[#94A3B8]">
-                  {battleTotal} votes
-                </span>
-              )}
+              <span className="rounded-full bg-white border border-slate-100 px-2.5 py-0.5 text-[11px] font-semibold text-slate-700 shadow-2xs">
+                {battleTotal} {battleTotal === 1 ? 'response' : 'responses'}
+              </span>
             </div>
 
             {featuredBattle ? (
               <div className="space-y-2">
-                <div className="flex items-center justify-between gap-2 text-xs font-semibold text-white">
+                <div className="flex items-center justify-between gap-2 text-xs font-semibold text-slate-900">
                   <span className="truncate">{featuredBattle.left.label}</span>
-                  <span className="text-[#64748B] font-mono text-[10px]">VS</span>
+                  <span className="shrink-0 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-extrabold text-amber-700">
+                    VS
+                  </span>
                   <span className="truncate text-right">{featuredBattle.right.label}</span>
                 </div>
-                <div className="flex h-1.5 w-full overflow-hidden rounded-full bg-[#1E293B]">
+                <div className="flex h-2 w-full overflow-hidden rounded-full bg-slate-100">
                   <div
-                    className="h-full bg-[#2563EB]"
+                    className="h-full bg-gradient-to-r from-indigo-500 to-purple-500"
                     style={{ width: `${leftPct}%` }}
                   />
                   <div
-                    className="h-full bg-[#06B6D4]"
+                    className="h-full bg-gradient-to-r from-sky-400 to-blue-500"
                     style={{ width: `${rightPct}%` }}
                   />
                 </div>
               </div>
             ) : (
-              <p className="text-xs font-semibold text-white">
+              <p className="text-xs font-semibold text-slate-800">
                 Open Fun Zone to vote in today&apos;s battle
               </p>
             )}

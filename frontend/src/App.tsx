@@ -1861,7 +1861,7 @@ export function App() {
             navigate('profile');
           }}
           onOpenPostDetail={openPostDetail}
-          onNavigateFunZone={() => navigate('fun-zone')}
+          onNavigateFunZone={() => navigate('fun-zone', 'qotd')}
         />
       )}
 
@@ -2190,6 +2190,7 @@ export function App() {
         <FunZonePage
           user={user}
           isDemoMode={demoActive && !hasBackendAuth()}
+          initialFocus={subTabHint}
           openMic={openMic}
           onAddOpenMic={(entry) => {
             if (hasBackendAuth()) {

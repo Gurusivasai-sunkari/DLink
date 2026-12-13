@@ -108,8 +108,6 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
         ? 'Search doubts & notes...'
         : 'Search DLink';
 
-  const isFunZoneMode = activeSection === 'fun-zone';
-
   const centerTitle =
     activeSection === 'communities'
       ? 'Communities'
@@ -120,40 +118,19 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
           : null;
 
   return (
-    <div
-      className={cn(
-        'min-h-screen flex flex-col transition-colors duration-300',
-        isFunZoneMode
-          ? 'bg-[#0B0F19] text-[#F8FAFC]'
-          : 'bg-[#F8FAFC] text-[#0F172A]'
-      )}
-    >
-      {/* Sticky Top Header */}
-      <header
-        className={cn(
-          'sticky top-0 z-30 border-b backdrop-blur-md transition-colors duration-300',
-          isFunZoneMode
-            ? 'border-[#1E293B] bg-[#0B0F19]/95'
-            : 'border-[#E2E8F0] bg-[#F8FAFC]/95'
-        )}
-      >
+    <div className="min-h-screen flex flex-col bg-[radial-gradient(circle_at_10%_8%,#F5F3FF_0%,transparent_45%),radial-gradient(circle_at_90%_14%,#FFF8F3_0%,transparent_45%),#F8FAFC] text-[#0F172A]">
+      {/* Sticky Frosted Glass Top Header */}
+      <header className="sticky top-0 z-30 border-b border-slate-100 bg-white/85 backdrop-blur-md">
         <div className="relative mx-auto flex h-14 max-w-5xl items-center justify-between gap-2 px-4">
           {/* Left: Circular 'D' logo (mobile) / DLinkLogo (md+) + Contextual GooeySearch */}
           <div className="z-10 flex min-w-0 items-center gap-2">
             <button
               type="button"
               onClick={() => handleNavClick('home')}
-              className="inline-flex shrink-0 items-center justify-center text-left focus:outline-none"
+              className="inline-flex shrink-0 items-center justify-center text-left focus:outline-none active:scale-[0.98] transition-all duration-200"
               aria-label="Go to DLink Home"
             >
-              <span
-                className={cn(
-                  'flex md:hidden h-9 w-9 items-center justify-center rounded-full font-display text-base font-bold leading-none',
-                  isFunZoneMode
-                    ? 'bg-[#2563EB] text-white'
-                    : 'bg-[#0F172A] text-white'
-                )}
-              >
+              <span className="flex md:hidden h-9 w-9 items-center justify-center rounded-full bg-gradient-to-br from-indigo-600 to-violet-600 font-display text-base font-bold leading-none text-white shadow-xs">
                 D
               </span>
               <span className="hidden md:inline-flex items-center">
@@ -165,17 +142,11 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
               <GooeySearch
                 placeholder={searchPlaceholder}
                 background="transparent"
-                fill={isFunZoneMode ? '#111827' : '#FFFFFF'}
-                borderColor={
-                  isFunZoneMode ? 'rgba(51, 65, 85, 0.85)' : 'rgba(226, 232, 240, 1)'
-                }
-                iconColor={isFunZoneMode ? '#94A3B8' : '#334155'}
-                textColor={isFunZoneMode ? '#F8FAFC' : '#0F172A'}
-                placeholderColor={
-                  isFunZoneMode
-                    ? 'rgba(148, 163, 184, 0.7)'
-                    : 'rgba(100, 116, 139, 0.75)'
-                }
+                fill="#FFFFFF"
+                borderColor="rgba(226, 232, 240, 0.9)"
+                iconColor="#475569"
+                textColor="#0F172A"
+                placeholderColor="rgba(100, 116, 139, 0.75)"
                 barHeight={36}
                 width={isDesktop ? 260 : 210}
                 gap={8}
@@ -209,8 +180,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
           {centerTitle && (
             <h1
               className={cn(
-                'pointer-events-none absolute left-1/2 -translate-x-1/2 text-[17px] font-bold tracking-tight transition-opacity duration-150',
-                isFunZoneMode ? 'text-[#F8FAFC]' : 'text-[#0F172A]',
+                'pointer-events-none absolute left-1/2 -translate-x-1/2 text-[17px] font-bold tracking-tight text-[#0F172A] transition-opacity duration-150',
                 searchExpanded ? 'max-[420px]:opacity-0' : 'opacity-100'
               )}
             >
@@ -226,10 +196,8 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
               className={cn(
                 'relative flex h-9 w-9 items-center justify-center rounded-xl transition',
                 activeSection === 'notifications'
-                  ? 'bg-[#EFF6FF] text-[#2563EB]'
-                  : isFunZoneMode
-                    ? 'text-[#94A3B8] hover:bg-[#111827] hover:text-[#F8FAFC]'
-                    : 'text-[#64748B] hover:bg-white hover:text-[#0F172A]'
+                  ? 'bg-indigo-50 text-[#6366F1]'
+                  : 'text-[#64748B] hover:bg-white hover:text-[#0F172A]'
               )}
               aria-label="Notifications"
               title="Notifications"
@@ -237,10 +205,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
               <Bell className="h-[18px] w-[18px]" strokeWidth={2} />
               {unreadNotifications > 0 && (
                 <span
-                  className={cn(
-                    'absolute right-1.5 top-1.5 flex h-2 w-2 rounded-full bg-[#2563EB] ring-2',
-                    isFunZoneMode ? 'ring-[#0B0F19]' : 'ring-[#F8FAFC]'
-                  )}
+                  className="absolute right-1.5 top-1.5 flex h-2 w-2 rounded-full bg-[#6366F1] ring-2 ring-white"
                   aria-label={`${unreadNotifications} unread notifications`}
                 />
               )}
@@ -254,9 +219,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
                   'flex h-9 w-9 items-center justify-center rounded-xl transition',
                   activeSection === 'admin'
                     ? 'bg-[#0F172A] text-white shadow-xs'
-                    : isFunZoneMode
-                      ? 'bg-[#111827] text-[#94A3B8] hover:text-white'
-                      : 'bg-white border border-[#E2E8F0] text-[#475569] hover:text-[#0F172A]'
+                    : 'bg-white border border-slate-100 text-[#475569] hover:text-[#0F172A]'
                 )}
                 aria-label="Admin Workspace"
                 title="Admin Workspace"
@@ -275,13 +238,9 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
                 aria-label="Open profile menu"
                 className={cn(
                   'inline-flex h-9 items-center gap-2 rounded-full border p-0 sm:p-0.5 sm:pr-2.5 transition',
-                  isFunZoneMode
-                    ? profileMenuOpen
-                      ? 'border-[#2563EB] bg-[#111827]'
-                      : 'border-[#334155] bg-[#111827] hover:border-[#475569]'
-                    : profileMenuOpen
-                      ? 'border-[#2563EB] bg-[#EFF6FF]'
-                      : 'border-[#E2E8F0] bg-white hover:border-[#CBD5E1]'
+                  profileMenuOpen
+                    ? 'border-[#6366F1] bg-indigo-50'
+                    : 'border-slate-200 bg-white hover:border-indigo-200'
                 )}
               >
                 <span
@@ -292,12 +251,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
                 >
                   {user.initials}
                 </span>
-                <span
-                  className={cn(
-                    'hidden sm:inline max-w-[110px] truncate text-xs font-semibold',
-                    isFunZoneMode ? 'text-[#F8FAFC]' : 'text-[#0F172A]'
-                  )}
-                >
+                <span className="hidden sm:inline max-w-[110px] truncate text-xs font-semibold text-[#0F172A]">
                   {user.displayName.split(' ')[0]}
                 </span>
               </button>
@@ -327,14 +281,6 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
               const Icon = item.icon;
               const active = activeSection === item.id;
               const isFunZone = item.id === 'fun-zone';
-              const accentText =
-                item.id === 'home'
-                  ? 'text-[#2563EB]'
-                  : item.id === 'communities'
-                    ? 'text-[#0D9488]'
-                    : item.id === 'study-hub'
-                      ? 'text-[#4F46E5]'
-                      : 'text-[#06B6D4]';
 
               return (
                 <button
@@ -342,56 +288,37 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
                   type="button"
                   onClick={() => handleNavClick(item.id)}
                   className={cn(
-                    'relative flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium transition',
+                    'relative flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium transition-all duration-200 active:scale-[0.98]',
                     active
-                      ? isFunZoneMode
-                        ? 'text-white font-semibold'
-                        : 'text-[#0F172A] font-semibold'
-                      : isFunZoneMode
-                        ? 'text-[#94A3B8] hover:bg-[#111827] hover:text-white'
-                        : 'text-[#475569] hover:bg-white hover:text-[#0F172A]'
+                      ? 'text-[#6366F1] font-semibold'
+                      : 'text-[#475569] hover:bg-white/80 hover:text-[#0F172A]'
                   )}
                 >
                   {active && (
                     <motion.span
                       layoutId="desktop-nav-active"
-                      className={cn(
-                        'absolute inset-0 rounded-xl border shadow-xs',
-                        isFunZoneMode
-                          ? 'bg-[#111827] border-[#334155]'
-                          : 'bg-white border-[#E2E8F0]'
-                      )}
+                      className="absolute inset-0 rounded-xl border border-slate-100 bg-white/95 backdrop-blur-md shadow-[0_4px_20px_-4px_rgba(99,102,241,0.08)]"
                       transition={{ type: 'spring', stiffness: 380, damping: 30 }}
                     />
                   )}
                   <Icon
                     className={cn(
                       'relative z-10 h-[18px] w-[18px] shrink-0',
-                      active
-                        ? accentText
-                        : isFunZoneMode
-                          ? 'text-[#64748B]'
-                          : 'text-[#64748B]'
+                      active ? 'text-[#6366F1]' : 'text-[#64748B]'
                     )}
                     strokeWidth={active ? 2.2 : 1.9}
                   />
                   <span className="relative z-10 truncate">{item.label}</span>
-                  {active && isFunZone && (
-                    <span
-                      className="relative z-10 ml-auto h-2 w-2 rounded-full bg-[#06B6D4]"
-                      aria-hidden="true"
-                    />
+                  {isFunZone && (
+                    <span className="relative z-10 ml-auto rounded-full bg-gradient-to-r from-orange-500 to-rose-500 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-white">
+                      New
+                    </span>
                   )}
                 </button>
               );
             })}
 
-            <div
-              className={cn(
-                'pt-4 mt-4 border-t space-y-1',
-                isFunZoneMode ? 'border-[#1E293B]' : 'border-[#E2E8F0]'
-              )}
-            >
+            <div className="pt-4 mt-4 border-t border-slate-200/80 space-y-1">
               {[
                 { id: 'saved' as NavSection, label: 'Saved', icon: Bookmark },
                 { id: 'profile' as NavSection, label: 'Profile', icon: User },
@@ -407,12 +334,8 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
                     className={cn(
                       'flex w-full items-center justify-between rounded-xl px-3.5 py-2 text-xs font-medium transition',
                       active
-                        ? isFunZoneMode
-                          ? 'bg-[#111827] border border-[#334155] text-white font-semibold'
-                          : 'bg-white border border-[#E2E8F0] text-[#0F172A] font-semibold shadow-xs'
-                        : isFunZoneMode
-                          ? 'text-[#94A3B8] hover:bg-[#111827] hover:text-white'
-                          : 'text-[#64748B] hover:bg-white hover:text-[#0F172A]'
+                        ? 'bg-white/95 border border-slate-100 text-[#6366F1] font-semibold shadow-xs'
+                        : 'text-[#475569] hover:bg-white/80 hover:text-[#0F172A]'
                     )}
                   >
                     <span className="flex items-center gap-3">
@@ -420,14 +343,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
                       <span>{item.label}</span>
                     </span>
                     {item.id === 'saved' && savedCount > 0 && (
-                      <span
-                        className={cn(
-                          'rounded-full px-1.5 py-0.5 text-[10px] font-semibold',
-                          isFunZoneMode
-                            ? 'bg-[#1E293B] text-[#94A3B8]'
-                            : 'bg-[#F1F5F9] text-[#475569]'
-                        )}
-                      >
+                      <span className="rounded-full bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-[#6366F1]">
                         {savedCount}
                       </span>
                     )}
@@ -444,37 +360,16 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
         </main>
       </div>
 
-      {/* Mobile-First Fixed 4-Item Bottom Navigation */}
+      {/* Mobile-First Floating White Bottom Navigation */}
       <nav
         aria-label="Mobile Bottom Navigation"
-        className={cn(
-          'fixed bottom-0 inset-x-0 z-30 border-t backdrop-blur-md lg:hidden transition-colors duration-300',
-          isFunZoneMode
-            ? 'border-[#1E293B] bg-[#0B0F19]/95'
-            : 'border-[#E2E8F0] bg-white/95'
-        )}
+        className="fixed bottom-0 inset-x-0 z-30 border-t border-slate-100 bg-white/95 backdrop-blur-md shadow-[0_-4px_20px_-4px_rgba(99,102,241,0.08)] lg:hidden"
       >
         <div className="mx-auto grid max-w-md grid-cols-4 h-16 px-1">
           {PRIMARY_NAV.map((item) => {
             const Icon = item.icon;
             const active = activeSection === item.id;
             const isFunZone = item.id === 'fun-zone';
-            const pillColor =
-              item.id === 'home'
-                ? 'bg-[#2563EB]'
-                : item.id === 'communities'
-                  ? 'bg-[#0D9488]'
-                  : item.id === 'study-hub'
-                    ? 'bg-[#4F46E5]'
-                    : 'bg-[#06B6D4]';
-            const activeIconColor =
-              item.id === 'home'
-                ? 'text-[#2563EB]'
-                : item.id === 'communities'
-                  ? 'text-[#0D9488]'
-                  : item.id === 'study-hub'
-                    ? 'text-[#4F46E5]'
-                    : 'text-[#06B6D4]';
 
             return (
               <button
@@ -483,32 +378,25 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
                 onClick={() => handleNavClick(item.id)}
                 className={cn(
                   'relative flex flex-col items-center justify-center gap-1 rounded-xl text-[11px] font-medium transition active:scale-95',
-                  active
-                    ? isFunZoneMode
-                      ? 'text-white font-semibold'
-                      : 'text-[#0F172A] font-semibold'
-                    : isFunZoneMode
-                      ? 'text-[#94A3B8]'
-                      : 'text-[#64748B]'
+                  active ? 'text-[#6366F1] font-semibold' : 'text-[#64748B]'
                 )}
               >
                 {active && (
                   <motion.span
                     layoutId="mobile-nav-pill"
-                    className={cn('absolute top-1 h-1 w-8 rounded-full', pillColor)}
+                    className="absolute top-1 h-1 w-8 rounded-full bg-gradient-to-r from-[#6366F1] to-[#7C3AED]"
                     transition={{ type: 'spring', stiffness: 420, damping: 32 }}
                   />
                 )}
                 <span className="relative inline-flex items-center justify-center">
                   <Icon
-                    className={cn('h-5 w-5', active && activeIconColor)}
+                    className={cn('h-5 w-5', active && 'text-[#6366F1]')}
                     strokeWidth={active ? 2.3 : 1.85}
                   />
-                  {active && isFunZone && (
-                    <span
-                      className="absolute -right-1.5 -top-0.5 h-2 w-2 rounded-full bg-[#06B6D4] ring-2 ring-[#0B0F19]"
-                      aria-hidden="true"
-                    />
+                  {isFunZone && (
+                    <span className="absolute -right-3.5 -top-1.5 rounded-full bg-gradient-to-r from-orange-500 to-rose-500 px-1 py-[1px] text-[8px] font-extrabold leading-none text-white ring-2 ring-white">
+                      New
+                    </span>
                   )}
                 </span>
                 <span className="leading-none">{item.label}</span>

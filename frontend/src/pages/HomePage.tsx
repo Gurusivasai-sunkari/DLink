@@ -90,7 +90,6 @@ export const HomePage: React.FC<HomePageProps> = ({
   onNavigateFunZone,
 }) => {
   const [feedFilter, setFeedFilter] = useState<FeedFilter>('for_you');
-
   const isAdmin = isAdminRole(user.role);
 
   const visiblePosts = useMemo(() => {
@@ -131,7 +130,7 @@ export const HomePage: React.FC<HomePageProps> = ({
       {/* Official Full-Width Underline Tab Bar (4 Focused Tabs) */}
       <nav
         aria-label="Home feed filters"
-        className="sticky top-14 z-20 -mx-1 border-b border-[#E2E8F0] bg-[#F8FAFC]/95 px-1 backdrop-blur-md"
+        className="sticky top-14 z-20 -mx-1 rounded-t-2xl border-b border-slate-100 bg-white/85 px-1 backdrop-blur-md"
       >
         <div className="grid grid-cols-4">
           {FEED_FILTERS.map((tab) => {
@@ -147,7 +146,7 @@ export const HomePage: React.FC<HomePageProps> = ({
                 className={cn(
                   'relative border-b-2 py-3 text-center text-xs sm:text-sm font-semibold transition-colors cursor-pointer',
                   active
-                    ? 'border-[#2563EB] text-[#0F172A]'
+                    ? 'border-[#6366F1] text-[#0F172A]'
                     : 'border-transparent text-[#64748B] hover:text-[#0F172A]'
                 )}
               >
@@ -158,7 +157,7 @@ export const HomePage: React.FC<HomePageProps> = ({
         </div>
       </nav>
 
-      {/* High-Contrast Dark Obsidian Have Fun Accordion */}
+      {/* Expandable Let's Have Fun Accordion */}
       <HaveFunWidget onNavigateFunZone={onNavigateFunZone} />
 
       {/* Clean Campus Feed */}
@@ -268,7 +267,7 @@ export const HomePage: React.FC<HomePageProps> = ({
         disabled={user.isSuspended}
         aria-label="Create new post"
         title={user.isSuspended ? 'Account suspended from posting' : 'Create new post'}
-        className="fixed bottom-20 right-4 lg:bottom-8 lg:right-8 z-30 flex h-14 w-14 items-center justify-center rounded-full bg-[#2563EB] text-white shadow-xl hover:bg-[#1D4ED8] disabled:opacity-40 transition active:scale-95 cursor-pointer"
+        className="fixed bottom-20 right-4 lg:bottom-8 lg:right-8 z-30 flex h-14 w-14 items-center justify-center rounded-full bg-gradient-to-r from-[#6366F1] to-[#7C3AED] text-white shadow-[0_10px_25px_-5px_rgba(99,102,241,0.5)] hover:opacity-95 disabled:opacity-40 transition-all duration-200 active:scale-[0.98] cursor-pointer"
       >
         <Plus className="h-6 w-6 stroke-[2.4]" />
       </button>
