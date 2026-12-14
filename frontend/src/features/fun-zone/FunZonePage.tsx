@@ -1898,117 +1898,6 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
         </section>
       ) : (
         <section className="space-y-4">
-          <div className="relative flex items-center justify-between gap-2 rounded-2xl border border-[#E2DFD7] bg-[#FDFCFA] px-4 py-3 shadow-xs">
-            <div>
-              <h2 className="font-display text-sm sm:text-base font-bold text-[#111827]">
-                {activeTab === 'all'
-                  ? 'All Fun Zone Drops'
-                  : activeTab === 'memes'
-                    ? '😂 Campus Memes'
-                    : activeTab === 'shots'
-                      ? '📸 Campus Shots'
-                      : '🎨 Campus Creativity'}
-              </h2>
-              <p className="text-xs text-[#6B7280]">
-                {unifiedFeedItems.length}{' '}
-                {unifiedFeedItems.length === 1 ? 'post' : 'posts'} • Unseen first
-              </p>
-            </div>
-
-            <div className="relative">
-              <button
-                type="button"
-                onClick={() => {
-                  if (activeTab === 'all') {
-                    setPostMenuOpen((prev) => !prev);
-                  } else if (activeTab === 'memes') {
-                    setMemeModalOpen(true);
-                  } else if (activeTab === 'shots') {
-                    setShotModalOpen(true);
-                  } else if (activeTab === 'creativity') {
-                    setMicModalOpen(true);
-                  }
-                }}
-                className="inline-flex items-center gap-1.5 rounded-full bg-gradient-to-r from-[#FF5E62] to-[#FF9966] px-4 py-2 text-xs font-bold text-white shadow-xs hover:opacity-95 transition active:scale-[0.98] cursor-pointer"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                <span>
-                  {activeTab === 'all'
-                    ? 'Post'
-                    : activeTab === 'memes'
-                      ? 'Post Meme'
-                      : activeTab === 'shots'
-                        ? 'Post Shot'
-                        : 'Post Creativity'}
-                </span>
-              </button>
-
-              {activeTab === 'all' && postMenuOpen && (
-                <div className="absolute right-0 top-full mt-2 w-72 rounded-2xl border border-[#E2DFD7] bg-[#FDFCFA] p-2 shadow-xl z-30 animate-fade-up space-y-1">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPostMenuOpen(false);
-                      setActiveTab('memes');
-                      setMemeModalOpen(true);
-                    }}
-                    className="flex w-full items-start gap-3 rounded-xl p-2.5 text-left hover:bg-[#F3F1EC] transition cursor-pointer"
-                  >
-                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-orange-100 text-base">
-                      😂
-                    </span>
-                    <div>
-                      <p className="text-xs font-bold text-[#111827]">Campus Meme</p>
-                      <p className="text-[11px] text-[#6B7280]">
-                        Post relatable campus humor
-                      </p>
-                    </div>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPostMenuOpen(false);
-                      setActiveTab('shots');
-                      setShotModalOpen(true);
-                    }}
-                    className="flex w-full items-start gap-3 rounded-xl p-2.5 text-left hover:bg-[#F3F1EC] transition cursor-pointer"
-                  >
-                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-indigo-100 text-base">
-                      📸
-                    </span>
-                    <div>
-                      <p className="text-xs font-bold text-[#111827]">Campus Shot</p>
-                      <p className="text-[11px] text-[#6B7280]">
-                        Share campus clicks &amp; moments
-                      </p>
-                    </div>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPostMenuOpen(false);
-                      setActiveTab('creativity');
-                      setMicModalOpen(true);
-                    }}
-                    className="flex w-full items-start gap-3 rounded-xl p-2.5 text-left hover:bg-[#F3F1EC] transition cursor-pointer"
-                  >
-                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-emerald-100 text-base">
-                      🎨
-                    </span>
-                    <div>
-                      <p className="text-xs font-bold text-[#111827]">Campus Creativity</p>
-                      <p className="text-[11px] text-[#6B7280]">
-                        Showcase art, poetry, edits &amp; talent
-                      </p>
-                    </div>
-                  </button>
-                </div>
-              )}
-            </div>
-          </div>
-
           {/* Single-Column Full-Width Vertical Feed Cards (Classic Design) */}
           <div className="space-y-4">
             {unifiedFeedItems.length === 0 ? (
@@ -2396,6 +2285,104 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
             )}
           </div>
         </section>
+      )}
+
+      {/* Fixed Floating Action Button (+ Post) */}
+      {activeTab !== 'qotd' && (
+        <div className="fixed bottom-24 right-5 z-40">
+          <div className="relative">
+            {activeTab === 'all' && postMenuOpen && (
+              <div className="absolute right-0 bottom-full mb-3 w-72 rounded-2xl border border-[#E2DFD7] bg-[#FDFCFA] p-2 shadow-xl z-40 animate-fade-up space-y-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPostMenuOpen(false);
+                    setActiveTab('memes');
+                    setMemeModalOpen(true);
+                  }}
+                  className="flex w-full items-start gap-3 rounded-xl p-2.5 text-left hover:bg-[#F3F1EC] transition cursor-pointer"
+                >
+                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-orange-100 text-base">
+                    😂
+                  </span>
+                  <div>
+                    <p className="text-xs font-bold text-[#111827]">Campus Meme</p>
+                    <p className="text-[11px] text-[#6B7280]">
+                      Post relatable campus humor
+                    </p>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPostMenuOpen(false);
+                    setActiveTab('shots');
+                    setShotModalOpen(true);
+                  }}
+                  className="flex w-full items-start gap-3 rounded-xl p-2.5 text-left hover:bg-[#F3F1EC] transition cursor-pointer"
+                >
+                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-indigo-100 text-base">
+                    📸
+                  </span>
+                  <div>
+                    <p className="text-xs font-bold text-[#111827]">Campus Shot</p>
+                    <p className="text-[11px] text-[#6B7280]">
+                      Share campus clicks &amp; moments
+                    </p>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPostMenuOpen(false);
+                    setActiveTab('creativity');
+                    setMicModalOpen(true);
+                  }}
+                  className="flex w-full items-start gap-3 rounded-xl p-2.5 text-left hover:bg-[#F3F1EC] transition cursor-pointer"
+                >
+                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-emerald-100 text-base">
+                    🎨
+                  </span>
+                  <div>
+                    <p className="text-xs font-bold text-[#111827]">Campus Creativity</p>
+                    <p className="text-[11px] text-[#6B7280]">
+                      Showcase art, poetry, edits &amp; talent
+                    </p>
+                  </div>
+                </button>
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={() => {
+                if (activeTab === 'all') {
+                  setPostMenuOpen((prev) => !prev);
+                } else if (activeTab === 'memes') {
+                  setMemeModalOpen(true);
+                } else if (activeTab === 'shots') {
+                  setShotModalOpen(true);
+                } else if (activeTab === 'creativity') {
+                  setMicModalOpen(true);
+                }
+              }}
+              className="flex items-center gap-1.5 px-4 py-3 rounded-full bg-gradient-to-r from-[#FF7A59] to-[#F97316] text-white text-sm font-semibold shadow-[0_8px_24px_rgba(249,115,22,0.35)] cursor-pointer hover:brightness-105 active:scale-95 transition-all"
+            >
+              <Plus className="h-4 w-4" />
+              <span>
+                {activeTab === 'all'
+                  ? 'Post'
+                  : activeTab === 'memes'
+                    ? 'Post Meme'
+                    : activeTab === 'shots'
+                      ? 'Post Shot'
+                      : 'Post Creativity'}
+              </span>
+            </button>
+          </div>
+        </div>
       )}
 
       {/* Post Meme Modal */}
