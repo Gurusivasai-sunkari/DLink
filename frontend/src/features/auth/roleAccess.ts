@@ -33,6 +33,8 @@ export const ROLE_ROUTES: RoleRoutePolicy[] = [
   { section: 'admin', path: '/admin', allowedRoles: STAFF_ROLES },
   { section: 'admin-login', path: '/admin/login', allowedRoles: ALL_ROLES },
   { section: 'access-denied', path: '/access-denied', allowedRoles: ALL_ROLES },
+  { section: 'terms', path: '/terms', allowedRoles: ALL_ROLES },
+  { section: 'privacy', path: '/privacy', allowedRoles: ALL_ROLES },
 ];
 
 export function canAccessSection(section: NavSection, role: UserRole): boolean {

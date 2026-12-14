@@ -8,13 +8,14 @@ import { GoogleSignInButton } from '../components/GoogleSignInButton';
 import { LandingBelowFold } from '../components/LandingBelowFold';
 import MagneticButton from '../components/MagneticButton';
 import { Modal } from '../components/Modal';
-import { TermsModal } from '../components/TermsModal';
 import VariableFontCursorProximity from '../components/VariableFontCursorProximity';
 import { Button } from '../components/ui/Button';
 
 interface LandingPageProps {
   onGoogleSignIn: (idToken: string) => Promise<void>;
   onAdminLoginNavigate: () => void;
+  onNavigateTerms?: () => void;
+  onNavigatePrivacy?: () => void;
   demoEnabled?: boolean;
   onEnterDemo?: () => void;
 }
@@ -22,6 +23,8 @@ interface LandingPageProps {
 export const LandingPage: React.FC<LandingPageProps> = ({
   onGoogleSignIn,
   onAdminLoginNavigate,
+  onNavigateTerms,
+  onNavigatePrivacy,
   demoEnabled = false,
   onEnterDemo,
 }) => {
@@ -29,7 +32,6 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   const [authMode, setAuthMode] = useState<'get-started' | 'sign-in'>('get-started');
   const [signingIn, setSigningIn] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
-  const [termsOpen, setTermsOpen] = useState(false);
   const stackingSectionRef = useRef<HTMLElement>(null);
 
   const { scrollYProgress: stackingProgress } = useScroll({
@@ -226,6 +228,37 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         />
       </main>
 
+      <footer className="border-t border-white/10 bg-[#0B0B0D] px-4 py-6 text-center text-xs text-[#A1A1AA]">
+        <p>
+          By continuing, you agree to our{' '}
+          <a
+            href="/terms"
+            onClick={(e) => {
+              if (onNavigateTerms) {
+                e.preventDefault();
+                onNavigateTerms();
+              }
+            }}
+            className="font-medium text-white underline underline-offset-4 hover:text-[#B8FF3B] transition"
+          >
+            Terms
+          </a>{' '}
+          &amp;{' '}
+          <a
+            href="/privacy"
+            onClick={(e) => {
+              if (onNavigatePrivacy) {
+                e.preventDefault();
+                onNavigatePrivacy();
+              }
+            }}
+            className="font-medium text-white underline underline-offset-4 hover:text-[#B8FF3B] transition"
+          >
+            Privacy Policy
+          </a>
+        </p>
+      </footer>
+
       {/* Dedicated Get Started / Sign In Modal */}
       <Modal
         open={authModalOpen}
@@ -272,17 +305,37 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             </div>
           )}
 
-          <div className="flex items-center justify-between border-t border-[#E7E3DC] pt-3 text-[11px] text-[#77766F]">
-            <button
-              type="button"
-              onClick={() => {
-                setAuthModalOpen(false);
-                setTermsOpen(true);
-              }}
-              className="font-medium text-[#526457] hover:underline cursor-pointer"
-            >
-              Read Terms &amp; Guidelines
-            </button>
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#E7E3DC] pt-3 text-[11px] text-[#77766F]">
+            <span>
+              By continuing, you agree to our{' '}
+              <a
+                href="/terms"
+                onClick={(e) => {
+                  setAuthModalOpen(false);
+                  if (onNavigateTerms) {
+                    e.preventDefault();
+                    onNavigateTerms();
+                  }
+                }}
+                className="font-medium text-[#526457] hover:underline"
+              >
+                Terms
+              </a>{' '}
+              &amp;{' '}
+              <a
+                href="/privacy"
+                onClick={(e) => {
+                  setAuthModalOpen(false);
+                  if (onNavigatePrivacy) {
+                    e.preventDefault();
+                    onNavigatePrivacy();
+                  }
+                }}
+                className="font-medium text-[#526457] hover:underline"
+              >
+                Privacy Policy
+              </a>
+            </span>
             <button
               type="button"
               onClick={() => {
@@ -296,8 +349,6 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           </div>
         </div>
       </Modal>
-
-      <TermsModal open={termsOpen} onClose={() => setTermsOpen(false)} />
     </div>
   );
 };

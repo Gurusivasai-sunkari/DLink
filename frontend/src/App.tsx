@@ -106,6 +106,12 @@ const AdminLoginPage = lazy(() =>
 const AccessDeniedPage = lazy(() =>
   import('./pages/AccessDeniedPage').then((m) => ({ default: m.AccessDeniedPage }))
 );
+const TermsPage = lazy(() =>
+  import('./pages/TermsPage').then((m) => ({ default: m.TermsPage }))
+);
+const PrivacyPage = lazy(() =>
+  import('./pages/PrivacyPage').then((m) => ({ default: m.PrivacyPage }))
+);
 
 const PageFallback = () => (
   <div className="p-6 text-center text-xs text-[#77766F]">Loading view...</div>
@@ -1603,6 +1609,28 @@ export function App() {
     return <p className="p-6 text-center text-sm text-slate-600">Checking your session...</p>;
   }
 
+  if (activeSection === 'terms') {
+    return (
+      <Suspense fallback={<PageFallback />}>
+        <TermsPage
+          onBack={() => navigate('home')}
+          onNavigatePrivacy={() => navigate('privacy')}
+        />
+      </Suspense>
+    );
+  }
+
+  if (activeSection === 'privacy') {
+    return (
+      <Suspense fallback={<PageFallback />}>
+        <PrivacyPage
+          onBack={() => navigate('home')}
+          onNavigateTerms={() => navigate('terms')}
+        />
+      </Suspense>
+    );
+  }
+
   // Dedicated full-screen /admin/login route
   if (activeSection === 'admin-login') {
     return (
@@ -1740,6 +1768,8 @@ export function App() {
         <LandingPage
           onGoogleSignIn={handleGoogleSignIn}
           onAdminLoginNavigate={() => navigate('admin-login')}
+          onNavigateTerms={() => navigate('terms')}
+          onNavigatePrivacy={() => navigate('privacy')}
           demoEnabled={demoEnabled}
           onEnterDemo={() => {
             setDemoActive(true);

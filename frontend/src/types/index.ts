@@ -22,7 +22,9 @@ export type NavSection =
   | 'post-detail'
   | 'admin'
   | 'admin-login'
-  | 'access-denied';
+  | 'access-denied'
+  | 'terms'
+  | 'privacy';
 
 export type PostCategory =
   | 'campus_voice'
