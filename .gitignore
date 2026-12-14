@@ -13,3 +13,5 @@
 *.pem
 *.key
 credentials*.json
+.neon
+node_modules/
