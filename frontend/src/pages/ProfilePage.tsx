@@ -59,6 +59,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
 }) => {
   const [tab, setTab] = useState<'posts' | 'archived' | 'saved' | 'achievements'>('posts');
   const [editOpen, setEditOpen] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
 
   const [nameInput, setNameInput] = useState(user.displayName);
   const [bioInput, setBioInput] = useState(user.bio);
@@ -97,22 +98,28 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
 
   const handleSaveProfile = (e: React.FormEvent) => {
     e.preventDefault();
-    onUpdateProfile({
-      ...user,
-      displayName: nameInput.trim() || user.displayName,
-      bio: bioInput.trim(),
-      department: deptInput.trim() || user.department,
-      year: yearInput.trim() || user.year,
-      skills: skillsInput
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean),
-      interests: interestsInput
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean),
-    });
-    setEditOpen(false);
+    if (isSaving) return;
+    setIsSaving(true);
+    try {
+      onUpdateProfile({
+        ...user,
+        displayName: nameInput.trim() || user.displayName,
+        bio: bioInput.trim(),
+        department: deptInput.trim() || user.department,
+        year: yearInput.trim() || user.year,
+        skills: skillsInput
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean),
+        interests: interestsInput
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean),
+      });
+      setEditOpen(false);
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   const displayName = isOwnProfile ? user.displayName : viewingStudent!.name;
@@ -600,9 +607,10 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
             </button>
             <button
               type="submit"
-              className="rounded-xl bg-[#20211F] px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800"
+              disabled={isSaving}
+              className="rounded-xl bg-[#20211F] px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
             >
-              Save Changes
+              {isSaving ? 'Saving...' : 'Save Changes'}
             </button>
           </div>
         </form>

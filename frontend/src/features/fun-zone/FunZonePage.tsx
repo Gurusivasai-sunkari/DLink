@@ -533,6 +533,11 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
   const [micContent, setMicContent] = useState('');
   const [micAnon, setMicAnon] = useState(user.defaultAnonymous);
   const [funZoneError, setFunZoneError] = useState<string | null>(null);
+  const [qotdSubmitting, setQotdSubmitting] = useState(false);
+  const [battleVoting, setBattleVoting] = useState(false);
+  const [memeSubmitting, setMemeSubmitting] = useState(false);
+  const [shotSubmitting, setShotSubmitting] = useState(false);
+  const [micSubmitting, setMicSubmitting] = useState(false);
 
   const hasBackend = isBackendConfigured() && Boolean(authStorage.getToken());
 
@@ -697,7 +702,8 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
   const handleQotdSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = qotdInput.trim();
-    if (!trimmed) return;
+    if (!trimmed || qotdSubmitting) return;
+    setQotdSubmitting(true);
     setFunZoneError(null);
     const localAuthor: PublicAuthor | undefined = qotdAnon
       ? undefined
@@ -712,55 +718,59 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
           verified: true,
         };
 
-    if (hasBackend) {
-      try {
-        const res = await apiClient.submitQotdResponse(trimmed, qotdAnon);
-        setQotdAnswers((prev) => [
-          {
-            id: res.response.id,
-            authorLabel: res.response.authorLabel,
-            isAnonymous: res.response.isAnonymous,
-            author: localAuthor,
-            text: res.response.text,
-            timestamp: 'Just now',
-            reactions: { like: 0, fire: 0, laugh: 0 },
-            myReaction: '',
-            replies: [],
-          },
-          ...prev,
-        ]);
-        setQotdInput('');
-        setQotdExpanded(true);
-        onNotify(
-          res.heldForReview
-            ? 'Response held for moderation review.'
-            : 'Response added to Question of the Day.'
-        );
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Failed to submit response.';
-        setFunZoneError(msg);
-        onNotify(msg);
+    try {
+      if (hasBackend) {
+        try {
+          const res = await apiClient.submitQotdResponse(trimmed, qotdAnon);
+          setQotdAnswers((prev) => [
+            {
+              id: res.response.id,
+              authorLabel: res.response.authorLabel,
+              isAnonymous: res.response.isAnonymous,
+              author: localAuthor,
+              text: res.response.text,
+              timestamp: 'Just now',
+              reactions: { like: 0, fire: 0, laugh: 0 },
+              myReaction: '',
+              replies: [],
+            },
+            ...prev,
+          ]);
+          setQotdInput('');
+          setQotdExpanded(true);
+          onNotify(
+            res.heldForReview
+              ? 'Reply held for moderation review.'
+              : 'Reply posted!'
+          );
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Failed to submit response.';
+          setFunZoneError(msg);
+          onNotify(msg);
+        }
+        return;
       }
-      return;
-    }
 
-    setQotdAnswers((prev) => [
-      {
-        id: `q-${Date.now()}`,
-        authorLabel: qotdAnon ? 'Anonymous Student' : user.displayName,
-        isAnonymous: qotdAnon,
-        author: localAuthor,
-        text: trimmed,
-        timestamp: 'Just now',
-        reactions: { like: 1, fire: 0, laugh: 0 },
-        myReaction: 'like',
-        replies: [],
-      },
-      ...prev,
-    ]);
-    setQotdInput('');
-    setQotdExpanded(true);
-    onNotify('Response added to Question of the Day.');
+      setQotdAnswers((prev) => [
+        {
+          id: `q-${Date.now()}`,
+          authorLabel: qotdAnon ? 'Anonymous Student' : user.displayName,
+          isAnonymous: qotdAnon,
+          author: localAuthor,
+          text: trimmed,
+          timestamp: 'Just now',
+          reactions: { like: 1, fire: 0, laugh: 0 },
+          myReaction: 'like',
+          replies: [],
+        },
+        ...prev,
+      ]);
+      setQotdInput('');
+      setQotdExpanded(true);
+      onNotify('Reply posted!');
+    } finally {
+      setQotdSubmitting(false);
+    }
   };
 
   const toggleQotdAnswerReaction = (answerId: string, key: QotdQuickReaction) => {
@@ -859,6 +869,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
     setQotdOpenReplies((prev) => ({ ...prev, [answerId]: true }));
     setQotdReplyInput('');
     setQotdReplyTarget(null);
+    onNotify('Reply posted!');
   };
 
   const handleReportQotd = (id: string, snippet: string, isAnonymousTarget: boolean) => {
@@ -903,57 +914,62 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
 
   const handleAddMeme = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!memeCaption.trim()) return;
+    if (!memeCaption.trim() || memeSubmitting) return;
+    setMemeSubmitting(true);
     setFunZoneError(null);
     const cleanTag = memeTag.trim() || 'SRM AP Campus Meme';
     const cleanImage = memeImageUrl.trim() || undefined;
-    if (hasBackend) {
-      try {
-        const res = await apiClient.createMeme({
+    try {
+      if (hasBackend) {
+        try {
+          const res = await apiClient.createMeme({
+            tag: cleanTag,
+            caption: memeCaption.trim(),
+            imageUrl: cleanImage,
+            isAnonymous: memeAnon,
+          });
+          setMemes((prev) => [
+            {
+              ...res.meme,
+              ...(!memeAnon ? { authorId: user.id, authorName: user.displayName } : {}),
+            },
+            ...prev,
+          ]);
+          setMemeCaption('');
+          setMemeImageUrl('');
+          setMemeModalOpen(false);
+          onNotify(
+            res.heldForReview
+              ? 'Meme held for moderation review.'
+              : 'Posted to Fun Zone!'
+          );
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Failed to publish meme.';
+          setFunZoneError(msg);
+          onNotify(msg);
+        }
+        return;
+      }
+      setMemes((prev) => [
+        {
+          id: `meme-${Date.now()}`,
           tag: cleanTag,
           caption: memeCaption.trim(),
           imageUrl: cleanImage,
-          isAnonymous: memeAnon,
-        });
-        setMemes((prev) => [
-          {
-            ...res.meme,
-            ...(!memeAnon ? { authorId: user.id, authorName: user.displayName } : {}),
-          },
-          ...prev,
-        ]);
-        setMemeCaption('');
-        setMemeImageUrl('');
-        setMemeModalOpen(false);
-        onNotify(
-          res.heldForReview
-            ? 'Meme held for moderation review.'
-            : 'Meme posted to Fun Zone.'
-        );
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Failed to publish meme.';
-        setFunZoneError(msg);
-        onNotify(msg);
-      }
-      return;
+          ...(!memeAnon ? { authorId: user.id, authorName: user.displayName } : {}),
+          authorLabel: memeAnon ? 'Anonymous Student' : user.displayName,
+          reactions: { laugh: 1, fire: 0, skull: 0 },
+          myReaction: 'laugh',
+        },
+        ...prev,
+      ]);
+      setMemeCaption('');
+      setMemeImageUrl('');
+      setMemeModalOpen(false);
+      onNotify('Posted to Fun Zone!');
+    } finally {
+      setMemeSubmitting(false);
     }
-    setMemes((prev) => [
-      {
-        id: `meme-${Date.now()}`,
-        tag: cleanTag,
-        caption: memeCaption.trim(),
-        imageUrl: cleanImage,
-        ...(!memeAnon ? { authorId: user.id, authorName: user.displayName } : {}),
-        authorLabel: memeAnon ? 'Anonymous Student' : user.displayName,
-        reactions: { laugh: 1, fire: 0, skull: 0 },
-        myReaction: 'laugh',
-      },
-      ...prev,
-    ]);
-    setMemeCaption('');
-    setMemeImageUrl('');
-    setMemeModalOpen(false);
-    onNotify('Meme posted to Fun Zone.');
   };
 
   const handleReactMeme = async (memeId: string, key: ReactionType) => {
@@ -1000,49 +1016,115 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
 
   const handleVoteBattle = async (battleId: string, side: 'left' | 'right') => {
     const existing = battles.find((b) => b.id === battleId);
-    if (existing?.voted) return; // One-time vote lock
+    if (existing?.voted || battleVoting) return; // One-time vote lock + duplicate guard
+    setBattleVoting(true);
     const prevSnapshot = battles;
-    if (hasBackend) {
-      try {
-        const res = await apiClient.voteBattle(battleId, side);
-        setBattles((prev) => prev.map((b) => (b.id === battleId ? res.battle : b)));
-        onNotify('Battle vote recorded.');
-      } catch (err) {
-        setBattles(prevSnapshot);
-        onNotify(err instanceof Error ? err.message : 'Failed to vote in battle.');
+    try {
+      if (hasBackend) {
+        try {
+          const res = await apiClient.voteBattle(battleId, side);
+          setBattles((prev) => prev.map((b) => (b.id === battleId ? res.battle : b)));
+          onNotify('Vote recorded!');
+        } catch (err) {
+          setBattles(prevSnapshot);
+          onNotify(err instanceof Error ? err.message : 'Failed to vote in battle.');
+        }
+        return;
       }
-      return;
+      setBattles((prev) =>
+        prev.map((b) => {
+          if (b.id !== battleId || b.voted) return b;
+          return {
+            ...b,
+            voted: side,
+            left: { ...b.left, votes: b.left.votes + (side === 'left' ? 1 : 0) },
+            right: { ...b.right, votes: b.right.votes + (side === 'right' ? 1 : 0) },
+          };
+        })
+      );
+      onNotify('Vote recorded!');
+    } finally {
+      setBattleVoting(false);
     }
-    setBattles((prev) =>
-      prev.map((b) => {
-        if (b.id !== battleId || b.voted) return b;
-        return {
-          ...b,
-          voted: side,
-          left: { ...b.left, votes: b.left.votes + (side === 'left' ? 1 : 0) },
-          right: { ...b.right, votes: b.right.votes + (side === 'right' ? 1 : 0) },
-        };
-      })
-    );
   };
 
   const handleAddShot = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!shotCaption.trim()) return;
-    const cleanLocation = shotLocation.trim() || 'Campus Corner';
-    const cleanUrl =
-      shotImageUrl.trim() ||
-      'https://images.unsplash.com/photo-1541339907198-e08756dedf3f?auto=format&fit=crop&w=1000&q=80';
+    if (!shotCaption.trim() || shotSubmitting) return;
+    setShotSubmitting(true);
+    try {
+      const cleanLocation = shotLocation.trim() || 'Campus Corner';
+      const cleanUrl =
+        shotImageUrl.trim() ||
+        'https://images.unsplash.com/photo-1541339907198-e08756dedf3f?auto=format&fit=crop&w=1000&q=80';
 
-    if (hasBackend) {
+      if (hasBackend) {
+        onAddOpenMic({
+          id: `shot-${Date.now()}`,
+          kind: 'Photography',
+          title: cleanLocation,
+          content: shotCaption.trim(),
+          imageUrl: cleanUrl,
+          isAnonymous: shotAnon,
+          ...(shotAnon
+            ? {}
+            : {
+                authorId: user.id,
+                authorName: user.displayName,
+                author: {
+                  id: user.id,
+                  name: user.displayName,
+                  handle: user.handle,
+                  avatarColor: user.avatarColor,
+                  initials: user.initials,
+                  department: user.department,
+                  year: user.year,
+                  verified: true,
+                },
+              }),
+          likes: 1,
+          likedByMe: true,
+          timestamp: 'Just now',
+        });
+      } else {
+        setCampusShots((prev) => [
+          {
+            id: `shot-${Date.now()}`,
+            location: cleanLocation,
+            caption: shotCaption.trim(),
+            imageUrl: cleanUrl,
+            ...(!shotAnon ? { authorId: user.id, authorName: user.displayName } : {}),
+            authorLabel: shotAnon ? 'Anonymous Student' : user.displayName,
+            isAnonymous: shotAnon,
+            timestamp: 'Just now',
+            likes: 1,
+            likedByMe: true,
+            fallbackGradient: SHOT_GRADIENTS[prev.length % SHOT_GRADIENTS.length],
+          },
+          ...prev,
+        ]);
+      }
+      onNotify('Posted to Fun Zone!');
+      setShotCaption('');
+      setShotImageUrl('');
+      setShotModalOpen(false);
+    } finally {
+      setShotSubmitting(false);
+    }
+  };
+
+  const handleMicSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!micTitle.trim() || !micContent.trim() || micSubmitting) return;
+    setMicSubmitting(true);
+    try {
       onAddOpenMic({
-        id: `shot-${Date.now()}`,
-        kind: 'Photography',
-        title: cleanLocation,
-        content: shotCaption.trim(),
-        imageUrl: cleanUrl,
-        isAnonymous: shotAnon,
-        ...(shotAnon
+        id: `om-${Date.now()}`,
+        kind: micKind,
+        title: micTitle.trim(),
+        content: micContent.trim(),
+        isAnonymous: micAnon,
+        ...(micAnon
           ? {}
           : {
               authorId: user.id,
@@ -1062,63 +1144,13 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
         likedByMe: true,
         timestamp: 'Just now',
       });
-    } else {
-      setCampusShots((prev) => [
-        {
-          id: `shot-${Date.now()}`,
-          location: cleanLocation,
-          caption: shotCaption.trim(),
-          imageUrl: cleanUrl,
-          ...(!shotAnon ? { authorId: user.id, authorName: user.displayName } : {}),
-          authorLabel: shotAnon ? 'Anonymous Student' : user.displayName,
-          isAnonymous: shotAnon,
-          timestamp: 'Just now',
-          likes: 1,
-          likedByMe: true,
-          fallbackGradient: SHOT_GRADIENTS[prev.length % SHOT_GRADIENTS.length],
-        },
-        ...prev,
-      ]);
-      onNotify('Campus Shot shared.');
+      onNotify('Posted to Fun Zone!');
+      setMicTitle('');
+      setMicContent('');
+      setMicModalOpen(false);
+    } finally {
+      setMicSubmitting(false);
     }
-
-    setShotCaption('');
-    setShotImageUrl('');
-    setShotModalOpen(false);
-  };
-
-  const handleMicSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!micTitle.trim() || !micContent.trim()) return;
-    onAddOpenMic({
-      id: `om-${Date.now()}`,
-      kind: micKind,
-      title: micTitle.trim(),
-      content: micContent.trim(),
-      isAnonymous: micAnon,
-      ...(micAnon
-        ? {}
-        : {
-            authorId: user.id,
-            authorName: user.displayName,
-            author: {
-              id: user.id,
-              name: user.displayName,
-              handle: user.handle,
-              avatarColor: user.avatarColor,
-              initials: user.initials,
-              department: user.department,
-              year: user.year,
-              verified: true,
-            },
-          }),
-      likes: 1,
-      likedByMe: true,
-      timestamp: 'Just now',
-    });
-    setMicTitle('');
-    setMicContent('');
-    setMicModalOpen(false);
   };
 
   const handleSuggestBattle = (e: React.FormEvent) => {
@@ -1211,7 +1243,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
               />
               <button
                 type="submit"
-                disabled={!qotdInput.trim()}
+                disabled={!qotdInput.trim() || qotdSubmitting}
                 className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-[#FF5E62] to-[#FF9966] text-white shadow-xs hover:opacity-95 disabled:opacity-40 transition active:scale-[0.97] cursor-pointer"
                 aria-label="Send QOTD response"
               >
@@ -1683,8 +1715,9 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                 <div className="relative grid grid-cols-2 gap-3">
                   <button
                     type="button"
+                    disabled={battleVoting}
                     onClick={() => handleVoteBattle(activeBattle.id, 'left')}
-                    className="flex flex-col justify-between rounded-2xl border border-[#F3C8B9] bg-[#FFF1F2]/70 p-4 text-left transition-all duration-200 hover:border-[#F45D6E] active:scale-[0.98] cursor-pointer"
+                    className="flex flex-col justify-between rounded-2xl border border-[#F3C8B9] bg-[#FFF1F2]/70 p-4 text-left transition-all duration-200 hover:border-[#F45D6E] active:scale-[0.98] disabled:opacity-60 cursor-pointer"
                   >
                     <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-[#E11D48]">
                       Option A
@@ -1708,8 +1741,9 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
 
                   <button
                     type="button"
+                    disabled={battleVoting}
                     onClick={() => handleVoteBattle(activeBattle.id, 'right')}
-                    className="flex flex-col justify-between rounded-2xl border border-amber-200 bg-amber-50/70 p-4 text-left transition-all duration-200 hover:border-amber-400 active:scale-[0.98] cursor-pointer"
+                    className="flex flex-col justify-between rounded-2xl border border-amber-200 bg-amber-50/70 p-4 text-left transition-all duration-200 hover:border-amber-400 active:scale-[0.98] disabled:opacity-60 cursor-pointer"
                   >
                     <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-[#D97706]">
                       Option B
@@ -2496,9 +2530,10 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
             />
             <button
               type="submit"
-              className="rounded-full bg-gradient-to-r from-[#FF5E62] to-[#FF9966] px-4 py-2 text-xs font-bold text-white shadow-xs hover:opacity-95 cursor-pointer"
+              disabled={memeSubmitting}
+              className="rounded-full bg-gradient-to-r from-[#FF5E62] to-[#FF9966] px-4 py-2 text-xs font-bold text-white shadow-xs hover:opacity-95 disabled:opacity-50 cursor-pointer"
             >
-              Publish Meme
+              {memeSubmitting ? 'Publishing...' : 'Publish Meme'}
             </button>
           </div>
         </form>
@@ -2605,9 +2640,10 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
             />
             <button
               type="submit"
-              className="rounded-full bg-gradient-to-r from-[#FF5E62] to-[#FF9966] px-4 py-2 text-xs font-bold text-white shadow-xs hover:opacity-95 cursor-pointer"
+              disabled={shotSubmitting}
+              className="rounded-full bg-gradient-to-r from-[#FF5E62] to-[#FF9966] px-4 py-2 text-xs font-bold text-white shadow-xs hover:opacity-95 disabled:opacity-50 cursor-pointer"
             >
-              Post Shot
+              {shotSubmitting ? 'Posting...' : 'Post Shot'}
             </button>
           </div>
         </form>
@@ -2656,9 +2692,10 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
             />
             <button
               type="submit"
-              className="rounded-full bg-gradient-to-r from-orange-500 to-rose-500 px-4 py-2 text-xs font-bold text-white shadow-xs hover:opacity-95"
+              disabled={micSubmitting}
+              className="rounded-full bg-gradient-to-r from-orange-500 to-rose-500 px-4 py-2 text-xs font-bold text-white shadow-xs hover:opacity-95 disabled:opacity-50"
             >
-              Publish
+              {micSubmitting ? 'Publishing...' : 'Publish'}
             </button>
           </div>
         </form>

@@ -22,11 +22,11 @@ export const ToastBanner: React.FC<{
         : CheckCircle2;
 
   return (
-    <div className="fixed bottom-20 md:bottom-6 left-1/2 -translate-x-1/2 z-50 w-[calc(100%-2rem)] max-w-sm animate-fade-up">
+    <div className="pointer-events-none fixed bottom-24 left-4 right-28 md:bottom-6 md:left-1/2 md:right-auto md:-translate-x-1/2 md:w-full md:max-w-sm z-50 animate-fade-up">
       <div
         onClick={onDismiss}
         className={cn(
-          'flex items-center gap-2.5 rounded-xl border px-4 py-3 text-sm font-medium shadow-lg cursor-pointer bg-white',
+          'pointer-events-auto flex items-center gap-2.5 rounded-xl border px-4 py-3 text-sm font-medium shadow-lg cursor-pointer bg-white',
           toast.tone === 'warning'
             ? 'border-[#E9D7CE] text-[#8E593E]'
             : 'border-[#D5DFD7] text-[#20211F]'

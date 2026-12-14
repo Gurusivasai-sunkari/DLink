@@ -60,6 +60,7 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
   const [category, setCategory] = useState<PostCategory>(normalizedInitialCategory);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [uploadingImages, setUploadingImages] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const [isAnonymous, setIsAnonymous] = useState<boolean>(
     initialAnonymous ?? (normalizedInitialCategory === 'confession' || user.defaultAnonymous)
   );
@@ -190,14 +191,19 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
 
   const handlePublish = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!content.trim()) return;
-    onPublish(buildDraftPost());
-    setContent('');
-    setSelectedTags([]);
-    setCustomTagInput('');
-    setImageUrls([]);
-    setShowImagePicker(false);
-    onClose();
+    if (!content.trim() || isSubmitting) return;
+    setIsSubmitting(true);
+    try {
+      onPublish(buildDraftPost());
+      setContent('');
+      setSelectedTags([]);
+      setCustomTagInput('');
+      setImageUrls([]);
+      setShowImagePicker(false);
+      onClose();
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
@@ -495,11 +501,15 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
 
               <button
                 type="submit"
-                disabled={!content.trim()}
+                disabled={!content.trim() || isSubmitting}
                 className="inline-flex items-center gap-1.5 rounded-xl bg-[#526457] px-4 py-2 text-xs font-semibold text-white shadow-xs hover:bg-[#435348] disabled:opacity-40 transition"
               >
                 <Sparkles className="h-3.5 w-3.5" />
-                {isAnonymous ? 'Post Anonymously' : 'Publish'}
+                {isSubmitting
+                  ? 'Publishing...'
+                  : isAnonymous
+                    ? 'Post Anonymously'
+                    : 'Publish'}
               </button>
             </div>
           </form>
