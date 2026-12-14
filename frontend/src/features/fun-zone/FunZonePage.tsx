@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { motion } from 'framer-motion';
 import {
   ArrowRight,
   Camera,
@@ -1794,83 +1795,97 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
         })()}
       </section>
 
-      {/* 3. Category Filter Pills */}
-      <div className="flex items-center gap-2 overflow-x-auto no-scrollbar py-1.5 px-0.5">
-        {(
-          [
-            {
-              id: 'all',
-              label: '✨ All',
-              activeClass:
-                'border-transparent bg-gradient-to-r from-[#FF5E62] to-[#FF9966] text-white shadow-sm',
-              inactiveClass:
-                'border-[#F3CFC4] bg-[#FBEAE4]/80 text-slate-800 hover:bg-[#FBEAE4]',
-            },
-            {
-              id: 'memes',
-              label: '😂 Memes',
-              activeClass:
-                'border-transparent bg-gradient-to-r from-[#FF5E62] to-[#FF9966] text-white shadow-sm',
-              inactiveClass:
-                'border-purple-200/80 bg-purple-50/80 text-slate-800 hover:bg-purple-100/70',
-            },
-            {
-              id: 'shots',
-              label: '📸 Shots',
-              activeClass:
-                'border-transparent bg-gradient-to-r from-[#FF5E62] to-[#FF9966] text-white shadow-sm',
-              inactiveClass:
-                'border-sky-200/80 bg-sky-50/80 text-slate-800 hover:bg-sky-100/70',
-            },
-            {
-              id: 'creativity',
-              label: '🎨 Creativity',
-              activeClass:
-                'border-transparent bg-gradient-to-r from-[#FF5E62] to-[#FF9966] text-white shadow-sm',
-              inactiveClass:
-                'border-amber-200/80 bg-amber-50/80 text-slate-800 hover:bg-amber-100/70',
-            },
-            {
-              id: 'qotd',
-              label: '💬 QOTD',
-              activeClass:
-                'border-transparent bg-gradient-to-r from-[#FF5E62] to-[#FF9966] text-white shadow-sm',
-              inactiveClass:
-                'border-[#EDE6DC] bg-[#FCFBF7] text-slate-800 hover:bg-[#F3F1EC]',
-            },
-          ] as Array<{
-            id: FunZoneTab;
-            label: string;
-            activeClass: string;
-            inactiveClass: string;
-          }>
-        ).map((tab) => {
-          const isActive = activeTab === tab.id;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => {
-                setActiveTab(tab.id);
-                setPostMenuOpen(false);
-                if (tab.id === 'qotd') {
-                  setQotdExpanded(true);
-                  qotdSectionRef.current?.scrollIntoView({
-                    behavior: 'smooth',
-                    block: 'start',
-                  });
-                }
-              }}
-              className={cn(
-                'shrink-0 rounded-full border px-4 py-2 text-xs font-bold transition-all duration-200 active:scale-[0.97] cursor-pointer',
-                isActive ? tab.activeClass : tab.inactiveClass
-              )}
-            >
-              {tab.label}
-            </button>
-          );
-        })}
-      </div>
+      {/* 3. Category Filter Bar (Translucent Cover Track + Sliding Bubble + Unseen Badges) */}
+      {(() => {
+        const unseenMemes = orderedMemes.filter(
+          (m) => !initialSeenRef.current.has(m.id)
+        ).length;
+        const unseenShots = orderedShots.filter(
+          (s) => !initialSeenRef.current.has(s.id)
+        ).length;
+        const unseenCreative = orderedCreative.filter(
+          (c) => !initialSeenRef.current.has(c.id)
+        ).length;
+        const unseenAll = unseenMemes + unseenShots + unseenCreative;
+
+        const formatUnseen = (count: number): string | null => {
+          if (count <= 0) return null;
+          return count > 10 ? '10+' : String(count);
+        };
+
+        const filterTabs: Array<{
+          id: FunZoneTab;
+          label: string;
+          badge: string | null;
+        }> = [
+          { id: 'all', label: '✨ All', badge: formatUnseen(unseenAll) },
+          { id: 'memes', label: '😂 Memes', badge: formatUnseen(unseenMemes) },
+          { id: 'shots', label: '📸 Shots', badge: formatUnseen(unseenShots) },
+          {
+            id: 'creativity',
+            label: '🎨 Creativity',
+            badge: formatUnseen(unseenCreative),
+          },
+          { id: 'qotd', label: '💬 QOTD', badge: null },
+        ];
+
+        return (
+          <div className="relative bg-[#EFECE6]/80 backdrop-blur-sm border border-[#E5E0D5] p-1.5 pt-2.5 rounded-full flex items-center gap-1.5 overflow-x-auto no-scrollbar shadow-[inset_0_1px_3px_rgba(0,0,0,0.03)]">
+            {filterTabs.map((tab) => {
+              const isActive = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => {
+                    setActiveTab(tab.id);
+                    setPostMenuOpen(false);
+                    if (tab.id === 'qotd') {
+                      setQotdExpanded(true);
+                      qotdSectionRef.current?.scrollIntoView({
+                        behavior: 'smooth',
+                        block: 'start',
+                      });
+                    }
+                  }}
+                  className={cn(
+                    'relative shrink-0 rounded-full px-3.5 py-2 text-xs font-bold flex items-center gap-1.5 transition-colors active:scale-95 cursor-pointer',
+                    isActive
+                      ? 'text-white'
+                      : 'text-[#374151] hover:text-[#111827]'
+                  )}
+                >
+                  {isActive && (
+                    <motion.span
+                      layoutId="funzone-category-bubble"
+                      transition={{
+                        type: 'spring',
+                        stiffness: 360,
+                        damping: 28,
+                      }}
+                      className="absolute inset-0 rounded-full bg-gradient-to-r from-[#FF7A59] to-[#F97316] shadow-[0_3px_10px_rgba(249,115,22,0.28)]"
+                    />
+                  )}
+                  {isActive && (
+                    <span
+                      aria-hidden="true"
+                      className="relative z-10 w-1.5 h-1.5 rounded-full bg-white/90"
+                    />
+                  )}
+                  <span className="relative z-10 whitespace-nowrap">
+                    {tab.label}
+                  </span>
+                  {tab.badge && (
+                    <span className="absolute -top-1.5 -right-1 z-10 bg-[#FF5A36] text-white text-[10px] font-bold px-1.5 py-0.5 rounded-full leading-none shadow-sm ring-2 ring-[#FAF7F2]">
+                      {tab.badge}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        );
+      })()}
 
       {/* 4. Unified Feed Header + Contextual "+ Post" Sub-Options Menu */}
       {activeTab === 'qotd' ? (
