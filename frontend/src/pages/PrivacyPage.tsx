@@ -112,7 +112,7 @@ export const PrivacyPage: React.FC<PrivacyPageProps> = ({
           </section>
 
           <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-[#E2DFD7] pt-6 text-xs text-[#6B7280]">
-            <span>DLink Campus Community Platform</span>
+            <span>© {new Date().getFullYear()} DLink</span>
             <div className="flex items-center gap-4">
               <button
                 type="button"

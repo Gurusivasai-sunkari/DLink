@@ -35,6 +35,7 @@ export const ROLE_ROUTES: RoleRoutePolicy[] = [
   { section: 'access-denied', path: '/access-denied', allowedRoles: ALL_ROLES },
   { section: 'terms', path: '/terms', allowedRoles: ALL_ROLES },
   { section: 'privacy', path: '/privacy', allowedRoles: ALL_ROLES },
+  { section: 'not-found', path: '/404', allowedRoles: ALL_ROLES },
 ];
 
 export function canAccessSection(section: NavSection, role: UserRole): boolean {
@@ -94,7 +95,7 @@ export function parseSectionFromLocation(
     return 'post-detail';
   }
   const matched = ROLE_ROUTES.find((r) => r.path === normalizedPath);
-  return matched ? matched.section : 'home';
+  return matched ? matched.section : 'not-found';
 }
 
 export function parsePostIdFromLocation(

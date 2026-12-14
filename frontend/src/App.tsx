@@ -112,6 +112,9 @@ const TermsPage = lazy(() =>
 const PrivacyPage = lazy(() =>
   import('./pages/PrivacyPage').then((m) => ({ default: m.PrivacyPage }))
 );
+const NotFoundPage = lazy(() =>
+  import('./pages/NotFoundPage').then((m) => ({ default: m.NotFoundPage }))
+);
 
 const PageFallback = () => (
   <div className="p-6 text-center text-xs text-[#77766F]">Loading view...</div>
@@ -1627,6 +1630,14 @@ export function App() {
           onBack={() => navigate('home')}
           onNavigateTerms={() => navigate('terms')}
         />
+      </Suspense>
+    );
+  }
+
+  if (activeSection === 'not-found') {
+    return (
+      <Suspense fallback={<PageFallback />}>
+        <NotFoundPage onBackHome={() => navigate('home', undefined, true)} />
       </Suspense>
     );
   }

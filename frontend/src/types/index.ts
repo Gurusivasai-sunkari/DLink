@@ -24,7 +24,8 @@ export type NavSection =
   | 'admin-login'
   | 'access-denied'
   | 'terms'
-  | 'privacy';
+  | 'privacy'
+  | 'not-found';
 
 export type PostCategory =
   | 'campus_voice'

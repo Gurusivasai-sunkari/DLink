@@ -228,7 +228,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         />
       </main>
 
-      <footer className="border-t border-white/10 bg-[#0B0B0D] px-4 py-6 text-center text-xs text-[#A1A1AA]">
+      <footer className="border-t border-white/10 bg-[#0B0B0D] px-4 py-6 text-center text-xs text-[#A1A1AA] space-y-1.5">
         <p>
           By continuing, you agree to our{' '}
           <a
@@ -256,6 +256,9 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           >
             Privacy Policy
           </a>
+        </p>
+        <p className="text-[11px] text-[#71717A]">
+          © {new Date().getFullYear()} DLink
         </p>
       </footer>
 
