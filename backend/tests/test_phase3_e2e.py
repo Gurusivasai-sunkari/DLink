@@ -61,24 +61,27 @@ def test_suspended_user_expired_invalid_and_role_enforcement(e2e_db):
     client = TestClient(fastapi_app)
     active = User(email="act@srmap.edu.in", displayName="Active", handle="@act", role=UserRole.STUDENT, onboardingCompleted=True)
     admin = User(email="adm@srmap.edu.in", displayName="Admin", handle="@adm", role=UserRole.ADMIN)
-    e2e_db.add_all([active, admin])
+    super_admin = User(email="sup@srmap.edu.in", displayName="Super", handle="@sup", role=UserRole.SUPER_ADMIN)
+    e2e_db.add_all([active, admin, super_admin])
     e2e_db.commit()
     e2e_db.refresh(active)
     e2e_db.refresh(admin)
+    e2e_db.refresh(super_admin)
 
     active_token = sign_auth_token(active.id, active.role)
     admin_token = sign_auth_token(admin.id, admin.role)
+    super_token = sign_auth_token(super_admin.id, super_admin.role)
 
     # 1. Active user allowed on protected routes, blocked on admin routes
     assert client.get("/api/posts", headers={"Authorization": f"Bearer {active_token}"}).status_code == 200
     assert client.get("/api/admin/overview", headers={"Authorization": f"Bearer {active_token}"}).status_code == 403
 
-    # 2. Admin suspends active user -> previously valid JWT is immediately blocked on protected routes (403)
+    # 2. Admin suspends active user with mandatory reason -> previously valid JWT is immediately blocked (403)
     assert (
         client.patch(
             f"/api/admin/students/{active.id}/suspend",
             headers={"Authorization": f"Bearer {admin_token}"},
-            json={"suspend": True},
+            json={"suspend": True, "reason": "Manual policy violation"},
         ).status_code
         == 200
     )

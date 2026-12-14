@@ -26,6 +26,7 @@ import {
 import { ShareSheetModal } from '../../components/ShareSheetModal';
 import BouncingDotTabs from '../../components/ui/BouncingDotTabs';
 import { GlassComposerPopover } from '../../components/ui/GlassComposerPopover';
+import LabelInput from '../../components/ui/LabelInput';
 import { useLocalStorage } from '../../hooks/useLocalStorage';
 import { isBackendConfigured } from '../../services/api';
 import { authStorage } from '../../features/auth/mockAuth';
@@ -361,46 +362,48 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
       {/* TAB 1: STUDY EXPERIENCE */}
       {activeTab === 'experiences' && (
         <div className="space-y-3.5 animate-fade-up">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="min-w-0 flex-1 overflow-x-auto no-scrollbar">
-              <div className="min-w-[300px]">
-                <BouncingDotTabs
-                  labels={['All', ...EXPERIENCE_CATEGORIES]}
-                  activeIndex={Math.max(
-                    0,
-                    (['All', ...EXPERIENCE_CATEGORIES] as const).indexOf(expFilter)
-                  )}
-                  onChange={(idx) => {
-                    const cats = ['All', ...EXPERIENCE_CATEGORIES] as const;
-                    const chosen = cats[idx];
-                    if (chosen) setExpFilter(chosen);
-                  }}
-                  background="transparent"
-                  activeColor="#18181B"
-                  inactiveColor="#71717A"
-                  dotColor="#3F4E42"
-                  size={8}
-                  arc={32}
-                  font={{
-                    fontFamily: '"Inter", system-ui, sans-serif',
-                    fontWeight: 600,
-                    fontSize: 13.5,
-                    letterSpacing: '-0.01em',
-                    lineHeight: '1.2em',
-                  }}
-                />
-              </div>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex-1 min-w-0 overflow-x-auto no-scrollbar">
+              <BouncingDotTabs
+                labels={['All', ...EXPERIENCE_CATEGORIES]}
+                activeIndex={Math.max(
+                  0,
+                  (['All', ...EXPERIENCE_CATEGORIES] as const).indexOf(expFilter)
+                )}
+                onChange={(idx) => {
+                  const cats = ['All', ...EXPERIENCE_CATEGORIES] as const;
+                  const chosen = cats[idx];
+                  if (chosen) setExpFilter(chosen);
+                }}
+                background="transparent"
+                activeColor="#18181B"
+                inactiveColor="#71717A"
+                dotColor="#3F4E42"
+                size={8}
+                arc={32}
+                advanced={{ wordGap: 14 }}
+                font={{
+                  fontFamily: '"Inter", system-ui, sans-serif',
+                  fontWeight: 600,
+                  fontSize: 13,
+                  letterSpacing: '-0.01em',
+                  lineHeight: '1.2em',
+                }}
+              />
             </div>
             <button
               type="button"
+              aria-label="Share Experience"
               onClick={(e) => {
                 setComposerAnchorRect(e.currentTarget.getBoundingClientRect());
                 setExpModalOpen(true);
               }}
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[#4F46E5] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#4338CA] transition cursor-pointer"
+              className="group inline-flex h-8 min-w-8 shrink-0 items-center justify-center rounded-full bg-[#4F46E5] px-2 text-xs font-semibold text-white hover:bg-[#4338CA] transition-colors cursor-pointer"
             >
-              <Plus className="h-3.5 w-3.5" />
-              Share Experience
+              <Plus className="h-4 w-4 shrink-0" />
+              <span className="overflow-hidden whitespace-nowrap max-w-0 opacity-0 ml-0 transition-all duration-200 ease-out [@media(hover:hover)]:group-hover:max-w-[150px] [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:group-hover:ml-1.5 [@media(hover:hover)]:group-hover:pr-1.5">
+                Share Experience
+              </span>
             </button>
           </div>
 
@@ -522,48 +525,50 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
       {/* TAB 2: DOUBT HUB */}
       {activeTab === 'doubts' && (
         <div className="space-y-3.5 animate-fade-up">
-          <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center justify-between gap-2">
             {/* 3 Simple Status Filter Chips: All | Unanswered | Solved */}
-            <div className="min-w-0 flex-1 overflow-x-auto no-scrollbar">
-              <div className="min-w-[260px]">
-                <BouncingDotTabs
-                  labels={['All', 'Unanswered', 'Solved']}
-                  activeIndex={Math.max(
-                    0,
-                    (['All', 'Unanswered', 'Solved'] as const).indexOf(doubtStatus)
-                  )}
-                  onChange={(idx) => {
-                    const statuses = ['All', 'Unanswered', 'Solved'] as const;
-                    const chosen = statuses[idx];
-                    if (chosen) setDoubtStatus(chosen);
-                  }}
-                  background="transparent"
-                  activeColor="#18181B"
-                  inactiveColor="#71717A"
-                  dotColor="#3F4E42"
-                  size={8}
-                  arc={32}
-                  font={{
-                    fontFamily: '"Inter", system-ui, sans-serif',
-                    fontWeight: 600,
-                    fontSize: 13.5,
-                    letterSpacing: '-0.01em',
-                    lineHeight: '1.2em',
-                  }}
-                />
-              </div>
+            <div className="flex-1 min-w-0 overflow-x-auto no-scrollbar">
+              <BouncingDotTabs
+                labels={['All', 'Unanswered', 'Solved']}
+                activeIndex={Math.max(
+                  0,
+                  (['All', 'Unanswered', 'Solved'] as const).indexOf(doubtStatus)
+                )}
+                onChange={(idx) => {
+                  const statuses = ['All', 'Unanswered', 'Solved'] as const;
+                  const chosen = statuses[idx];
+                  if (chosen) setDoubtStatus(chosen);
+                }}
+                background="transparent"
+                activeColor="#18181B"
+                inactiveColor="#71717A"
+                dotColor="#3F4E42"
+                size={8}
+                arc={32}
+                advanced={{ wordGap: 14 }}
+                font={{
+                  fontFamily: '"Inter", system-ui, sans-serif',
+                  fontWeight: 600,
+                  fontSize: 13,
+                  letterSpacing: '-0.01em',
+                  lineHeight: '1.2em',
+                }}
+              />
             </div>
 
             <button
               type="button"
+              aria-label="Ask Doubt"
               onClick={(e) => {
                 setComposerAnchorRect(e.currentTarget.getBoundingClientRect());
                 setAskModalOpen(true);
               }}
-              className="inline-flex items-center gap-1.5 rounded-full bg-[#4F46E5] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#4338CA] transition cursor-pointer"
+              className="group inline-flex h-8 min-w-8 shrink-0 items-center justify-center rounded-full bg-[#4F46E5] px-2 text-xs font-semibold text-white hover:bg-[#4338CA] transition-colors cursor-pointer"
             >
-              <Plus className="h-3.5 w-3.5" />
-              Ask Doubt
+              <Plus className="h-4 w-4 shrink-0" />
+              <span className="overflow-hidden whitespace-nowrap max-w-0 opacity-0 ml-0 transition-all duration-200 ease-out [@media(hover:hover)]:group-hover:max-w-[150px] [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:group-hover:ml-1.5 [@media(hover:hover)]:group-hover:pr-1.5">
+                Ask Doubt
+              </span>
             </button>
           </div>
 
@@ -826,22 +831,22 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
                         }}
                         className="space-y-2 pt-1"
                       >
-                        <div className="flex gap-2">
-                          <input
-                            type="text"
+                        <div className="flex items-center gap-2">
+                          <LabelInput
+                            size="sm"
+                            label="Your Answer"
                             value={answerInputs[doubt.id] ?? ''}
-                            onChange={(e) =>
+                            onChange={(val) =>
                               setAnswerInputs((prev) => ({
                                 ...prev,
-                                [doubt.id]: e.target.value,
+                                [doubt.id]: val,
                               }))
                             }
-                            placeholder="Write a helpful explanation..."
-                            className="flex-1 rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3.5 py-2 text-xs focus:border-[#526457] focus:bg-white focus:outline-none"
+                            className="flex-1"
                           />
                           <button
                             type="submit"
-                            className="rounded-xl bg-[#4F46E5] px-4 py-2 text-xs font-semibold text-white hover:bg-[#4338CA]"
+                            className="mt-1.5 rounded-xl bg-[#4F46E5] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#4338CA]"
                           >
                             Answer
                           </button>
@@ -887,20 +892,16 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
               </button>
             ))}
           </div>
-          <input
-            type="text"
+          <LabelInput
+            label="Headline"
             value={expTitle}
-            onChange={(e) => setExpTitle(e.target.value)}
-            placeholder="Headline (e.g. How to ace Operating Systems viva)"
-            className="w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3.5 py-2 text-xs font-medium"
+            onChange={setExpTitle}
             required
           />
-          <input
-            type="text"
+          <LabelInput
+            label="Course Code"
             value={expCourse}
-            onChange={(e) => setExpCourse(e.target.value)}
-            placeholder="Course or Topic (optional, e.g. CS302)"
-            className="w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3.5 py-2 text-xs"
+            onChange={setExpCourse}
           />
           <textarea
             rows={4}
@@ -935,12 +936,10 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
         anchorRect={composerAnchorRect}
       >
         <form onSubmit={handleAskSubmit} className="space-y-3">
-          <input
-            type="text"
+          <LabelInput
+            label="Doubt Title"
             value={doubtTitle}
-            onChange={(e) => setDoubtTitle(e.target.value)}
-            placeholder="What are you stuck on?"
-            className="w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3.5 py-2 text-xs font-medium"
+            onChange={setDoubtTitle}
             required
           />
           <textarea
@@ -951,12 +950,10 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
             className="w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3.5 py-2 text-xs resize-none"
             required
           />
-          <input
-            type="text"
+          <LabelInput
+            label="Tags"
             value={doubtTagsInput}
-            onChange={(e) => setDoubtTagsInput(e.target.value)}
-            placeholder="Optional tags (e.g. #DSA, #Placements, #Python)"
-            className="w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3.5 py-2 text-xs"
+            onChange={setDoubtTagsInput}
           />
 
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1">

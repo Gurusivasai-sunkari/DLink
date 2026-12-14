@@ -199,6 +199,20 @@ export const apiClient = {
       body: JSON.stringify(payload),
     });
   },
+  getMyProfileStats() {
+    return request<{ stats: { myPostsCount: number; archivedCount: number; savedCount: number } }>(
+      '/api/users/me/stats'
+    );
+  },
+  getMyProfilePosts() {
+    return request<{ posts: any[] }>('/api/users/me/posts');
+  },
+  toggleArchivePost(postId: string) {
+    return request<{ id: string; isArchived: boolean }>(
+      `/api/posts/${encodeURIComponent(postId)}/archive`,
+      { method: 'PATCH' }
+    );
+  },
   getNotifications() {
     return request<{ notifications: AppNotification[] }>('/api/users/notifications');
   },
@@ -210,11 +224,65 @@ export const apiClient = {
   markAllNotificationsRead() {
     return request<{ ok: boolean }>('/api/users/notifications/read-all', { method: 'POST' });
   },
-  submitAppeal(reason: string) {
-    return request<{ appeal: UserAppeal }>('/api/users/appeals', {
+  submitAppeal(
+    reason: string,
+    targetType?: 'POST_REMOVAL' | 'COMMENT_REMOVAL' | 'PINK_SLIP' | 'ACCOUNT_SUSPENSION',
+    targetId?: string
+  ) {
+    return request<{ appeal: any }>('/api/users/appeals', {
       method: 'POST',
-      body: JSON.stringify({ reason }),
+      body: JSON.stringify(
+        targetType && targetId ? { reason, targetType, targetId } : { reason }
+      ),
     });
+  },
+  getEligibleAppeals() {
+    return request<{
+      eligibleActions: Array<{
+        targetType: 'POST_REMOVAL' | 'COMMENT_REMOVAL' | 'PINK_SLIP' | 'ACCOUNT_SUSPENSION';
+        targetId: string;
+        title: string;
+        detail: string;
+        createdAt: string;
+        hasPendingAppeal: boolean;
+      }>;
+      appeals: Array<{
+        id: string;
+        targetType?: 'POST_REMOVAL' | 'COMMENT_REMOVAL' | 'PINK_SLIP' | 'ACCOUNT_SUSPENSION' | null;
+        targetId?: string | null;
+        reason: string;
+        status: string;
+        decisionReason?: string | null;
+        reviewedAt?: string | null;
+        createdAt: string;
+      }>;
+    }>('/api/users/appeals/eligible');
+  },
+  searchPublicStudents(q: string) {
+    return request<{
+      students: Array<{
+        id: string;
+        displayName: string;
+        handle: string;
+        department: string;
+        year: string;
+        avatarId?: string | null;
+      }>;
+    }>(`/api/users/search?q=${encodeURIComponent(q)}`);
+  },
+  getPublicStudentProfile(userId: string) {
+    return request<{
+      profile: {
+        id: string;
+        displayName: string;
+        handle: string;
+        department: string;
+        year: string;
+        avatarId?: string | null;
+        discoverable: boolean;
+      };
+      posts: any[];
+    }>(`/api/users/${encodeURIComponent(userId)}/public`);
   },
 
   // Posts, Comments, Reactions, Bookmarks & Reports
@@ -740,7 +808,13 @@ export const apiClient = {
   listDictionary() {
     return request<{ keywords: ModerationKeyword[] }>('/api/admin/dictionary');
   },
-  addKeyword(payload: { word: string; category: string; severity: 'LOW' | 'MEDIUM' | 'HIGH' }) {
+  addKeyword(payload: {
+    word: string;
+    category: string;
+    severity: 'LOW' | 'MEDIUM' | 'HIGH';
+    language?: 'en' | 'te' | 'hi';
+    classification?: 'SEVERE_ABUSE' | 'TARGETED_HARASSMENT' | 'MILD_PROFANITY';
+  }) {
     return request<{ keyword: ModerationKeyword }>('/api/admin/dictionary', {
       method: 'POST',
       body: JSON.stringify(payload),

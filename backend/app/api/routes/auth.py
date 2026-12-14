@@ -109,6 +109,8 @@ def _serialize_self_user(user: User) -> dict:
         "semester": user.semester,
         "year": user.year,
         "bio": user.bio,
+        "avatarId": user.avatarId,
+        "profileSetupState": user.profileSetupState,
         "interests": user.interests,
         "skills": user.skills,
         "strikeCount": user.strikeCount,
@@ -167,7 +169,8 @@ def google_sign_in(body: GoogleSignInRequest, db: Session = Depends(get_db)):
         )
     except PermissionError as exc:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc))
-    except Exception:
+    except Exception as exc:
+        logger.warning("Google token verification failed: %s", type(exc).__name__)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Google token verification failed.",

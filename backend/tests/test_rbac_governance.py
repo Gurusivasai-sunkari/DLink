@@ -1,6 +1,7 @@
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
 
 from app.database.session import Base, get_db
 from app.main import fastapi_app
@@ -18,7 +19,11 @@ from app.security.jwt import sign_auth_token
 
 
 def _setup_test_db():
-    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False})
+    engine = create_engine(
+        "sqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
     Base.metadata.create_all(bind=engine)
     TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
@@ -116,7 +121,8 @@ def test_rbac_role_boundaries():
         t_admin = {"Authorization": f"Bearer {sign_auth_token(admin.id, admin.role)}"}
         t_super = {"Authorization": f"Bearer {sign_auth_token(super_admin.id, super_admin.role)}"}
 
-        # 1. Moderator cannot access global /api/admin
+        # 1. Student and Moderator cannot access global /api/admin
+        assert client.get("/api/admin/overview", headers=t_student).status_code == 403
         assert client.get("/api/admin/overview", headers=t_mod).status_code == 403
 
         # 2. Moderator can delete chat message in assigned community, but NOT unassigned community
@@ -135,15 +141,7 @@ def test_rbac_role_boundaries():
             == 403
         )
 
-        # 3. Admin CANNOT suspend students, change roles, or modify dictionary
-        assert (
-            client.patch(
-                f"/api/admin/students/{student.id}/suspend",
-                json={"suspend": True, "reason": "Test"},
-                headers=t_admin,
-            ).status_code
-            == 403
-        )
+        # 3. Admin CANNOT change global roles (403), CAN manage dictionary & manually suspend with mandatory reason
         assert (
             client.patch(
                 f"/api/admin/students/{student.id}/role",
@@ -153,12 +151,28 @@ def test_rbac_role_boundaries():
             == 403
         )
         assert (
+            client.patch(
+                f"/api/admin/students/{student.id}/suspend",
+                json={"suspend": True, "reason": "  "},
+                headers=t_admin,
+            ).status_code
+            == 400
+        )
+        assert (
+            client.patch(
+                f"/api/admin/students/{student.id}/suspend",
+                json={"suspend": True, "reason": "Manual admin suspension"},
+                headers=t_admin,
+            ).status_code
+            == 200
+        )
+        assert (
             client.post(
                 "/api/admin/dictionary",
                 json={"word": "badword", "category": "spam", "severity": "LOW"},
                 headers=t_admin,
             ).status_code
-            == 403
+            == 201
         )
 
         # 4. Super Admin CAN suspend, change roles, and manage dictionary
@@ -188,11 +202,6 @@ def test_rbac_role_boundaries():
         )
 
         # 5. Report creation notifies both ADMIN and SUPER_ADMIN
-        r_res = client.post(
-            "/api/reports",
-            json={"targetType": "Post", "targetId": post.id, "reason": "Spam post", "severity": "HIGH"},
-            headers=t_student,
-        )
         # Note: student was suspended above, so unsuspend first to test student report
         client.patch(
             f"/api/admin/students/{student.id}/suspend",
@@ -205,10 +214,36 @@ def test_rbac_role_boundaries():
             headers=t_student,
         )
         assert r_res.status_code == 201
+        report_id = r_res.json()["report"]["id"]
         notifs = db.query(Notification).filter(Notification.category == "moderation_report").all()
         notified_users = {n.userId for n in notifs}
         assert admin.id in notified_users
         assert super_admin.id in notified_users
+
+        # 6. Admin CAN resolve reports and moderate posts, and Super Admin can override with audit trail
+        admin_resolve = client.patch(
+            f"/api/admin/reports/{report_id}",
+            json={"status": "RESOLVED", "reason": "Reviewed by admin"},
+            headers=t_admin,
+        )
+        assert admin_resolve.status_code == 200
+        assert admin_resolve.json()["report"]["status"] == "RESOLVED"
+        assert (
+            client.patch(
+                f"/api/admin/moderation/posts/{post.id}",
+                json={"status": "REMOVED", "reason": "Confirmed spam"},
+                headers=t_admin,
+            ).status_code
+            == 200
+        )
+        assert (
+            client.post(
+                f"/api/admin/reports/{report_id}/override",
+                json={"status": "DISMISSED", "reason": "Super Admin review override"},
+                headers=t_super,
+            ).status_code
+            == 200
+        )
     finally:
         db.close()
         fastapi_app.dependency_overrides.clear()

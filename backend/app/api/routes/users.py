@@ -1,9 +1,32 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from typing import Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
+from app.core.profile_constants import (
+    MAX_INTERESTS,
+    SUPPORTED_AVATAR_IDS,
+    SUPPORTED_BRANCHES,
+    SUPPORTED_INTERESTS,
+    SUPPORTED_YEARS,
+)
 from app.database.session import get_db
-from app.models import Appeal, DisplayNameRequest, Notification, User
+from app.models import (
+    Appeal,
+    Bookmark,
+    Comment,
+    Community,
+    CommunityMember,
+    DisplayNameRequest,
+    ModerationStatus,
+    Notification,
+    PinkSlip,
+    Post,
+    User,
+    UserRole,
+)
 from app.security.jwt import AuthPayload
 from app.security.rbac import get_current_user, get_current_user_allow_suspended
 from app.security.sanitize import clean_name, clean_text, require_text
@@ -17,6 +40,8 @@ class UpdateProfileRequest(BaseModel):
     semester: str | None = Field(default=None, min_length=2, max_length=20)
     year: str | None = Field(default=None, min_length=2, max_length=20)
     bio: str | None = Field(default=None, max_length=400)
+    avatarId: str | None = Field(default=None, max_length=32)
+    profileSetupState: Literal["completed", "skipped"] | None = None
     interests: list[str] | None = Field(default=None, max_length=15)
     skills: list[str] | None = Field(default=None, max_length=15)
     defaultAnonymous: bool | None = None
@@ -25,6 +50,8 @@ class UpdateProfileRequest(BaseModel):
 
 class CreateAppealRequest(BaseModel):
     reason: str = Field(min_length=10, max_length=1000)
+    targetType: Literal["POST_REMOVAL", "COMMENT_REMOVAL", "PINK_SLIP", "ACCOUNT_SUSPENSION"] | None = None
+    targetId: str | None = Field(default=None, max_length=64)
 
 
 class DisplayNameChangeRequestBody(BaseModel):
@@ -46,6 +73,68 @@ def update_profile(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found.")
 
     updates = body.model_dump(exclude_none=True)
+    if "department" in updates:
+        branch_match = next(
+            (b for b in SUPPORTED_BRANCHES if b.lower() == updates["department"].strip().lower()),
+            None,
+        )
+        if branch_match is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Unsupported branch. Supported values: {', '.join(SUPPORTED_BRANCHES)}.",
+            )
+        updates["department"] = branch_match
+
+    if "year" in updates:
+        year_match = next(
+            (y for y in SUPPORTED_YEARS if y.lower() == updates["year"].strip().lower()),
+            None,
+        )
+        if year_match is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Unsupported academic year. Supported values: {', '.join(SUPPORTED_YEARS)}.",
+            )
+        updates["year"] = year_match
+
+    if "avatarId" in updates:
+        raw_avatar = updates["avatarId"].strip()
+        if raw_avatar in ("", "none", "initials"):
+            updates["avatarId"] = None
+        elif raw_avatar not in SUPPORTED_AVATAR_IDS:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Unsupported avatar identifier.",
+            )
+        else:
+            updates["avatarId"] = raw_avatar
+
+    if "interests" in updates:
+        deduped_interests: list[str] = []
+        seen_interests: set[str] = set()
+        for raw_interest in updates["interests"]:
+            cleaned = str(raw_interest).strip()
+            if not cleaned:
+                continue
+            matched = next(
+                (item for item in SUPPORTED_INTERESTS if item.lower() == cleaned.lower()),
+                None,
+            )
+            if matched is None:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Unsupported interest '{cleaned}'.",
+                )
+            if matched not in seen_interests:
+                seen_interests.add(matched)
+                deduped_interests.append(matched)
+        if len(deduped_interests) > MAX_INTERESTS:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Select at most {MAX_INTERESTS} interests.",
+            )
+        updates["interests"] = deduped_interests
+
     if "displayName" in updates:
         next_name = clean_name(updates["displayName"], max_length=80)
         if len(next_name) < 2:
@@ -74,6 +163,8 @@ def update_profile(
             "semester": user.semester,
             "year": user.year,
             "bio": user.bio,
+            "avatarId": user.avatarId,
+            "profileSetupState": user.profileSetupState,
             "interests": user.interests,
             "skills": user.skills,
             "defaultAnonymous": user.defaultAnonymous,
@@ -82,6 +173,71 @@ def update_profile(
             "role": user.role.value.lower(),
         }
     }
+
+
+@router.get("/me/stats")
+def get_my_profile_stats(
+    auth: AuthPayload = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    my_posts_count = (
+        db.query(func.count(Post.id))
+        .filter(
+            Post.authorId == auth.user_id,
+            Post.moderationStatus != ModerationStatus.REMOVED,
+        )
+        .scalar()
+        or 0
+    )
+    archived_count = (
+        db.query(func.count(Post.id))
+        .filter(
+            Post.authorId == auth.user_id,
+            Post.isArchived.is_(True),
+            Post.moderationStatus != ModerationStatus.REMOVED,
+        )
+        .scalar()
+        or 0
+    )
+    saved_count = (
+        db.query(func.count(Bookmark.id))
+        .join(Post, Bookmark.postId == Post.id)
+        .filter(
+            Bookmark.userId == auth.user_id,
+            Post.moderationStatus == ModerationStatus.PUBLISHED,
+            Post.isArchived.is_(False),
+        )
+        .scalar()
+        or 0
+    )
+    return {
+        "stats": {
+            "myPostsCount": int(my_posts_count),
+            "archivedCount": int(archived_count),
+            "savedCount": int(saved_count),
+        }
+    }
+
+
+@router.get("/me/posts")
+def list_my_profile_posts(
+    auth: AuthPayload = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    from app.api.routes.posts import _post_load_options, _serialize_post
+
+    rows = (
+        db.query(Post)
+        .filter(
+            Post.authorId == auth.user_id,
+            Post.moderationStatus != ModerationStatus.REMOVED,
+        )
+        .options(*_post_load_options())
+        .order_by(Post.createdAt.desc(), Post.id.desc())
+        .limit(100)
+        .all()
+    )
+    return {"posts": [_serialize_post(p, auth.user_id) for p in rows]}
 
 
 @router.get("/display-name-requests")
@@ -220,7 +376,76 @@ def submit_appeal(
     auth: AuthPayload = Depends(get_current_user_allow_suspended),
     db: Session = Depends(get_db),
 ):
-    appeal = Appeal(userId=auth.user_id, reason=body.reason.strip())
+    user = db.query(User).filter(User.id == auth.user_id).first()
+    if user is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found.")
+
+    target_type = body.targetType
+    target_id = body.targetId.strip() if body.targetId else None
+
+    if (target_type is None) != (target_id is None):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Both targetType and targetId are required for action-linked appeals.",
+        )
+
+    if target_type is None and user.isSuspended:
+        target_type = "ACCOUNT_SUSPENSION"
+        target_id = user.id
+
+    if target_type is not None and target_id is not None:
+        if target_type == "ACCOUNT_SUSPENSION":
+            if target_id != auth.user_id:
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You can only appeal your own suspension.")
+            if not user.isSuspended:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Your account is not suspended.")
+        elif target_type == "PINK_SLIP":
+            slip = db.query(PinkSlip).filter(PinkSlip.id == target_id).first()
+            if slip is None:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Pink slip not found.")
+            if slip.userId != auth.user_id:
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You can only appeal your own pink slip.")
+            if slip.status != "ACTIVE":
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only active pink slips can be appealed.")
+        elif target_type == "POST_REMOVAL":
+            post = db.query(Post).filter(Post.id == target_id).first()
+            if post is None:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Post not found.")
+            if post.authorId != auth.user_id:
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You can only appeal your own post.")
+            if post.moderationStatus != ModerationStatus.REMOVED:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only removed posts are eligible for appeal.")
+        elif target_type == "COMMENT_REMOVAL":
+            comment = db.query(Comment).filter(Comment.id == target_id).first()
+            if comment is None:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Comment not found.")
+            if comment.authorId != auth.user_id:
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You can only appeal your own comment.")
+            if comment.moderationStatus != ModerationStatus.REMOVED:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only removed comments are eligible for appeal.")
+
+        duplicate = (
+            db.query(Appeal)
+            .filter(
+                Appeal.userId == auth.user_id,
+                Appeal.targetType == target_type,
+                Appeal.targetId == target_id,
+                Appeal.status == "Pending",
+            )
+            .first()
+        )
+        if duplicate is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="A pending appeal already exists for this moderation decision.",
+            )
+
+    appeal = Appeal(
+        userId=auth.user_id,
+        targetType=target_type,
+        targetId=target_id,
+        reason=require_text(body.reason, max_length=1000),
+    )
     db.add(appeal)
     db.commit()
     db.refresh(appeal)
@@ -228,8 +453,225 @@ def submit_appeal(
         "appeal": {
             "id": appeal.id,
             "userId": appeal.userId,
+            "targetType": appeal.targetType,
+            "targetId": appeal.targetId,
             "reason": appeal.reason,
             "status": appeal.status,
+            "decisionReason": appeal.decisionReason,
+            "reviewedAt": appeal.reviewedAt.isoformat() if appeal.reviewedAt else None,
             "createdAt": appeal.createdAt.isoformat(),
         }
+    }
+
+
+@router.get("/appeals/eligible")
+def list_eligible_appeals(
+    auth: AuthPayload = Depends(get_current_user_allow_suspended),
+    db: Session = Depends(get_db),
+):
+    user = db.query(User).filter(User.id == auth.user_id).first()
+    if user is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found.")
+
+    my_appeals = (
+        db.query(Appeal)
+        .filter(Appeal.userId == auth.user_id)
+        .order_by(Appeal.createdAt.desc())
+        .limit(50)
+        .all()
+    )
+    pending_keys = {
+        (a.targetType, a.targetId)
+        for a in my_appeals
+        if a.status == "Pending" and a.targetType and a.targetId
+    }
+
+    eligible: list[dict] = []
+    if user.isSuspended:
+        eligible.append(
+            {
+                "targetType": "ACCOUNT_SUSPENSION",
+                "targetId": user.id,
+                "title": "Account Suspension",
+                "detail": "Your account is currently suspended.",
+                "createdAt": user.updatedAt.isoformat(),
+                "hasPendingAppeal": ("ACCOUNT_SUSPENSION", user.id) in pending_keys,
+            }
+        )
+
+    active_slips = (
+        db.query(PinkSlip)
+        .filter(PinkSlip.userId == auth.user_id, PinkSlip.status == "ACTIVE")
+        .order_by(PinkSlip.createdAt.desc())
+        .limit(20)
+        .all()
+    )
+    for slip in active_slips:
+        eligible.append(
+            {
+                "targetType": "PINK_SLIP",
+                "targetId": slip.id,
+                "title": f"Pink Slip #{slip.slipNumber}",
+                "detail": slip.reason,
+                "createdAt": slip.createdAt.isoformat(),
+                "hasPendingAppeal": ("PINK_SLIP", slip.id) in pending_keys,
+            }
+        )
+
+    removed_posts = (
+        db.query(Post)
+        .filter(Post.authorId == auth.user_id, Post.moderationStatus == ModerationStatus.REMOVED)
+        .order_by(Post.updatedAt.desc())
+        .limit(20)
+        .all()
+    )
+    for post in removed_posts:
+        preview = (post.title or post.content or "")[:100]
+        eligible.append(
+            {
+                "targetType": "POST_REMOVAL",
+                "targetId": post.id,
+                "title": "Post Removed",
+                "detail": preview,
+                "createdAt": post.updatedAt.isoformat(),
+                "hasPendingAppeal": ("POST_REMOVAL", post.id) in pending_keys,
+            }
+        )
+
+    removed_comments = (
+        db.query(Comment)
+        .filter(Comment.authorId == auth.user_id, Comment.moderationStatus == ModerationStatus.REMOVED)
+        .order_by(Comment.updatedAt.desc())
+        .limit(20)
+        .all()
+    )
+    for comment in removed_comments:
+        eligible.append(
+            {
+                "targetType": "COMMENT_REMOVAL",
+                "targetId": comment.id,
+                "title": "Comment Removed",
+                "detail": (comment.content or "")[:100],
+                "createdAt": comment.updatedAt.isoformat(),
+                "hasPendingAppeal": ("COMMENT_REMOVAL", comment.id) in pending_keys,
+            }
+        )
+
+    return {
+        "eligibleActions": eligible,
+        "appeals": [
+            {
+                "id": a.id,
+                "targetType": a.targetType,
+                "targetId": a.targetId,
+                "reason": a.reason,
+                "status": a.status,
+                "decisionReason": a.decisionReason,
+                "reviewedAt": a.reviewedAt.isoformat() if a.reviewedAt else None,
+                "createdAt": a.createdAt.isoformat(),
+            }
+            for a in my_appeals
+        ],
+    }
+
+
+@router.get("/search")
+def search_public_students(
+    q: str = Query(default="", max_length=100),
+    auth: AuthPayload = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    query = db.query(User).filter(
+        User.discoverable.is_(True),
+        User.isSuspended.is_(False),
+        User.onboardingCompleted.is_(True),
+    )
+    term = q.strip()
+    if term:
+        escaped = term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        like = f"%{escaped}%"
+        query = query.filter(
+            or_(
+                User.displayName.ilike(like, escape="\\"),
+                User.handle.ilike(like, escape="\\"),
+                User.department.ilike(like, escape="\\"),
+            )
+        )
+    rows = query.order_by(User.displayName.asc()).limit(30).all()
+    return {
+        "students": [
+            {
+                "id": u.id,
+                "displayName": u.displayName,
+                "handle": u.handle,
+                "department": u.department,
+                "year": u.year,
+                "avatarId": u.avatarId,
+            }
+            for u in rows
+        ]
+    }
+
+
+@router.get("/{user_id}/public")
+def get_public_student_profile(
+    user_id: str,
+    auth: AuthPayload = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    from app.api.routes.posts import _post_load_options, _serialize_post
+
+    target = db.query(User).filter(User.id == user_id).first()
+    if target is None or target.isSuspended:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Student not found.")
+
+    if target.id != auth.user_id and not target.discoverable:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This student profile is private.",
+        )
+
+    q = (
+        db.query(Post)
+        .filter(
+            Post.authorId == target.id,
+            Post.isAnonymous.is_(False),
+            Post.isArchived.is_(False),
+            Post.moderationStatus == ModerationStatus.PUBLISHED,
+        )
+    )
+    if auth.role not in {UserRole.ADMIN, UserRole.SUPER_ADMIN, UserRole.MODERATOR}:
+        joined_sub = select(CommunityMember.communityId).where(
+            CommunityMember.userId == auth.user_id,
+            CommunityMember.status == "JOINED",
+        )
+        public_comm_sub = select(Community.id).where(
+            Community.visibility == "PUBLIC",
+            Community.isActive.is_(True),
+            Community.isArchived.is_(False),
+        )
+        q = q.filter(
+            (Post.communityId.is_(None))
+            | (Post.communityId.in_(joined_sub))
+            | (Post.communityId.in_(public_comm_sub))
+        )
+
+    rows = (
+        q.options(*_post_load_options())
+        .order_by(Post.createdAt.desc(), Post.id.desc())
+        .limit(50)
+        .all()
+    )
+
+    return {
+        "profile": {
+            "id": target.id,
+            "displayName": target.displayName,
+            "handle": target.handle,
+            "department": target.department,
+            "year": target.year,
+            "avatarId": target.avatarId,
+            "discoverable": target.discoverable,
+        },
+        "posts": [_serialize_post(p, auth.user_id) for p in rows],
     }

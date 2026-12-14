@@ -114,6 +114,114 @@
   animation: shimmer 1.4s infinite linear;
 }
 
+/* LabelInput shared styles (single global definition, zero per-instance <style> injection) */
+.lbi-ring {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border-style: solid;
+  border-width: 1.4px;
+  border-color: var(--lbi-ink, rgba(24, 24, 27, 0.16));
+  transition: border-color 0.2s ease;
+}
+.lbi[data-focus="false"][data-bad="false"]:hover .lbi-ring {
+  border-color: var(--lbi-ink-hot, rgba(24, 24, 27, 0.32));
+}
+.lbi-gap {
+  position: absolute;
+  top: -1.5px;
+  height: 3px;
+  pointer-events: none;
+  background: var(--lbi-bg, #ffffff);
+  transform-origin: center;
+  transform: scaleX(0);
+  transition: transform 0.26s cubic-bezier(0.3, 0.7, 0.3, 1) 0.04s;
+}
+.lbi[data-up="true"] .lbi-gap {
+  transform: scaleX(1);
+  transition-delay: 0s;
+}
+.lbi-label {
+  transition: transform 0.26s cubic-bezier(0.3, 0.7, 0.3, 1), color 0.2s ease;
+}
+.lbi-label span {
+  display: inline-block;
+  white-space: pre;
+}
+.lbi[data-focus="true"] .lbi-label span {
+  animation: lbi-hop 0.34s cubic-bezier(0.3, 0.7, 0.4, 1) both;
+  animation-delay: calc(var(--i) * 18ms);
+}
+@keyframes lbi-hop {
+  0%, 100% {
+    transform: translateY(0);
+  }
+  40% {
+    transform: translateY(-3px);
+  }
+}
+.lbi-field {
+  text-overflow: ellipsis;
+  cursor: text;
+}
+.lbi-field:focus {
+  text-overflow: clip;
+}
+.lbi-field[data-flip="0"] {
+  animation: lbi-flip-a 0.22s ease;
+}
+.lbi-field[data-flip="1"] {
+  animation: lbi-flip-b 0.22s ease;
+}
+@keyframes lbi-flip-a {
+  from {
+    opacity: 0.35;
+    filter: blur(2px);
+  }
+  to {
+    opacity: 1;
+    filter: none;
+  }
+}
+@keyframes lbi-flip-b {
+  from {
+    opacity: 0.35;
+    filter: blur(2px);
+  }
+  to {
+    opacity: 1;
+    filter: none;
+  }
+}
+.lbi-eye:hover {
+  background: rgba(113, 113, 122, 0.14);
+}
+.lbi-eye svg {
+  position: absolute;
+  transition: opacity 0.18s ease, transform 0.18s ease;
+}
+.lbi-err {
+  animation: lbi-err 0.18s ease both;
+}
+@keyframes lbi-err {
+  from {
+    opacity: 0;
+    transform: translateY(-3px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lbi-gap,
+  .lbi-label {
+    transition: none;
+  }
+  .lbi[data-focus="true"] .lbi-label span,
+  .lbi-field[data-flip],
+  .lbi-err {
+    animation: none;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   html {
     scroll-behavior: auto;

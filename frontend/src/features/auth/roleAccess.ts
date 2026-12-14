@@ -94,8 +94,25 @@ export function parseSectionFromLocation(
   if (normalizedPath === '/posts' || normalizedPath.startsWith('/posts/')) {
     return 'post-detail';
   }
+  if (normalizedPath.startsWith('/users/')) {
+    return 'profile';
+  }
   const matched = ROLE_ROUTES.find((r) => r.path === normalizedPath);
   return matched ? matched.section : 'not-found';
+}
+
+export function parseProfileUserIdFromLocation(
+  pathname: string = window.location.pathname
+): string | null {
+  const match = pathname.match(/^\/users\/([^/]+)\/?$/i);
+  if (match && match[1]) {
+    try {
+      return decodeURIComponent(match[1]);
+    } catch {
+      return match[1];
+    }
+  }
+  return null;
 }
 
 export function parsePostIdFromLocation(

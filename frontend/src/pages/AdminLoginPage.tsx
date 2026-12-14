@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { ArrowLeft, KeyRound, Lock, ShieldCheck } from 'lucide-react';
 import { DLinkLogo } from '../components/DLinkLogo';
+import LabelInput from '../components/ui/LabelInput';
 
 interface AdminLoginPageProps {
   onLogin: (registrationNumber: string, password: string) => Promise<{
@@ -144,46 +145,31 @@ export const AdminLoginPage: React.FC<AdminLoginPageProps> = ({
           )}
 
           {needsPasswordChange ? (
-            <form onSubmit={handleChangePassword} className="space-y-3.5">
-              <div>
-                <label className="block text-xs font-semibold text-[#20211F] mb-1">
-                  Current Password
-                </label>
-                <input
-                  type="password"
-                  value={currentPassword}
-                  onChange={(e) => setCurrentPassword(e.target.value)}
-                  autoComplete="current-password"
-                  className="w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3.5 py-2.5 text-xs focus:border-[#526457] focus:bg-white focus:outline-none"
-                  required
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-[#20211F] mb-1">
-                  New Password (min 10 chars)
-                </label>
-                <input
-                  type="password"
-                  value={newPassword}
-                  onChange={(e) => setNewPassword(e.target.value)}
-                  autoComplete="new-password"
-                  className="w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3.5 py-2.5 text-xs focus:border-[#526457] focus:bg-white focus:outline-none"
-                  required
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-[#20211F] mb-1">
-                  Confirm New Password
-                </label>
-                <input
-                  type="password"
-                  value={confirmPassword}
-                  onChange={(e) => setConfirmPassword(e.target.value)}
-                  autoComplete="new-password"
-                  className="w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3.5 py-2.5 text-xs focus:border-[#526457] focus:bg-white focus:outline-none"
-                  required
-                />
-              </div>
+            <form onSubmit={handleChangePassword} className="space-y-3">
+              <LabelInput
+                label="Current Password"
+                kind="password"
+                value={currentPassword}
+                onChange={setCurrentPassword}
+                autoComplete="current-password"
+                required
+              />
+              <LabelInput
+                label="New Password"
+                kind="password"
+                value={newPassword}
+                onChange={setNewPassword}
+                autoComplete="new-password"
+                required
+              />
+              <LabelInput
+                label="Confirm Password"
+                kind="password"
+                value={confirmPassword}
+                onChange={setConfirmPassword}
+                autoComplete="new-password"
+                required
+              />
               <button
                 type="submit"
                 disabled={loading}
@@ -194,36 +180,24 @@ export const AdminLoginPage: React.FC<AdminLoginPageProps> = ({
               </button>
             </form>
           ) : (
-            <form onSubmit={handleSubmit} className="space-y-3.5">
-              <div>
-                <label className="block text-xs font-semibold text-[#20211F] mb-1">
-                  Registration Number
-                </label>
-                <input
-                  type="text"
-                  value={regNo}
-                  onChange={(e) => setRegNo(e.target.value)}
-                  placeholder="Enter admin registration number"
-                  autoComplete="username"
-                  className="w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3.5 py-2.5 text-xs focus:border-[#526457] focus:bg-white focus:outline-none"
-                  required
-                />
-              </div>
+            <form onSubmit={handleSubmit} className="space-y-3">
+              <LabelInput
+                label="Registration Number"
+                kind="text"
+                value={regNo}
+                onChange={setRegNo}
+                autoComplete="username"
+                required
+              />
 
-              <div>
-                <label className="block text-xs font-semibold text-[#20211F] mb-1">
-                  Password
-                </label>
-                <input
-                  type="password"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Enter password"
-                  autoComplete="current-password"
-                  className="w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3.5 py-2.5 text-xs focus:border-[#526457] focus:bg-white focus:outline-none"
-                  required
-                />
-              </div>
+              <LabelInput
+                label="Password"
+                kind="password"
+                value={password}
+                onChange={setPassword}
+                autoComplete="current-password"
+                required
+              />
 
               <button
                 type="submit"

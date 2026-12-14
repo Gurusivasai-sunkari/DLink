@@ -95,9 +95,10 @@ def test_five_rbac_levels_and_super_admin_bootstrap(audit_db):
     assert client.get("/api/admin/moderation/queue", headers=_headers(users[UserRole.STUDENT])).status_code == 403
     assert client.get("/api/admin/overview", headers=_headers(users[UserRole.STUDENT])).status_code == 403
 
-    # COMMUNITY_MODERATOR & MODERATOR: allowed moderation queue, blocked from role changes & event creation
+    # COMMUNITY_MODERATOR & MODERATOR: blocked from global /api/admin/* routes & role changes
     for mod_role in (UserRole.COMMUNITY_MODERATOR, UserRole.MODERATOR):
-        assert client.get("/api/admin/moderation/queue", headers=_headers(users[mod_role])).status_code == 200
+        assert client.get("/api/admin/moderation/queue", headers=_headers(users[mod_role])).status_code == 403
+        assert client.get("/api/admin/overview", headers=_headers(users[mod_role])).status_code == 403
         assert (
             client.patch(
                 f"/api/admin/students/{users[UserRole.STUDENT].id}/role",
@@ -107,12 +108,22 @@ def test_five_rbac_levels_and_super_admin_bootstrap(audit_db):
             == 403
         )
 
-    # ADMIN: allowed student suspension & events, blocked from role promotion
+    # ADMIN: allowed moderation queue, overview & manual suspension with reason, blocked from role promotion
+    assert client.get("/api/admin/moderation/queue", headers=_headers(users[UserRole.ADMIN])).status_code == 200
+    assert client.get("/api/admin/overview", headers=_headers(users[UserRole.ADMIN])).status_code == 200
     assert (
         client.patch(
             f"/api/admin/students/{users[UserRole.STUDENT].id}/suspend",
             headers=_headers(users[UserRole.ADMIN]),
-            json={"suspend": True},
+            json={"suspend": True, "reason": "Policy violation"},
+        ).status_code
+        == 200
+    )
+    assert (
+        client.patch(
+            f"/api/admin/students/{users[UserRole.STUDENT].id}/suspend",
+            headers=_headers(supers[0]),
+            json={"suspend": False, "reason": "Restored by Super Admin"},
         ).status_code
         == 200
     )

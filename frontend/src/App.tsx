@@ -41,6 +41,7 @@ import {
   getPathForSection,
   isAdminRole,
   parsePostIdFromLocation,
+  parseProfileUserIdFromLocation,
   parseSectionFromLocation,
 } from './features/auth/roleAccess';
 import { checkContentModeration } from './utils/moderationEngine';
@@ -310,7 +311,26 @@ export function App() {
       : 'access-denied';
   });
   const [subTabHint, setSubTabHint] = useState<string | undefined>(undefined);
-  const [viewingStudent, setViewingStudent] = useState<PublicAuthor | null>(null);
+  const [viewingStudent, setViewingStudent] = useState<PublicAuthor | null>(() => {
+    const uid = parseProfileUserIdFromLocation();
+    return uid
+      ? {
+          id: uid,
+          name: 'Student',
+          handle: '',
+          avatarColor: 'bg-[#3F4E42] text-white',
+          initials: 'ST',
+          department: '',
+          year: '',
+        }
+      : null;
+  });
+  const profileOriginRef = useRef<{
+    section: NavSection;
+    scrollY: number;
+    postId: string | null;
+    searchQuery: string;
+  } | null>(null);
 
   // Persisted domain states (empty in production until backend hydration; populated in dev demo mode only)
   const [posts, setPosts] = useLocalStorage<CommunityPost[]>('dlink_v1_posts', []);
@@ -712,6 +732,69 @@ export function App() {
     });
   }, []);
 
+  const openStudentProfile = useCallback(
+    (student: PublicAuthor) => {
+      if (activeSectionRef.current !== 'profile') {
+        profileOriginRef.current = {
+          section: activeSectionRef.current,
+          scrollY: window.scrollY,
+          postId: activePostId,
+          searchQuery,
+        };
+      }
+      setViewingStudent(student);
+      activeSectionRef.current = 'profile';
+      setActiveSection('profile');
+      const targetPath = `/users/${encodeURIComponent(student.id)}`;
+      if (window.location.pathname !== targetPath) {
+        window.history.pushState(
+          {
+            fromSection: profileOriginRef.current?.section ?? 'home',
+            viewingStudentId: student.id,
+          },
+          '',
+          targetPath
+        );
+      }
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    },
+    [activePostId, searchQuery]
+  );
+
+  const handleBackFromStudentProfile = useCallback(() => {
+    const origin = profileOriginRef.current;
+    profileOriginRef.current = null;
+    setViewingStudent(null);
+
+    const targetSection: NavSection =
+      origin?.section && origin.section !== 'profile' ? origin.section : 'home';
+    const savedY = origin?.scrollY ?? 0;
+
+    if (targetSection === 'post-detail' && origin?.postId) {
+      setActivePostId(origin.postId);
+    }
+    if (targetSection === 'search' && origin?.searchQuery !== undefined) {
+      setSearchQuery(origin.searchQuery);
+    }
+
+    activeSectionRef.current = targetSection;
+    setActiveSection(targetSection);
+
+    const targetPath =
+      targetSection === 'post-detail' && origin?.postId
+        ? `/posts/${encodeURIComponent(origin.postId)}`
+        : getPathForSection(targetSection);
+    if (window.location.pathname !== targetPath) {
+      window.history.pushState(null, '', targetPath);
+    }
+
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        window.scrollTo({ top: savedY, behavior: 'auto' });
+      });
+    });
+  }, []);
+
   useEffect(() => {
     activeSectionRef.current = activeSection;
   }, [activeSection]);
@@ -719,15 +802,51 @@ export function App() {
   useEffect(() => {
     const syncFromUrl = () => {
       const wasPostDetail = activeSectionRef.current === 'post-detail';
+      const wasViewingPublicProfile =
+        activeSectionRef.current === 'profile' && Boolean(profileOriginRef.current);
       const requested = parseSectionFromLocation();
       if (requested === 'post-detail') {
         const pid = parsePostIdFromLocation();
         if (pid) setActivePostId(pid);
       }
+      if (requested === 'profile') {
+        const uid = parseProfileUserIdFromLocation();
+        if (uid) {
+          setViewingStudent((prev) =>
+            prev?.id === uid
+              ? prev
+              : {
+                  id: uid,
+                  name: 'Student',
+                  handle: '',
+                  avatarColor: 'bg-[#3F4E42] text-white',
+                  initials: 'ST',
+                  department: '',
+                  year: '',
+                }
+          );
+        } else {
+          setViewingStudent(null);
+        }
+      } else {
+        setViewingStudent(null);
+      }
       if (canAccessSection(requested, authSession.role)) {
         activeSectionRef.current = requested;
         setActiveSection(requested);
-        if (wasPostDetail && requested !== 'post-detail') {
+        if (wasViewingPublicProfile && requested !== 'profile') {
+          const origin = profileOriginRef.current;
+          profileOriginRef.current = null;
+          if (origin?.section === 'search' && origin.searchQuery !== undefined) {
+            setSearchQuery(origin.searchQuery);
+          }
+          const savedY = origin?.scrollY ?? 0;
+          requestAnimationFrame(() => {
+            requestAnimationFrame(() => {
+              window.scrollTo({ top: savedY, behavior: 'auto' });
+            });
+          });
+        } else if (wasPostDetail && requested !== 'post-detail') {
           const savedY = feedScrollYRef.current;
           requestAnimationFrame(() => {
             requestAnimationFrame(() => {
@@ -893,19 +1012,73 @@ export function App() {
   };
 
   const handleToggleArchivePost = (postId: string) => {
+    const target = posts.find((p) => p.id === postId);
+    if (!target) return;
+    const prevArchived = Boolean(target.isArchived);
+    const nextArchived = !prevArchived;
     setPosts((prev) =>
-      prev.map((p) => {
-        if (p.id !== postId) return p;
-        const nextArchived = !p.isArchived;
-        showToast(
-          nextArchived
-            ? 'Post archived — hidden from public feeds'
-            : 'Post unarchived',
-          'info'
-        );
-        return { ...p, isArchived: nextArchived };
-      })
+      prev.map((p) => (p.id === postId ? { ...p, isArchived: nextArchived } : p))
     );
+    if (hasBackendAuth()) {
+      apiClient
+        .toggleArchivePost(postId)
+        .then((res) => {
+          setPosts((prev) =>
+            prev.map((p) => (p.id === postId ? { ...p, isArchived: res.isArchived } : p))
+          );
+          showToast(
+            res.isArchived
+              ? 'Post archived — hidden from public feeds'
+              : 'Post restored to feed',
+            'info'
+          );
+        })
+        .catch((err) => {
+          setPosts((prev) =>
+            prev.map((p) => (p.id === postId ? { ...p, isArchived: prevArchived } : p))
+          );
+          showToast(
+            err instanceof Error ? err.message : 'Unable to update archive status',
+            'warning'
+          );
+        });
+      return;
+    }
+    showToast(
+      nextArchived ? 'Post archived — hidden from public feeds' : 'Post restored',
+      'info'
+    );
+  };
+
+  const persistProfileUpdate = (next: UserProfile, successMessage: string) => {
+    const prevUser = user;
+    setUser(next);
+    if (hasBackendAuth()) {
+      apiClient
+        .updateProfile({
+          displayName: next.displayName,
+          department: next.department,
+          semester: next.semester,
+          year: next.year,
+          avatarId: next.avatarId ?? 'none',
+          profileSetupState: next.profileSetupState ?? undefined,
+          interests: next.interests,
+          defaultAnonymous: next.defaultAnonymous,
+          discoverable: next.discoverable,
+        })
+        .then((res) => {
+          if (res?.user) {
+            setUser((curr) => ({ ...curr, ...res.user }));
+          }
+          showToast(successMessage);
+        })
+        .catch((err) => {
+          setUser(prevUser);
+          showToast(err instanceof Error ? err.message : 'Profile save failed', 'warning');
+        });
+      return;
+    }
+    showToast(successMessage);
   };
 
   const handleToggleBookmark = (postId: string) => {
@@ -1854,7 +2027,7 @@ export function App() {
             setReports((prev) => prev.map((r) => (r.id === id ? { ...r, status } : r)));
             showToast(`Report marked as ${status}`, 'info');
           }}
-          onAddKeyword={(word, severity, category) => {
+          onAddKeyword={(word, severity, category, language, classification) => {
             const normalized = word.trim().toLowerCase();
             if (!normalized || keywords.some((k) => k.word.toLowerCase() === normalized)) {
               showToast('Keyword already exists', 'info');
@@ -1866,6 +2039,8 @@ export function App() {
                   word: normalized,
                   category,
                   severity: severity.toUpperCase() as 'LOW' | 'MEDIUM' | 'HIGH',
+                  language,
+                  classification,
                 })
                 .then((res) => {
                   setKeywords((prev) => [mapBackendKeyword(res.keyword), ...prev]);
@@ -2018,10 +2193,7 @@ export function App() {
           onToggleCommentLike={handleToggleCommentLike}
           onReportPost={setReportTarget}
           onBlockAuthor={handleBlockAuthor}
-          onAuthorClick={(author) => {
-            setViewingStudent(author);
-            navigate('profile');
-          }}
+          onAuthorClick={openStudentProfile}
           onOpenPostDetail={openPostDetail}
           onNavigateFunZone={() => navigate('fun-zone', 'qotd')}
         />
@@ -2088,10 +2260,7 @@ export function App() {
             onToggleCommentLike={handleToggleCommentLike}
             onReportPost={setReportTarget}
             onBlockAuthor={handleBlockAuthor}
-            onAuthorClick={(author) => {
-              setViewingStudent(author);
-              navigate('profile');
-            }}
+            onAuthorClick={openStudentProfile}
           />
         )}
 
@@ -2408,10 +2577,7 @@ export function App() {
             }
           }}
           onNotify={(m) => showToast(m)}
-          onAuthorClick={(author) => {
-            setViewingStudent(author);
-            navigate('profile');
-          }}
+          onAuthorClick={openStudentProfile}
           onReportQotdContent={(payload) => {
             setReports((prev) => [
               {
@@ -2458,10 +2624,7 @@ export function App() {
           onDeletePost={handleDeletePost}
           onReportPost={setReportTarget}
           onBlockAuthor={handleBlockAuthor}
-          onAuthorClick={(author) => {
-            setViewingStudent(author);
-            navigate('profile');
-          }}
+          onAuthorClick={openStudentProfile}
           isAdminView={isAdminRole(user.role)}
           onAdminModeratePost={handleAdminModeratePost}
         />
@@ -2480,10 +2643,7 @@ export function App() {
           onAddReply={handleAddReply}
           onToggleCommentLike={handleToggleCommentLike}
           onReportPost={setReportTarget}
-          onAuthorClick={(author) => {
-            setViewingStudent(author);
-            navigate('profile');
-          }}
+          onAuthorClick={openStudentProfile}
           onToggleSaveNote={(noteId) =>
             setNotes((prev) =>
               prev.map((n) => (n.id === noteId ? { ...n, saved: !n.saved } : n))
@@ -2497,33 +2657,17 @@ export function App() {
         <ProfilePage
           user={user}
           viewingStudent={viewingStudent}
+          isBlocked={Boolean(viewingStudent && blockedIds.has(viewingStudent.id))}
+          onBackFromPublicProfile={handleBackFromStudentProfile}
+          onBlockAuthor={handleBlockAuthor}
+          onUnblockAuthor={(authorId) => {
+            setBlockedAuthors((prev) => prev.filter((b) => b.id !== authorId));
+            showToast('Account unblocked', 'info');
+          }}
           onClearViewingStudent={() => setViewingStudent(null)}
           posts={visiblePosts}
-          onUpdateProfile={(next) => {
-            const prevUser = user;
-            setUser(next);
-            if (hasBackendAuth()) {
-              apiClient
-                .updateProfile({
-                  displayName: next.displayName,
-                  department: next.department,
-                  semester: next.semester,
-                  year: next.year,
-                  bio: next.bio,
-                  interests: next.interests,
-                  skills: next.skills,
-                  defaultAnonymous: next.defaultAnonymous,
-                  discoverable: next.discoverable,
-                })
-                .then(() => showToast('Profile updated'))
-                .catch((err) => {
-                  setUser(prevUser);
-                  showToast(err instanceof Error ? err.message : 'Profile save failed', 'warning');
-                });
-              return;
-            }
-            showToast('Profile updated');
-          }}
+          isBackendAuth={hasBackendAuth()}
+          onUpdateProfile={(next) => persistProfileUpdate(next, 'Profile updated')}
           onToggleLike={handleToggleLike}
           onToggleBookmark={handleToggleBookmark}
           onToggleArchivePost={handleToggleArchivePost}
@@ -2579,10 +2723,7 @@ export function App() {
           studyGroups={[]}
           teams={[]}
           onNavigate={navigate}
-          onViewStudent={(student) => {
-            setViewingStudent(student);
-            navigate('profile');
-          }}
+          onViewStudent={openStudentProfile}
         />
       )}
 
@@ -2590,34 +2731,7 @@ export function App() {
         <SettingsPage
           user={user}
           blockedAuthors={blockedAuthors}
-          onUpdateProfile={(next) => {
-            const prevUser = user;
-            setUser(next);
-            if (hasBackendAuth()) {
-              apiClient
-                .updateProfile({
-                  displayName: next.displayName,
-                  department: next.department,
-                  semester: next.semester,
-                  year: next.year,
-                  bio: next.bio,
-                  interests: next.interests,
-                  skills: next.skills,
-                  defaultAnonymous: next.defaultAnonymous,
-                  discoverable: next.discoverable,
-                })
-                .then(() => showToast('Preferences saved'))
-                .catch((err) => {
-                  setUser(prevUser);
-                  showToast(
-                    err instanceof Error ? err.message : 'Failed to save preferences',
-                    'warning'
-                  );
-                });
-              return;
-            }
-            showToast('Preferences saved');
-          }}
+          onUpdateProfile={(next) => persistProfileUpdate(next, 'Preferences saved')}
           onUnblockAuthor={(authorId) => {
             setBlockedAuthors((prev) => prev.filter((b) => b.id !== authorId));
             showToast('Account unblocked', 'info');

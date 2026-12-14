@@ -4,7 +4,12 @@ interface GoogleSignInButtonProps {
   onCredential: (idToken: string) => Promise<void> | void;
 }
 
-const GOOGLE_CLIENT_ID = (import.meta.env.VITE_GOOGLE_CLIENT_ID || '').trim();
+const GOOGLE_CLIENT_ID = (import.meta.env.VITE_GOOGLE_CLIENT_ID || '')
+  .trim()
+  .replace(/^["']|["']$/g, '');
+
+let gsiInitialized = false;
+let activeCredentialHandler: ((idToken: string) => Promise<void> | void) | null = null;
 
 export const GoogleSignInButton: React.FC<GoogleSignInButtonProps> = ({
   onCredential,
@@ -14,6 +19,25 @@ export const GoogleSignInButton: React.FC<GoogleSignInButtonProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [unconfiguredNotice, setUnconfiguredNotice] = useState(false);
 
+  const handlerRef = useRef(onCredential);
+  handlerRef.current = onCredential;
+
+  useEffect(() => {
+    activeCredentialHandler = async (token: string) => {
+      setStatusError(null);
+      setSubmitting(true);
+      try {
+        await handlerRef.current(token);
+      } catch (err) {
+        setStatusError(
+          err instanceof Error ? err.message : 'Google Sign-In failed.'
+        );
+      } finally {
+        setSubmitting(false);
+      }
+    };
+  }, [onCredential]);
+
   useEffect(() => {
     if (!GOOGLE_CLIENT_ID || !containerRef.current) return;
 
@@ -21,26 +45,21 @@ export const GoogleSignInButton: React.FC<GoogleSignInButtonProps> = ({
       const gsi = (window as any).google?.accounts?.id;
       if (!gsi || !containerRef.current) return;
       try {
-        gsi.initialize({
-          client_id: GOOGLE_CLIENT_ID,
-          callback: async (resp: { credential?: string }) => {
-            if (!resp?.credential) {
-              setStatusError('Google Sign-In was cancelled or did not return an ID token.');
-              return;
-            }
-            setStatusError(null);
-            setSubmitting(true);
-            try {
-              await onCredential(resp.credential);
-            } catch (err) {
-              setStatusError(
-                err instanceof Error ? err.message : 'Google Sign-In failed.'
-              );
-            } finally {
-              setSubmitting(false);
-            }
-          },
-        });
+        if (!gsiInitialized) {
+          gsi.initialize({
+            client_id: GOOGLE_CLIENT_ID,
+            callback: async (resp: { credential?: string }) => {
+              if (!resp?.credential) {
+                setStatusError('Google Sign-In was cancelled or did not return an ID token.');
+                return;
+              }
+              if (activeCredentialHandler) {
+                await activeCredentialHandler(resp.credential);
+              }
+            },
+          });
+          gsiInitialized = true;
+        }
         containerRef.current.innerHTML = '';
         gsi.renderButton(containerRef.current, {
           theme: 'outline',
@@ -73,7 +92,7 @@ export const GoogleSignInButton: React.FC<GoogleSignInButtonProps> = ({
     script.onload = renderGsi;
     script.onerror = () => setStatusError('Failed to load Google Sign-In script.');
     document.head.appendChild(script);
-  }, [onCredential]);
+  }, []);
 
   if (!GOOGLE_CLIENT_ID) {
     return (
@@ -128,7 +147,7 @@ export const GoogleSignInButton: React.FC<GoogleSignInButtonProps> = ({
         </p>
       )}
       {statusError && (
-        <p role="alert" className="mt-1.5 text-[11px] text-rose-600 text-center">
+        <p role="alert" className="mt-1.5 text-[11px] text-[#9E4735] text-center">
           {statusError}
         </p>
       )}

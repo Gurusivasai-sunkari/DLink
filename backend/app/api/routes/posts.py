@@ -245,6 +245,7 @@ def _public_author(u: User | None) -> dict[str, Any] | None:
         "handle": u.handle,
         "department": u.department,
         "year": u.year,
+        "avatarId": u.avatarId,
     }
 
 
@@ -275,6 +276,7 @@ def _serialize_post(p: Post, current_user_id: str) -> dict[str, Any]:
         "category": p.category,
         "isAnonymous": p.isAnonymous,
         "isAnnouncement": p.isAnnouncement,
+        "isArchived": bool(p.isArchived),
         "moderationStatus": p.moderationStatus.value,
         "isOwnPost": p.authorId == current_user_id,
         "bookmarked": any(b.userId == current_user_id for b in p.bookmarks),
@@ -330,7 +332,7 @@ def list_posts(
     filter_norm = filter.strip().lower()
 
     def _apply_filters(q):
-        q = q.filter(Post.moderationStatus == ModerationStatus.PUBLISHED)
+        q = q.filter(Post.moderationStatus == ModerationStatus.PUBLISHED, Post.isArchived.is_(False))
         if communityId:
             q = q.filter(Post.communityId == communityId)
         else:
@@ -698,7 +700,7 @@ def list_my_bookmarks(
                 "createdAt": b.post.createdAt.isoformat(),
             }
             for b in rows
-            if b.post.moderationStatus == ModerationStatus.PUBLISHED
+            if b.post.moderationStatus == ModerationStatus.PUBLISHED and not b.post.isArchived
         ]
     }
 
@@ -830,6 +832,25 @@ def _get_own_live_post(db: Session, post_id: str, user_id: str) -> Post:
     ):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Post not found.")
     return post
+
+
+@router.patch("/{post_id}/archive")
+def toggle_archive_post(
+    post_id: str,
+    auth: AuthPayload = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    post = db.query(Post).filter(Post.id == post_id).first()
+    if post is None or post.moderationStatus == ModerationStatus.REMOVED:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Post not found.")
+    if post.authorId != auth.user_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only the post author can archive or restore this post.",
+        )
+    post.isArchived = not bool(post.isArchived)
+    db.commit()
+    return {"id": post.id, "isArchived": post.isArchived}
 
 
 @router.patch("/{post_id}", dependencies=[Depends(content_write_rate_limiter)])
