@@ -4,7 +4,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session, selectinload
 
 from app.database.session import get_db
-from app.integrations.realtime.socketio_server import sio
+from app.integrations.realtime.socketio_server import revoke_user_community_room, sio
 from app.middleware.rate_limit import content_write_rate_limiter
 from app.models import (
     AuditLog,
@@ -21,6 +21,7 @@ from app.moderation.pipeline import moderation_pipeline
 from app.security.jwt import AuthPayload
 from app.security.rbac import get_current_user, require_roles
 from app.security.sanitize import clean_name, clean_text, require_text
+from app.services.media_cleanup import execute_media_cleanup, prepare_media_cleanup
 
 router = APIRouter(prefix="/api/communities", tags=["Communities"])
 
@@ -506,7 +507,7 @@ def join_community(
 
 @router.post("/{community_id}/leave")
 @router.delete("/{community_id}/join")
-def leave_community(
+async def leave_community(
     community_id: str,
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -522,6 +523,7 @@ def leave_community(
     if existing:
         db.delete(existing)
         db.commit()
+    await revoke_user_community_room(auth.user_id, community_id)
     return {"joined": False, "membershipStatus": "NOT_JOINED"}
 
 
@@ -627,7 +629,7 @@ def list_community_members(
 
 
 @router.patch("/{community_id}/members/{target_user_id}")
-def update_community_member(
+async def update_community_member(
     community_id: str,
     target_user_id: str,
     body: UpdateMemberRequest,
@@ -687,11 +689,13 @@ def update_community_member(
     )
     db.commit()
     db.refresh(member)
+    if member.status != "JOINED":
+        await revoke_user_community_room(target_user_id, community_id)
     return {"ok": True, "role": member.role, "status": member.status}
 
 
 @router.delete("/{community_id}/members/{target_user_id}")
-def remove_community_member(
+async def remove_community_member(
     community_id: str,
     target_user_id: str,
     auth: AuthPayload = Depends(get_current_user),
@@ -718,6 +722,7 @@ def remove_community_member(
         )
     )
     db.commit()
+    await revoke_user_community_room(target_user_id, community_id)
     return {"ok": True}
 
 
@@ -901,6 +906,11 @@ def delete_community_message(
 
     clean_reason = clean_text(reason, max_length=300) or "Inappropriate chat message"
     msg.moderationStatus = ModerationStatus.REMOVED
+    cleanup_ids = (
+        prepare_media_cleanup(db, [msg.imageUrl], exclude_message_id=msg.id)
+        if msg.imageUrl
+        else []
+    )
     db.add(
         AuditLog(
             adminId=auth.user_id,
@@ -917,4 +927,5 @@ def delete_community_message(
         )
     )
     db.commit()
+    execute_media_cleanup(db, cleanup_ids)
     return {"ok": True}

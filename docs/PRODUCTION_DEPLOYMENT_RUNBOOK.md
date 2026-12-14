@@ -44,6 +44,13 @@
    - Deploy and verify HTTPS is active.
 8. **Bootstrap & Rotate Super Admin:**
    - Visit `https://<frontend-domain>/admin/login`, sign in with `SUPER_ADMIN_REG_NO` and `SUPER_ADMIN_INITIAL_PASSWORD`, and immediately rotate the password via the forced prompt.
+9. **Super Admin CLI Recovery (Emergency Only):**
+   - If the only `SUPER_ADMIN` loses account access, do **not** weaken API auth or promote accounts via SQL. Run the CLI recovery tool from `DLink/backend` (requires `DATABASE_URL` in `backend/.env` or shell env; prompts securely via `getpass` and writes `SUPER_ADMIN_RECOVERED` to `AuditLog`):
+     ```powershell
+     cd DLink\backend
+     .\.venv\Scripts\python.exe -m app.services.recover_super_admin --reg-no DLINK-SUPER-001 --reason "Operator credential recovery"
+     ```
+   - Type `CONFIRM`, enter the new password interactively (min 10 characters), then sign in at `/admin/login` and complete the forced password change.
 
 ---
 

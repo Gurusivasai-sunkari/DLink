@@ -7,6 +7,7 @@ from sqlalchemy import or_
 from sqlalchemy.orm import Session, selectinload
 
 from app.database.session import get_db
+from app.integrations.realtime.socketio_server import revoke_user_sockets
 from app.models import (
     Announcement,
     Appeal,
@@ -32,6 +33,7 @@ from app.security.jwt import AuthPayload
 from app.security.passwords import hash_password
 from app.security.rbac import require_roles
 from app.security.sanitize import clean_name, clean_text, require_text
+from app.services.media_cleanup import execute_media_cleanup, prepare_media_cleanup
 
 # Role tiers, lowest to highest privilege. Every endpoint below states its tier explicitly.
 # Global /api/admin routes are strictly restricted to ADMIN and SUPER_ADMIN.
@@ -262,7 +264,7 @@ def list_students(q: str = Query(default="", max_length=100), db: Session = Depe
 
 
 @router.patch("/students/{student_id}/role")
-def change_student_role(
+async def change_student_role(
     student_id: str,
     body: RoleChangeRequest,
     auth: AuthPayload = Depends(require_roles(*SUPER_ROLES)),
@@ -310,6 +312,7 @@ def change_student_role(
     )
     db.commit()
     db.refresh(user)
+    await revoke_user_sockets(user.id)
     return {
         "user": {
             "id": user.id,
@@ -321,7 +324,7 @@ def change_student_role(
 
 
 @router.patch("/students/{student_id}/suspend")
-def suspend_student(
+async def suspend_student(
     student_id: str,
     body: SuspendRequest,
     auth: AuthPayload = Depends(require_roles(*ADMIN_ROLES)),
@@ -359,6 +362,8 @@ def suspend_student(
         )
     )
     db.commit()
+    if body.suspend:
+        await revoke_user_sockets(user.id)
     return {"user": {"id": user.id, "displayName": user.displayName, "isSuspended": user.isSuspended}}
 
 
@@ -591,6 +596,11 @@ def moderate_post(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Post not found.")
 
     post.moderationStatus = ModerationStatus(body.status)
+    cleanup_ids = (
+        prepare_media_cleanup(db, post.imageUrls, exclude_post_id=post.id)
+        if post.moderationStatus == ModerationStatus.REMOVED and post.imageUrls
+        else []
+    )
     reason_text = clean_text(body.reason or "", max_length=500)
     db.add(
         AuditLog(
@@ -602,6 +612,7 @@ def moderate_post(
         )
     )
     db.commit()
+    execute_media_cleanup(db, cleanup_ids)
     return {"post": {"id": post.id, "moderationStatus": post.moderationStatus.value}}
 
 

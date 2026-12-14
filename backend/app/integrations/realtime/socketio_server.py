@@ -18,17 +18,26 @@ def _extract_token(environ: dict[str, Any], auth: Any) -> str | None:
     return None
 
 
-def _can_join_community(user_id: str, role: UserRole, community_id: str) -> bool:
+def _authorize_community_join(user_id: str, community_id: str) -> tuple[bool, str | None, str | None]:
+    """Revalidate live DB user status, role, and community assignment before joining a room."""
     factory = get_session_factory()
     if factory is None:
-        return False
+        return (False, None, "Database unavailable")
     db = factory()
     try:
+        user = db.query(User).filter(User.id == user_id).first()
+        if user is None or user.isSuspended:
+            return (False, None, "Account is inactive or suspended")
+        if user.role == UserRole.STUDENT and not user.onboardingCompleted:
+            return (False, user.role.value, "Onboarding required")
+
         comm = db.query(Community).filter(Community.id == community_id).first()
         if comm is None or not comm.isActive or comm.isArchived:
-            return False
-        if role in (UserRole.ADMIN, UserRole.SUPER_ADMIN, UserRole.MODERATOR):
-            return True
+            return (False, user.role.value, "Community unavailable")
+
+        if user.role in (UserRole.ADMIN, UserRole.SUPER_ADMIN):
+            return (True, user.role.value, None)
+
         member = (
             db.query(CommunityMember)
             .filter(
@@ -38,9 +47,24 @@ def _can_join_community(user_id: str, role: UserRole, community_id: str) -> bool
             )
             .first()
         )
-        return member is not None
+        if member is None:
+            return (False, user.role.value, "Community membership required")
+
+        if user.role in (UserRole.MODERATOR, UserRole.COMMUNITY_MODERATOR):
+            if not member.isModerator:
+                return (
+                    False,
+                    user.role.value,
+                    "Moderator assignment required for this community",
+                )
+        return (True, user.role.value, None)
     finally:
         db.close()
+
+
+def _can_join_community(user_id: str, _role: UserRole, community_id: str) -> bool:
+    allowed, _, _ = _authorize_community_join(user_id, community_id)
+    return allowed
 
 
 def create_socketio_server() -> socketio.AsyncServer:
@@ -74,6 +98,7 @@ def create_socketio_server() -> socketio.AsyncServer:
         else:
             live_role = payload.role.value
         await sio.save_session(sid, {"user_id": payload.user_id, "role": live_role})
+        await sio.enter_room(sid, f"user:{payload.user_id}")
         return True
 
     @sio.on("community:join")
@@ -82,12 +107,15 @@ def create_socketio_server() -> socketio.AsyncServer:
             return {"ok": False, "error": "Invalid communityId"}
         session = await sio.get_session(sid)
         user_id = session.get("user_id") if session else None
-        role_raw = session.get("role") if session else None
-        if not user_id or not role_raw:
+        if not user_id:
             return {"ok": False, "error": "Authentication required"}
-        if not _can_join_community(user_id, UserRole(role_raw), community_id.strip()):
-            return {"ok": False, "error": "Community membership required"}
-        room = f"community:{community_id.strip()}"
+        clean_id = community_id.strip()
+        allowed, live_role, err = _authorize_community_join(user_id, clean_id)
+        if live_role:
+            await sio.save_session(sid, {"user_id": user_id, "role": live_role})
+        if not allowed:
+            return {"ok": False, "error": err or "Community membership required"}
+        room = f"community:{clean_id}"
         await sio.enter_room(sid, room)
         return {"ok": True, "room": room}
 
@@ -103,3 +131,27 @@ def create_socketio_server() -> socketio.AsyncServer:
 
 
 sio = create_socketio_server()
+
+
+async def revoke_user_community_room(user_id: str, community_id: str) -> int:
+    """Immediately remove all active sockets for user_id from community:<community_id>."""
+    room = f"community:{community_id}"
+    participants = list(sio.manager.get_participants("/", f"user:{user_id}"))
+    revoked = 0
+    for sid, _ in participants:
+        await sio.leave_room(sid, room)
+        revoked += 1
+    return revoked
+
+
+async def revoke_user_sockets(user_id: str) -> int:
+    """Immediately disconnect and clear rooms for all active sockets of user_id."""
+    participants = list(sio.manager.get_participants("/", f"user:{user_id}"))
+    revoked = 0
+    for sid, _ in participants:
+        for room in list(sio.manager.get_rooms(sid, "/")):
+            if room != sid:
+                await sio.leave_room(sid, room)
+        await sio.disconnect(sid)
+        revoked += 1
+    return revoked

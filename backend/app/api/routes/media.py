@@ -33,7 +33,11 @@ from app.models import (
 from app.security.jwt import AuthPayload
 from app.security.rbac import get_current_user, require_roles
 from app.services.image_concurrency import image_processing_gate
-from app.services.image_processor import process_image_variants, variant_object_keys
+from app.services.image_processor import process_image_variants
+from app.services.media_cleanup import (
+    delete_storage_objects_with_retry_state,
+    retry_pending_deleted_media_cleanup,
+)
 
 logger = logging.getLogger("dlink.media")
 
@@ -58,21 +62,7 @@ class PresignUploadRequest(BaseModel):
 
 def _delete_asset_objects(storage, asset: MediaAsset) -> None:
     """Idempotently delete the original object and any generated image variants."""
-    keys: list[str] = [asset.objectKey]
-    if isinstance(asset.variantsJson, dict):
-        for field in ("thumbnailKey", "feedKey"):
-            k = asset.variantsJson.get(field)
-            if isinstance(k, str) and k and k not in keys:
-                keys.append(k)
-    if asset.mimeType.startswith("image/"):
-        for k in variant_object_keys(asset.objectKey):
-            if k not in keys:
-                keys.append(k)
-    for key in keys:
-        try:
-            storage.delete(key)
-        except Exception:
-            logger.warning("Could not delete object %s", key, exc_info=True)
+    delete_storage_objects_with_retry_state(storage, asset)
 
 
 def _reject_upload(
@@ -485,5 +475,10 @@ def cleanup_expired_media(db: Session = Depends(get_db)):
         item.status = MediaStatus.DELETED
         cleaned += 1
 
+    retry_stats = retry_pending_deleted_media_cleanup(db)
     db.commit()
-    return {"cleaned": cleaned}
+    return {
+        "cleaned": cleaned,
+        "retried": retry_stats["retried"],
+        "retriedSucceeded": retry_stats["succeeded"],
+    }

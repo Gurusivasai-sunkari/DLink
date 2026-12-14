@@ -30,6 +30,7 @@ from app.models import (
     UserRole,
 )
 from app.moderation.pipeline import moderation_pipeline
+from app.services.media_cleanup import execute_media_cleanup, prepare_media_cleanup
 from app.recommendations.ranker import (
     CandidateItem,
     RankingContext,
@@ -888,7 +889,13 @@ def delete_post(
 ):
     existing = _get_own_live_post(db, post_id, auth.user_id)
     existing.moderationStatus = ModerationStatus.REMOVED
+    cleanup_ids = (
+        prepare_media_cleanup(db, existing.imageUrls, exclude_post_id=existing.id)
+        if existing.imageUrls
+        else []
+    )
     db.commit()
+    execute_media_cleanup(db, cleanup_ids)
     return {"ok": True}
 
 
