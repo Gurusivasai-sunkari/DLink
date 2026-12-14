@@ -52,6 +52,55 @@ interface AppLayoutProps {
   children: React.ReactNode;
 }
 
+const DEFAULT_DEMO_FUNZONE_IDS = [
+  'meme-1',
+  'meme-2',
+  'meme-3',
+  'meme-4',
+  'shot-1',
+  'shot-2',
+  'shot-3',
+];
+
+function computeFunZoneUnseenCount(isDemoMode: boolean): number {
+  try {
+    const rawSeen = localStorage.getItem('dlink_funzone_seen_ids');
+    const parsedSeen = rawSeen ? JSON.parse(rawSeen) : [];
+    const seenSet = new Set<string>(
+      Array.isArray(parsedSeen) ? parsedSeen.map(String) : []
+    );
+
+    const readIds = (key: string): string[] | null => {
+      const raw = localStorage.getItem(key);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed)
+        ? parsed
+            .map((item) => (item && typeof item.id === 'string' ? item.id : null))
+            .filter((id): id is string => Boolean(id))
+        : null;
+    };
+
+    const memeIds = readIds('dlink_v1_memes');
+    const shotIds = readIds('dlink_v1_campus_shots');
+    const openMicIds = readIds('dlink_v1_open_mic') ?? [];
+
+    const allIds = new Set<string>([
+      ...(memeIds ?? (isDemoMode ? DEFAULT_DEMO_FUNZONE_IDS.slice(0, 4) : [])),
+      ...(shotIds ?? (isDemoMode ? DEFAULT_DEMO_FUNZONE_IDS.slice(4) : [])),
+      ...openMicIds,
+    ]);
+
+    let unseen = 0;
+    for (const id of allIds) {
+      if (!seenSet.has(id)) unseen += 1;
+    }
+    return unseen;
+  } catch {
+    return 0;
+  }
+}
+
 export const AppLayout: React.FC<AppLayoutProps> = ({
   activeSection,
   onNavigate,
@@ -73,6 +122,23 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
   const [isDesktop, setIsDesktop] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 768 : false
   );
+  const [funZoneUnseen, setFunZoneUnseen] = useState(() =>
+    computeFunZoneUnseenCount(isDemoMode)
+  );
+
+  useEffect(() => {
+    const syncUnseen = () => setFunZoneUnseen(computeFunZoneUnseenCount(isDemoMode));
+    syncUnseen();
+    const timer = window.setTimeout(syncUnseen, 150);
+    window.addEventListener('storage', syncUnseen);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('storage', syncUnseen);
+    };
+  }, [activeSection, isDemoMode]);
+
+  const funZoneBadgeText =
+    funZoneUnseen > 10 ? '10+' : funZoneUnseen >= 1 ? String(funZoneUnseen) : null;
   const profileMenuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -362,9 +428,9 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
                     strokeWidth={active ? 2.2 : 1.9}
                   />
                   <span className="relative z-10 truncate">{item.label}</span>
-                  {isFunZone && (
-                    <span className="relative z-10 ml-auto rounded-full bg-gradient-to-r from-orange-500 to-rose-500 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-white">
-                      New
+                  {isFunZone && funZoneBadgeText && (
+                    <span className="relative z-10 ml-auto bg-[#FF5A36] text-white text-[10px] font-bold px-1.5 py-0.5 rounded-full leading-none shadow-sm">
+                      {funZoneBadgeText}
                     </span>
                   )}
                 </button>
@@ -446,9 +512,9 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
                     className={cn('h-5 w-5', active && 'text-[#6366F1]')}
                     strokeWidth={active ? 2.3 : 1.85}
                   />
-                  {isFunZone && (
-                    <span className="absolute -right-3.5 -top-1.5 rounded-full bg-gradient-to-r from-orange-500 to-rose-500 px-1 py-[1px] text-[8px] font-extrabold leading-none text-white ring-2 ring-white">
-                      New
+                  {isFunZone && funZoneBadgeText && (
+                    <span className="absolute -right-3 -top-1.5 bg-[#FF5A36] text-white text-[10px] font-bold px-1.5 py-0.5 rounded-full leading-none shadow-sm ring-2 ring-white">
+                      {funZoneBadgeText}
                     </span>
                   )}
                 </span>
