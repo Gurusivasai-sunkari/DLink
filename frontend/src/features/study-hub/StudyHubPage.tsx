@@ -322,7 +322,7 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
   };
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-4 overflow-x-hidden">
       {/* 2-Tab Switcher in Exact Order: Study Experience | Doubt Hub */}
       <div className="grid grid-cols-2 gap-1 rounded-2xl border border-[#E7E3DC] bg-[#EBE6DC]/70 p-1">
         {[

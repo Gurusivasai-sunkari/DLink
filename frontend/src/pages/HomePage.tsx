@@ -130,7 +130,7 @@ export const HomePage: React.FC<HomePageProps> = ({
       {/* Official Full-Width Underline Tab Bar (4 Focused Tabs) */}
       <nav
         aria-label="Home feed filters"
-        className="sticky top-14 z-20 -mx-1 rounded-t-2xl border-b border-slate-100 bg-white/85 px-1 backdrop-blur-md"
+        className="sticky top-14 z-20 overflow-hidden rounded-t-2xl border-b border-slate-100 bg-white/85 px-1 backdrop-blur-md"
       >
         <div className="grid grid-cols-4">
           {FEED_FILTERS.map((tab) => {
@@ -144,7 +144,7 @@ export const HomePage: React.FC<HomePageProps> = ({
                   onFilterChange?.(tab.id);
                 }}
                 className={cn(
-                  'relative border-b-2 py-3 text-center text-xs sm:text-sm font-semibold transition-colors cursor-pointer',
+                  'relative border-b-2 px-1 py-3 text-center text-[11px] sm:text-sm font-semibold truncate transition-colors cursor-pointer',
                   active
                     ? 'border-[#6366F1] text-[#0F172A]'
                     : 'border-transparent text-[#64748B] hover:text-[#0F172A]'

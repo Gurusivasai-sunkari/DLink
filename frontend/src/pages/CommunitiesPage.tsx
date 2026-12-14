@@ -949,7 +949,7 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
 
   // Community Directory View
   return (
-    <div className="space-y-4">
+    <div className="space-y-4 overflow-x-hidden">
       <div className="flex items-center justify-between gap-2 px-4 pt-1 pb-2">
         <div className="min-w-0 flex-1 overflow-x-auto no-scrollbar">
           <div className="min-w-[420px]">

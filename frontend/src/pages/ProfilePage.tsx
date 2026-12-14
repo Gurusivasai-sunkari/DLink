@@ -125,7 +125,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
   const displayYear = isOwnProfile ? user.year : viewingStudent!.year;
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-5 overflow-x-hidden">
       {!isOwnProfile && (
         <div className="flex items-center justify-between rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-4 py-2.5 text-xs">
           <span className="font-medium text-[#20211F]">

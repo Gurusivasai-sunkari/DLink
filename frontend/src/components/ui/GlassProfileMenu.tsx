@@ -64,16 +64,15 @@ export const GlassProfileMenu: React.FC<GlassProfileMenuProps> = ({
             right: 0,
             transformOrigin: 'top right',
           }}
-          className="z-50 min-w-[228px] w-60"
+          className="z-50 min-w-[228px] w-60 max-w-[calc(100vw-24px)]"
         >
-          {/* Subtle radial-faded hairline grid backdrop behind the open menu */}
+          {/* Subtle radial-faded hairline grid backdrop behind the open menu (desktop/tablet only to prevent mobile overflow) */}
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute left-1/2 top-1/2 -z-10 -translate-x-1/2 -translate-y-1/2 overflow-visible"
+            className="pointer-events-none absolute left-1/2 top-1/2 -z-10 hidden sm:grid -translate-x-1/2 -translate-y-1/2 overflow-visible"
             style={{
               width: GRID_COLS * CELL,
               height: GRID_ROWS * CELL,
-              display: 'grid',
               gridTemplateColumns: `repeat(${GRID_COLS}, ${CELL}px)`,
               gridTemplateRows: `repeat(${GRID_ROWS}, ${CELL}px)`,
             }}

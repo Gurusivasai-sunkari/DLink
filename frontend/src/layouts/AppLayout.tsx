@@ -123,16 +123,16 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
           : null;
 
   return (
-    <div className="min-h-screen flex flex-col bg-[radial-gradient(circle_at_10%_8%,#F5F3FF_0%,transparent_45%),radial-gradient(circle_at_90%_14%,#FFF8F3_0%,transparent_45%),#F8FAFC] text-[#0F172A]">
+    <div className="min-h-screen flex flex-col overflow-x-clip bg-[radial-gradient(circle_at_10%_8%,#F5F3FF_0%,transparent_45%),radial-gradient(circle_at_90%_14%,#FFF8F3_0%,transparent_45%),#F8FAFC] text-[#0F172A]">
       {/* Sticky Frosted Glass Top Header */}
       <header className="sticky top-0 z-30 border-b border-slate-100 bg-white/85 backdrop-blur-md">
-        <div className="relative mx-auto flex h-14 max-w-5xl items-center justify-between gap-2 px-4">
+        <div className="relative mx-auto flex h-14 max-w-5xl items-center justify-between gap-2 px-3 sm:px-4">
           {/* Left: Circular 'D' logo (mobile) / DLinkLogo (md+) + Contextual GooeySearch */}
           <div className="z-10 flex min-w-0 items-center gap-2">
             <button
               type="button"
               onClick={() => handleNavClick('home')}
-              className="inline-flex shrink-0 items-center justify-center text-left focus:outline-none active:scale-[0.98] transition-all duration-200"
+              className="inline-flex shrink-0 items-center justify-center text-left focus:outline-none active:scale-[0.98] transition-all duration-200 cursor-pointer"
               aria-label="Go to DLink Home"
             >
               <span className="flex md:hidden h-9 w-9 items-center justify-center rounded-full bg-gradient-to-br from-indigo-600 to-violet-600 font-display text-base font-bold leading-none text-white shadow-xs">
@@ -153,7 +153,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
                 textColor="#0F172A"
                 placeholderColor="rgba(100, 116, 139, 0.75)"
                 barHeight={36}
-                width={isDesktop ? 260 : 210}
+                width={isDesktop ? 260 : 168}
                 gap={8}
                 value={searchQuery}
                 onOpenChange={setSearchExpanded}
@@ -194,7 +194,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
           )}
 
           {/* Right Group */}
-          <div className="z-10 flex shrink-0 items-center gap-2.5">
+          <div className="z-10 flex shrink-0 items-center gap-1.5 sm:gap-2.5">
             <button
               type="button"
               onClick={() => handleNavClick('notifications')}
