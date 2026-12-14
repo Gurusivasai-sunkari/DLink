@@ -5,7 +5,6 @@ import {
   ChevronDown,
   ChevronRight,
   ChevronUp,
-  CornerDownRight,
   Flag,
   ImagePlus,
   MapPin,
@@ -155,50 +154,24 @@ interface QotdAnswerItem {
   replies: QotdReplyItem[];
 }
 
-const MEME_THEMES: Record<
-  MemeTheme,
-  {
-    label: string;
-    cardClass: string;
-    tagClass: string;
-    textClass: string;
-    metaClass: string;
-    previewClass: string;
-  }
-> = {
-  obsidian: {
-    label: 'Slate',
-    cardClass: 'bg-slate-900 border border-slate-800',
-    tagClass: 'bg-white/10 text-indigo-200 border-white/15',
-    textClass: 'text-white',
-    metaClass: 'text-slate-400',
-    previewClass: 'bg-slate-900',
-  },
-  indigo: {
-    label: 'Indigo',
-    cardClass: 'bg-gradient-to-br from-indigo-600 to-violet-600 border border-indigo-500',
-    tagClass: 'bg-white/20 text-white border-white/25',
-    textClass: 'text-white',
-    metaClass: 'text-indigo-100',
-    previewClass: 'bg-gradient-to-br from-indigo-600 to-violet-600',
-  },
-  peach: {
-    label: 'Peach',
-    cardClass: 'bg-gradient-to-br from-orange-50 to-rose-50 border border-rose-200',
-    tagClass: 'bg-white text-rose-700 border-rose-200',
-    textClass: 'text-[#0F172A]',
-    metaClass: 'text-rose-700/80',
-    previewClass: 'bg-gradient-to-br from-orange-100 to-rose-100',
-  },
-  mint: {
-    label: 'Mint',
-    cardClass: 'bg-gradient-to-br from-emerald-50 to-teal-50 border border-emerald-200',
-    tagClass: 'bg-white text-emerald-700 border-emerald-200',
-    textClass: 'text-[#0F172A]',
-    metaClass: 'text-emerald-700/80',
-    previewClass: 'bg-gradient-to-br from-emerald-100 to-teal-100',
-  },
-};
+const CAMPUS_TAG_OPTIONS = [
+  '📍 Main Gate',
+  '📚 Library',
+  '🏢 Hostel',
+  '☕ Canteen',
+  '✨ General',
+  'MEME',
+  'POETRY',
+  'ART',
+];
+
+function getInitials(label: string): string {
+  const cleaned = label.replace(/[^a-zA-Z0-9\s]/g, '').trim();
+  if (!cleaned) return 'ST';
+  const parts = cleaned.split(/\s+/);
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+}
 
 const DEFAULT_DEMO_MEMES: MemeItem[] = [
   {
@@ -473,7 +446,11 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
   const [qotdExpanded, setQotdExpanded] = useState(initialFocus === 'qotd');
   const [qotdVisibleCount, setQotdVisibleCount] = useState(3);
   const [qotdOpenReplies, setQotdOpenReplies] = useState<Record<string, boolean>>({});
-  const [qotdReplyingToId, setQotdReplyingToId] = useState<string | null>(null);
+  const [qotdReplyTarget, setQotdReplyTarget] = useState<{
+    answerId: string;
+    targetId: string;
+    targetName: string;
+  } | null>(null);
   const [qotdReplyInput, setQotdReplyInput] = useState('');
   const [qotdReplyAnon, setQotdReplyAnon] = useState(user.defaultAnonymous);
   const [qotdMenuId, setQotdMenuId] = useState<string | null>(null);
@@ -531,9 +508,8 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
     isDemoMode ? DEFAULT_DEMO_MEMES : []
   );
   const [memeModalOpen, setMemeModalOpen] = useState(false);
-  const [memeTag, setMemeTag] = useState('SRM AP Campus Meme');
+  const [memeTag, setMemeTag] = useState('MEME');
   const [memeCaption, setMemeCaption] = useState('');
-  const [memeTheme, setMemeTheme] = useState<MemeTheme>('obsidian');
   const [memeImageUrl, setMemeImageUrl] = useState('');
   const [memeAnon, setMemeAnon] = useState(user.defaultAnonymous);
   const [poppingReaction, setPoppingReaction] = useState<string | null>(null);
@@ -838,10 +814,19 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
     );
   };
 
-  const handleQotdReplySubmit = (e: React.FormEvent, answerId: string) => {
+  const handleQotdReplySubmit = (
+    e: React.FormEvent,
+    answerId: string,
+    targetName?: string
+  ) => {
     e.preventDefault();
-    const trimmed = qotdReplyInput.trim();
-    if (!trimmed) return;
+    const raw = qotdReplyInput.trim();
+    if (!raw) return;
+    const mentionPrefix = targetName ? `@${targetName}` : '';
+    const trimmed =
+      mentionPrefix && !raw.toLowerCase().startsWith(mentionPrefix.toLowerCase())
+        ? `${mentionPrefix} ${raw}`
+        : raw;
     const newReply: QotdReplyItem = {
       id: `qr-${Date.now()}`,
       authorLabel: qotdReplyAnon ? 'Anonymous Student' : user.displayName,
@@ -872,7 +857,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
     );
     setQotdOpenReplies((prev) => ({ ...prev, [answerId]: true }));
     setQotdReplyInput('');
-    setQotdReplyingToId(null);
+    setQotdReplyTarget(null);
   };
 
   const handleReportQotd = (id: string, snippet: string, isAnonymousTarget: boolean) => {
@@ -932,7 +917,6 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
         setMemes((prev) => [
           {
             ...res.meme,
-            theme: memeTheme,
             ...(!memeAnon ? { authorId: user.id, authorName: user.displayName } : {}),
           },
           ...prev,
@@ -958,7 +942,6 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
         tag: cleanTag,
         caption: memeCaption.trim(),
         imageUrl: cleanImage,
-        theme: memeTheme,
         ...(!memeAnon ? { authorId: user.id, authorName: user.displayName } : {}),
         authorLabel: memeAnon ? 'Anonymous Student' : user.displayName,
         reactions: { laugh: 1, fire: 0, skull: 0 },
@@ -1200,90 +1183,119 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
         </div>
       )}
 
-      {/* 1. Synced Question of the Day Hero Banner + Discussion Thread */}
-      <div ref={qotdSectionRef} className="space-y-3">
+      {/* 1. Unified Question of the Day + Connected Blush-Peach Threaded Responses Card */}
+      <div
+        ref={qotdSectionRef}
+        className="rounded-2xl overflow-hidden border border-[#F3CFC4] shadow-sm"
+      >
         <QotdHeroCard
           prompt={qotdPrompt}
           suggestedBy={qotdSuggestedBy || 'Anonymous Student'}
           responseCount={qotdAnswers.length}
           onSuggestClick={() => setSuggestQotdOpen(true)}
           showJoinCta={false}
+          className="rounded-none"
         />
 
-        {/* Frosted White Glass QOTD Discussion & Voting Card */}
-        <div className="rounded-2xl border border-slate-100 bg-white/95 backdrop-blur-md p-4 sm:p-5 shadow-[0_4px_20px_-4px_rgba(99,102,241,0.08)] space-y-3">
-          <form onSubmit={handleQotdSubmit} className="space-y-2">
-            <div className="flex gap-2">
+        {/* Connected Bottom Input & Responses Panel (Soft Warm Blush-Peach #FBEAE4) */}
+        <div className="bg-[#FBEAE4] p-4 space-y-3">
+          <form onSubmit={handleQotdSubmit}>
+            <div className="flex items-center gap-2">
               <input
                 type="text"
                 value={qotdInput}
                 onChange={(e) => setQotdInput(e.target.value)}
                 placeholder="Share your move on today's question..."
-                className="flex-1 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-xs text-[#0F172A] placeholder:text-[#64748B] focus:border-indigo-400 focus:bg-white focus:outline-none"
+                className="flex-1 bg-white rounded-xl px-4 py-2.5 text-sm text-slate-800 placeholder-slate-400 border border-[#F0D5CC] focus:border-[#FF5E62] focus:outline-none"
               />
               <button
                 type="submit"
                 disabled={!qotdInput.trim()}
-                className="inline-flex items-center justify-center rounded-xl bg-gradient-to-r from-[#6366F1] to-[#7C3AED] px-4 py-2.5 text-xs font-semibold text-white shadow-xs hover:opacity-95 disabled:opacity-40 transition active:scale-[0.98]"
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-[#FF5E62] to-[#FF9966] text-white shadow-xs hover:opacity-95 disabled:opacity-40 transition active:scale-[0.97] cursor-pointer"
                 aria-label="Send QOTD response"
               >
-                <Send className="h-3.5 w-3.5" />
+                <Send className="h-4 w-4" />
               </button>
             </div>
-            <IdentitySelectorPill
-              displayName={user.displayName}
-              isAnonymous={qotdAnon}
-              onChange={setQotdAnon}
-            />
-          </form>
 
-          {qotdAnswers.length > 0 && (
-            <div className="pt-1">
-              {!qotdExpanded ? (
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+              <IdentitySelectorPill
+                displayName={user.displayName}
+                isAnonymous={qotdAnon}
+                onChange={setQotdAnon}
+              />
+
+              {qotdAnswers.length > 0 && (
                 <button
                   type="button"
                   onClick={() => {
-                    setQotdExpanded(true);
-                    setQotdVisibleCount(3);
+                    setQotdExpanded((prev) => {
+                      const next = !prev;
+                      if (next) setQotdVisibleCount(3);
+                      return next;
+                    });
                   }}
-                  className="inline-flex items-center gap-1.5 rounded-full border border-indigo-100 bg-indigo-50/70 px-3.5 py-1.5 text-xs font-semibold text-[#6366F1] hover:bg-indigo-100/70 transition active:scale-[0.98] cursor-pointer"
+                  className="inline-flex items-center gap-1 text-xs font-semibold text-[#312E81] hover:underline cursor-pointer"
                 >
-                  <span>View responses ({qotdAnswers.length})</span>
-                  <ChevronDown className="h-3.5 w-3.5" />
+                  <span>
+                    {qotdExpanded
+                      ? `Hide responses (${qotdAnswers.length})`
+                      : `View responses (${qotdAnswers.length})`}
+                  </span>
+                  {qotdExpanded ? (
+                    <ChevronUp className="h-3.5 w-3.5" />
+                  ) : (
+                    <ChevronDown className="h-3.5 w-3.5" />
+                  )}
                 </button>
-              ) : (
-                <div className="space-y-2.5 animate-fade-up">
-                  {visibleQotdAnswers.map((ans) => {
-                    const replies = ans.replies ?? [];
-                    const repliesOpen = Boolean(qotdOpenReplies[ans.id]);
-                    const menuKey = `qotd-ans-${ans.id}`;
+              )}
+            </div>
+          </form>
 
-                    return (
-                      <div
-                        key={ans.id}
-                        className="rounded-2xl border border-slate-100 bg-slate-50/80 p-3.5 space-y-2"
-                      >
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="flex items-center gap-1.5 text-[11px]">
+          {qotdAnswers.length > 0 && qotdExpanded && (
+            <div className="space-y-4 border-t border-[#F0D5CC] pt-3.5 animate-fade-up">
+              {visibleQotdAnswers.map((ans) => {
+                const replies = ans.replies ?? [];
+                const menuKey = `qotd-ans-${ans.id}`;
+                const displayAuthor = ans.isAnonymous
+                  ? 'Anonymous Student'
+                  : ans.authorLabel;
+                const remainingReplies = qotdAnswers.length - visibleQotdAnswers.length;
+
+                return (
+                  <div key={ans.id} className="space-y-2">
+                    <div className="flex items-start gap-2.5">
+                      <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#FF5E62]/20 to-[#FF9966]/30 border border-[#F0D5CC] text-[11px] font-bold text-[#9A3412]">
+                        {ans.isAnonymous ? (
+                          <VenetianMask className="h-3.5 w-3.5 text-[#9A3412]" />
+                        ) : (
+                          getInitials(displayAuthor)
+                        )}
+                      </div>
+
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-1.5 text-xs">
                             {ans.isAnonymous ? (
-                              <span className="inline-flex items-center gap-1 font-semibold text-[#0F172A]">
-                                <VenetianMask className="h-3.5 w-3.5 text-[#6366F1]" />
+                              <span className="font-bold text-slate-900">
                                 Anonymous Student
                               </span>
                             ) : ans.author && onAuthorClick ? (
                               <button
                                 type="button"
                                 onClick={() => onAuthorClick(ans.author!)}
-                                className="font-semibold text-[#0F172A] hover:text-[#6366F1] hover:underline"
+                                className="font-bold text-slate-900 hover:text-[#312E81] hover:underline cursor-pointer"
                               >
-                                {ans.authorLabel}
+                                {displayAuthor}
                               </button>
                             ) : (
-                              <span className="font-semibold text-[#0F172A]">
-                                {ans.authorLabel}
+                              <span className="font-bold text-slate-900">
+                                {displayAuthor}
                               </span>
                             )}
-                            <span className="text-[#64748B]">• {ans.timestamp}</span>
+                            <span className="text-[11px] text-slate-500">
+                              • {ans.timestamp}
+                            </span>
                           </div>
 
                           <div className="relative">
@@ -1294,19 +1306,19 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                                   prev === menuKey ? null : menuKey
                                 )
                               }
-                              className="rounded-lg p-1 text-[#64748B] hover:bg-white hover:text-[#0F172A]"
+                              className="rounded-lg p-1 text-slate-500 hover:bg-[#FCE3DA] hover:text-slate-900 cursor-pointer"
                               aria-label="Answer options"
                             >
                               <MoreHorizontal className="h-3.5 w-3.5" />
                             </button>
                             {qotdMenuId === menuKey && (
-                              <div className="absolute right-0 top-full mt-1 w-32 rounded-xl border border-slate-100 bg-white p-1 shadow-lg z-20">
+                              <div className="absolute right-0 top-full mt-1 w-32 rounded-xl border border-[#F0D5CC] bg-white p-1 shadow-lg z-20">
                                 <button
                                   type="button"
                                   onClick={() =>
                                     handleReportQotd(ans.id, ans.text, ans.isAnonymous)
                                   }
-                                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-rose-600 hover:bg-rose-50"
+                                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-rose-600 hover:bg-rose-50 cursor-pointer"
                                 >
                                   <Flag className="h-3.5 w-3.5" />
                                   Report
@@ -1316,87 +1328,96 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                           </div>
                         </div>
 
-                        <p className="text-xs sm:text-sm text-[#0F172A] leading-relaxed">
+                        <p className="text-xs text-slate-800 leading-relaxed">
                           {ans.text}
                         </p>
 
-                        <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            {QOTD_QUICK_REACTIONS.map((rx) => {
-                              const count = ans.reactions?.[rx.key] ?? 0;
-                              const active = ans.myReaction === rx.key;
-                              return (
-                                <button
-                                  key={rx.key}
-                                  type="button"
-                                  onClick={() =>
-                                    toggleQotdAnswerReaction(ans.id, rx.key)
-                                  }
-                                  title={rx.label}
-                                  className={cn(
-                                    'inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition active:scale-95',
-                                    active
-                                      ? 'border-indigo-200 bg-indigo-50 text-[#6366F1]'
-                                      : 'border-slate-200 bg-white text-[#475569] hover:bg-slate-50'
-                                  )}
-                                >
-                                  <span>{rx.emoji}</span>
-                                  <span>{count}</span>
-                                </button>
-                              );
-                            })}
-                          </div>
+                        {/* Interactive Reaction Pills + Inline "• Reply" immediately next to them */}
+                        <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                          {QOTD_QUICK_REACTIONS.map((rx) => {
+                            const count = ans.reactions?.[rx.key] ?? 0;
+                            const active = ans.myReaction === rx.key;
+                            return (
+                              <button
+                                key={rx.key}
+                                type="button"
+                                onClick={() =>
+                                  toggleQotdAnswerReaction(ans.id, rx.key)
+                                }
+                                title={rx.label}
+                                className={cn(
+                                  'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold transition active:scale-95 cursor-pointer',
+                                  active
+                                    ? 'border-[#FF5E62] bg-white text-[#9A3412]'
+                                    : 'border-[#F3C8B9] bg-[#FCE3DA] text-slate-800 hover:bg-[#FAD6CA]'
+                                )}
+                              >
+                                <span>{rx.emoji}</span>
+                                <span>{count}</span>
+                              </button>
+                            );
+                          })}
 
-                          <div className="flex items-center gap-3 text-[11px] font-semibold text-[#475569]">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setQotdReplyTarget((prev) =>
+                                prev?.targetId === ans.id
+                                  ? null
+                                  : {
+                                      answerId: ans.id,
+                                      targetId: ans.id,
+                                      targetName: displayAuthor,
+                                    }
+                              )
+                            }
+                            className="ml-1 text-xs font-semibold text-[#312E81] hover:underline cursor-pointer"
+                          >
+                            • Reply
+                          </button>
+
+                          {replies.length > 0 && (
                             <button
                               type="button"
                               onClick={() =>
-                                setQotdReplyingToId((prev) =>
-                                  prev === ans.id ? null : ans.id
-                                )
+                                setQotdOpenReplies((prev) => ({
+                                  ...prev,
+                                  [ans.id]: !(prev[ans.id] ?? true),
+                                }))
                               }
-                              className="inline-flex items-center gap-1 hover:text-[#0F172A]"
+                              className="text-[11px] font-semibold text-[#9A3412] hover:underline cursor-pointer"
                             >
-                              <CornerDownRight className="h-3 w-3" />
-                              Reply
+                              {(qotdOpenReplies[ans.id] ?? true)
+                                ? `• Hide replies (${replies.length})`
+                                : `• View replies (${replies.length})`}
                             </button>
-                            {replies.length > 0 && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setQotdOpenReplies((prev) => ({
-                                    ...prev,
-                                    [ans.id]: !prev[ans.id],
-                                  }))
-                                }
-                                className="text-[#6366F1] hover:underline"
-                              >
-                                {repliesOpen
-                                  ? 'Hide Replies'
-                                  : `Show Replies (${replies.length})`}
-                              </button>
-                            )}
-                          </div>
+                          )}
                         </div>
 
-                        {qotdReplyingToId === ans.id && (
+                        {qotdReplyTarget?.targetId === ans.id && (
                           <form
-                            onSubmit={(e) => handleQotdReplySubmit(e, ans.id)}
-                            className="space-y-2 border-t border-slate-200/70 pt-2 animate-fade-up"
+                            onSubmit={(e) =>
+                              handleQotdReplySubmit(
+                                e,
+                                ans.id,
+                                qotdReplyTarget.targetName
+                              )
+                            }
+                            className="mt-2 space-y-2 pt-1 animate-fade-up"
                           >
                             <div className="flex gap-2">
                               <input
                                 type="text"
                                 value={qotdReplyInput}
                                 onChange={(e) => setQotdReplyInput(e.target.value)}
-                                placeholder={`Replying to ${ans.authorLabel}...`}
-                                className="flex-1 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs focus:border-indigo-400 focus:outline-none"
+                                placeholder={`Replying to @${qotdReplyTarget.targetName}...`}
+                                className="flex-1 rounded-xl border border-[#F0D5CC] bg-white px-3 py-1.5 text-xs text-slate-800 placeholder-slate-400 focus:border-[#FF5E62] focus:outline-none"
                                 autoFocus
                               />
                               <button
                                 type="submit"
                                 disabled={!qotdReplyInput.trim()}
-                                className="rounded-xl bg-[#6366F1] px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-40"
+                                className="rounded-xl bg-gradient-to-br from-[#FF5E62] to-[#FF9966] px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-40 cursor-pointer"
                               >
                                 Send
                               </button>
@@ -1408,37 +1429,54 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                             />
                           </form>
                         )}
+                      </div>
+                    </div>
 
-                        {replies.length > 0 && repliesOpen && (
-                          <div className="mt-2 space-y-2 border-l-2 border-indigo-200 pl-3">
-                            {replies.map((rep) => {
-                              const repMenuKey = `qotd-rep-${rep.id}`;
-                              return (
-                                <div
-                                  key={rep.id}
-                                  className="rounded-xl border border-slate-100 bg-white p-2.5 space-y-1.5"
-                                >
-                                  <div className="flex items-start justify-between gap-2">
-                                    <div className="flex items-center gap-1.5 text-[11px]">
+                    {/* Nested Replies with Thin Curved L-Shaped Coral-Peach Thread Line */}
+                    {replies.length > 0 && (qotdOpenReplies[ans.id] ?? true) && (
+                      <div className="ml-4 space-y-2.5">
+                        {replies.map((rep) => {
+                          const repMenuKey = `qotd-rep-${rep.id}`;
+                          const repAuthor = rep.isAnonymous
+                            ? 'Anonymous Student'
+                            : rep.authorLabel;
+                          return (
+                            <div key={rep.id} className="relative pl-5">
+                              {/* Curved L-shaped thread connector */}
+                              <span
+                                aria-hidden="true"
+                                className="pointer-events-none absolute left-0 top-0 h-4 w-4 rounded-bl-lg border-b-[1.5px] border-l-[1.5px] border-[#E8B8A8]"
+                              />
+                              <div className="flex items-start gap-2">
+                                <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-white/80 border border-[#F0D5CC] text-[10px] font-bold text-[#9A3412]">
+                                  {rep.isAnonymous ? (
+                                    <VenetianMask className="h-3 w-3 text-[#9A3412]" />
+                                  ) : (
+                                    getInitials(repAuthor)
+                                  )}
+                                </div>
+
+                                <div className="min-w-0 flex-1 space-y-1">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                                       {rep.isAnonymous ? (
-                                        <span className="inline-flex items-center gap-1 font-semibold text-[#0F172A]">
-                                          <VenetianMask className="h-3 w-3 text-[#6366F1]" />
+                                        <span className="font-bold text-slate-900">
                                           Anonymous Student
                                         </span>
                                       ) : rep.author && onAuthorClick ? (
                                         <button
                                           type="button"
                                           onClick={() => onAuthorClick(rep.author!)}
-                                          className="font-semibold text-[#0F172A] hover:underline"
+                                          className="font-bold text-slate-900 hover:text-[#312E81] hover:underline cursor-pointer"
                                         >
-                                          {rep.authorLabel}
+                                          {repAuthor}
                                         </button>
                                       ) : (
-                                        <span className="font-semibold text-[#0F172A]">
-                                          {rep.authorLabel}
+                                        <span className="font-bold text-slate-900">
+                                          {repAuthor}
                                         </span>
                                       )}
-                                      <span className="text-[#64748B]">
+                                      <span className="text-slate-500">
                                         • {rep.timestamp}
                                       </span>
                                     </div>
@@ -1451,13 +1489,13 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                                             prev === repMenuKey ? null : repMenuKey
                                           )
                                         }
-                                        className="rounded-lg p-1 text-[#64748B] hover:bg-slate-50 hover:text-[#0F172A]"
+                                        className="rounded-lg p-1 text-slate-500 hover:bg-[#FCE3DA] hover:text-slate-900 cursor-pointer"
                                         aria-label="Reply options"
                                       >
                                         <MoreHorizontal className="h-3.5 w-3.5" />
                                       </button>
                                       {qotdMenuId === repMenuKey && (
-                                        <div className="absolute right-0 top-full mt-1 w-32 rounded-xl border border-slate-100 bg-white p-1 shadow-lg z-20">
+                                        <div className="absolute right-0 top-full mt-1 w-32 rounded-xl border border-[#F0D5CC] bg-white p-1 shadow-lg z-20">
                                           <button
                                             type="button"
                                             onClick={() =>
@@ -1467,7 +1505,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                                                 rep.isAnonymous
                                               )
                                             }
-                                            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-rose-600 hover:bg-rose-50"
+                                            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-rose-600 hover:bg-rose-50 cursor-pointer"
                                           >
                                             <Flag className="h-3.5 w-3.5" />
                                             Report
@@ -1477,9 +1515,11 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                                     </div>
                                   </div>
 
-                                  <p className="text-xs text-[#0F172A]">{rep.text}</p>
+                                  <p className="text-xs text-slate-800 leading-relaxed">
+                                    {rep.text}
+                                  </p>
 
-                                  <div className="flex flex-wrap items-center gap-1.5">
+                                  <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
                                     {QOTD_QUICK_REACTIONS.map((rx) => {
                                       const count = rep.reactions?.[rx.key] ?? 0;
                                       const active = rep.myReaction === rx.key;
@@ -1495,10 +1535,10 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                                             )
                                           }
                                           className={cn(
-                                            'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold transition active:scale-95',
+                                            'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold transition active:scale-95 cursor-pointer',
                                             active
-                                              ? 'border-indigo-200 bg-indigo-50 text-[#6366F1]'
-                                              : 'border-slate-200 bg-slate-50 text-[#475569]'
+                                              ? 'border-[#FF5E62] bg-white text-[#9A3412]'
+                                              : 'border-[#F3C8B9] bg-[#FCE3DA] text-slate-800 hover:bg-[#FAD6CA]'
                                           )}
                                         >
                                           <span>{rx.emoji}</span>
@@ -1506,50 +1546,99 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                                         </button>
                                       );
                                     })}
-                                  </div>
-                                </div>
-                              );
-                            })}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
 
-                  <div className="flex items-center justify-between pt-1">
-                    {hasMoreQotd ? (
-                      <button
-                        type="button"
-                        onClick={() => setQotdVisibleCount((c) => c + 5)}
-                        className="inline-flex items-center gap-1 text-xs font-semibold text-[#6366F1] hover:underline cursor-pointer"
-                      >
-                        <span>View more</span>
-                        <ArrowRight className="h-3.5 w-3.5" />
-                      </button>
-                    ) : (
-                      <span />
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setQotdReplyTarget((prev) =>
+                                          prev?.targetId === rep.id
+                                            ? null
+                                            : {
+                                                answerId: ans.id,
+                                                targetId: rep.id,
+                                                targetName: repAuthor,
+                                              }
+                                        )
+                                      }
+                                      className="ml-1 text-xs font-semibold text-[#312E81] hover:underline cursor-pointer"
+                                    >
+                                      • Reply
+                                    </button>
+                                  </div>
+
+                                  {qotdReplyTarget?.targetId === rep.id && (
+                                    <form
+                                      onSubmit={(e) =>
+                                        handleQotdReplySubmit(
+                                          e,
+                                          ans.id,
+                                          qotdReplyTarget.targetName
+                                        )
+                                      }
+                                      className="mt-2 space-y-2 pt-1 animate-fade-up"
+                                    >
+                                      <div className="flex gap-2">
+                                        <input
+                                          type="text"
+                                          value={qotdReplyInput}
+                                          onChange={(e) =>
+                                            setQotdReplyInput(e.target.value)
+                                          }
+                                          placeholder={`Replying to @${qotdReplyTarget.targetName}...`}
+                                          className="flex-1 rounded-xl border border-[#F0D5CC] bg-white px-3 py-1.5 text-xs text-slate-800 placeholder-slate-400 focus:border-[#FF5E62] focus:outline-none"
+                                          autoFocus
+                                        />
+                                        <button
+                                          type="submit"
+                                          disabled={!qotdReplyInput.trim()}
+                                          className="rounded-xl bg-gradient-to-br from-[#FF5E62] to-[#FF9966] px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-40 cursor-pointer"
+                                        >
+                                          Send
+                                        </button>
+                                      </div>
+                                      <IdentitySelectorPill
+                                        displayName={user.displayName}
+                                        isAnonymous={qotdReplyAnon}
+                                        onChange={setQotdReplyAnon}
+                                      />
+                                    </form>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
                     )}
-                    <button
-                      type="button"
-                      onClick={() => setQotdExpanded(false)}
-                      className="inline-flex items-center gap-1 text-xs font-medium text-[#64748B] hover:text-[#0F172A] cursor-pointer"
-                    >
-                      <span>Collapse</span>
-                      <ChevronUp className="h-3.5 w-3.5" />
-                    </button>
+
+                    {remainingReplies < 0 && null}
                   </div>
-                </div>
+                );
+              })}
+
+              {hasMoreQotd && (
+                <button
+                  type="button"
+                  onClick={() => setQotdVisibleCount((c) => c + 5)}
+                  className="inline-flex w-full items-center justify-center gap-1 pt-2 text-center text-xs font-semibold text-[#9A3412] hover:underline cursor-pointer"
+                >
+                  <span>
+                    View more responses ({qotdAnswers.length - visibleQotdAnswers.length}{' '}
+                    remaining)
+                  </span>
+                  <ChevronDown className="h-3.5 w-3.5" />
+                </button>
               )}
             </div>
           )}
         </div>
       </div>
 
-      {/* 2. Campus Battle — This or That */}
-      <section className="rounded-2xl border border-[#E2DFD7] bg-[#FDFCFA] p-5 shadow-xs space-y-3.5">
+      {/* 2. Campus Battle — This or That (Standalone Card Below) */}
+      <section className="mt-4 rounded-2xl border border-[#EDE6DC] bg-[#FCFBF7] p-4 shadow-2xs space-y-3.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-indigo-50 text-[#6366F1]">
+          <div className="flex items-center gap-2.5">
+            <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-[#FCE8E6] text-[#E11D48]">
               <Swords className="h-4 w-4" />
             </span>
             <h2 className="font-display text-sm sm:text-base font-bold text-[#111827]">
@@ -1560,7 +1649,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
           <button
             type="button"
             onClick={() => setSuggestBattleOpen(true)}
-            className="inline-flex items-center gap-1 rounded-full border border-[#E2DFD7] bg-[#F3F1EC] px-3 py-1.5 text-xs font-semibold text-[#111827] hover:bg-[#EAE7E0] transition active:scale-[0.98] cursor-pointer"
+            className="inline-flex items-center gap-1 rounded-full border border-[#EDE6DC] bg-white px-3 py-1.5 text-xs font-semibold text-[#111827] hover:bg-[#F3F1EC] transition active:scale-[0.98] cursor-pointer"
           >
             <span>Suggest a Battle</span>
             <ArrowRight className="h-3 w-3" />
@@ -1568,7 +1657,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
         </div>
 
         {!activeBattle ? (
-          <div className="rounded-xl border border-[#E2DFD7] bg-[#F3F1EC] p-4 text-center text-xs text-[#6B7280]">
+          <div className="rounded-xl border border-[#EDE6DC] bg-[#F3F1EC] p-4 text-center text-xs text-[#6B7280]">
             No active campus battle right now.
           </div>
         ) : (() => {
@@ -1589,45 +1678,45 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
               </div>
 
               {!activeBattle.voted ? (
-                /* Before Voting: Side-by-side Option A & Option B with Central VS Badge */
+                /* Before Voting: Side-by-side Option A & Option B with Central Coral-Amber VS Badge */
                 <div className="relative grid grid-cols-2 gap-3">
                   <button
                     type="button"
                     onClick={() => handleVoteBattle(activeBattle.id, 'left')}
-                    className="flex flex-col justify-between rounded-2xl border border-violet-200/80 bg-violet-50/80 p-4 text-left transition-all duration-200 hover:border-violet-400 active:scale-[0.98] cursor-pointer"
+                    className="flex flex-col justify-between rounded-2xl border border-[#F3C8B9] bg-[#FFF1F2]/70 p-4 text-left transition-all duration-200 hover:border-[#F45D6E] active:scale-[0.98] cursor-pointer"
                   >
-                    <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-violet-700">
+                    <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-[#E11D48]">
                       Option A
                     </span>
                     <p className="mt-2 font-display text-xs sm:text-sm font-bold text-[#111827] leading-snug">
                       {activeBattle.left.label}
                     </p>
-                    <div className="mt-3 text-[11px] font-semibold text-violet-700">
+                    <div className="mt-3 text-[11px] font-semibold text-[#E11D48]">
                       {activeBattle.left.votes} votes
                     </div>
                   </button>
 
-                  {/* Central Glowing VS Lightning Badge */}
+                  {/* Central Coral-to-Amber Gradient VS Badge */}
                   <div
-                    className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-10 flex h-9 w-9 items-center justify-center rounded-full bg-gradient-to-br from-indigo-600 to-purple-600 text-[10px] font-extrabold text-white shadow-[0_0_16px_rgba(99,102,241,0.45)] ring-4 ring-[#FDFCFA]"
+                    className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-10 flex h-9 w-9 items-center justify-center rounded-full bg-gradient-to-br from-[#FF5E62] to-[#FF9966] text-[10px] font-extrabold text-white shadow-[0_0_16px_rgba(255,94,98,0.45)] ring-4 ring-[#FCFBF7]"
                     aria-hidden="true"
                   >
-                    <Zap className="h-3 w-3 mr-0.5 text-amber-300 fill-amber-300" />
+                    <Zap className="h-3 w-3 mr-0.5 text-amber-100 fill-amber-100" />
                     VS
                   </div>
 
                   <button
                     type="button"
                     onClick={() => handleVoteBattle(activeBattle.id, 'right')}
-                    className="flex flex-col justify-between rounded-2xl border border-sky-200/80 bg-sky-50/80 p-4 text-left transition-all duration-200 hover:border-sky-400 active:scale-[0.98] cursor-pointer"
+                    className="flex flex-col justify-between rounded-2xl border border-amber-200 bg-amber-50/70 p-4 text-left transition-all duration-200 hover:border-amber-400 active:scale-[0.98] cursor-pointer"
                   >
-                    <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-sky-700">
+                    <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-[#D97706]">
                       Option B
                     </span>
                     <p className="mt-2 font-display text-xs sm:text-sm font-bold text-[#111827] leading-snug">
                       {activeBattle.right.label}
                     </p>
-                    <div className="mt-3 text-[11px] font-semibold text-sky-700">
+                    <div className="mt-3 text-[11px] font-semibold text-[#D97706]">
                       {activeBattle.right.votes} votes
                     </div>
                   </button>
@@ -1642,12 +1731,12 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                           {activeBattle.left.label}
                         </span>
                         {activeBattle.voted === 'left' && (
-                          <span className="inline-flex items-center rounded-full bg-violet-100 border border-violet-300 px-2 py-0.5 text-[10px] font-bold text-violet-800">
+                          <span className="inline-flex items-center rounded-full border border-[#F48996] bg-[#FFF1F2] px-2 py-0.5 text-[10px] font-bold text-[#E11D48]">
                             ✓ Voted
                           </span>
                         )}
                       </div>
-                      <p className="mt-0.5 font-mono text-xs font-extrabold text-violet-700">
+                      <p className="mt-0.5 font-mono text-xs font-extrabold text-[#E11D48]">
                         {leftPct}%{' '}
                         <span className="font-sans font-medium text-[#6B7280]">
                           ({activeBattle.left.votes} votes)
@@ -1656,7 +1745,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                     </div>
 
                     <div
-                      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-indigo-600 to-purple-600 text-[10px] font-extrabold text-white shadow-[0_0_14px_rgba(99,102,241,0.4)]"
+                      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#FF5E62] to-[#FF9966] text-[10px] font-extrabold text-white shadow-[0_0_14px_rgba(255,94,98,0.4)] ring-4 ring-[#FBEAE4]/80"
                       aria-hidden="true"
                     >
                       VS
@@ -1665,7 +1754,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                     <div className="min-w-0 text-right">
                       <div className="flex flex-wrap items-center justify-end gap-1.5">
                         {activeBattle.voted === 'right' && (
-                          <span className="inline-flex items-center rounded-full bg-sky-100 border border-sky-300 px-2 py-0.5 text-[10px] font-bold text-sky-800">
+                          <span className="inline-flex items-center rounded-full border border-[#F48996] bg-[#FFF1F2] px-2 py-0.5 text-[10px] font-bold text-[#E11D48]">
                             ✓ Voted
                           </span>
                         )}
@@ -1673,7 +1762,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                           {activeBattle.right.label}
                         </span>
                       </div>
-                      <p className="mt-0.5 font-mono text-xs font-extrabold text-sky-700">
+                      <p className="mt-0.5 font-mono text-xs font-extrabold text-[#D97706]">
                         {rightPct}%{' '}
                         <span className="font-sans font-medium text-[#6B7280]">
                           ({activeBattle.right.votes} votes)
@@ -1682,13 +1771,13 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                     </div>
                   </div>
 
-                  <div className="flex h-3 w-full overflow-hidden rounded-full bg-[#EAE7E0]">
+                  <div className="flex h-3 w-full overflow-hidden rounded-full bg-[#EDE6DC]">
                     <div
-                      className="h-full bg-gradient-to-r from-indigo-500 to-violet-500 transition-all duration-500"
+                      className="h-full bg-[#F45D6E] transition-all duration-500"
                       style={{ width: `${leftPct}%` }}
                     />
                     <div
-                      className="h-full bg-gradient-to-r from-sky-400 to-cyan-500 transition-all duration-500"
+                      className="h-full bg-[#F59E0B] transition-all duration-500"
                       style={{ width: `${rightPct}%` }}
                     />
                   </div>
@@ -1696,7 +1785,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
               )}
 
               <div className="flex justify-center pt-1">
-                <span className="rounded-full border border-[#E2DFD7] bg-[#F3F1EC] px-3 py-0.5 text-[11px] font-medium text-[#374151]">
+                <span className="rounded-full border border-[#EDE6DC] bg-white px-3 py-0.5 text-[11px] font-medium text-[#374151]">
                   Suggested by {activeBattle.suggestedBy || 'Anonymous Student'} • {total} total votes
                 </span>
               </div>
@@ -1705,49 +1794,49 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
         })()}
       </section>
 
-      {/* 3. Option 3: Tactile 3D Floating Glass Bubble Tab Bar (No + Post in Tab Bar) */}
-      <div className="flex items-center gap-2.5 overflow-x-auto no-scrollbar py-1.5 px-0.5">
+      {/* 3. Category Filter Pills */}
+      <div className="flex items-center gap-2 overflow-x-auto no-scrollbar py-1.5 px-0.5">
         {(
           [
             {
               id: 'all',
               label: '✨ All',
               activeClass:
-                'border-transparent bg-gradient-to-r from-orange-500 to-rose-500 text-white shadow-[0_6px_18px_-3px_rgba(249,115,22,0.5)] ring-1 ring-white/40',
+                'border-transparent bg-gradient-to-r from-[#FF5E62] to-[#FF9966] text-white shadow-sm',
               inactiveClass:
-                'border-orange-200 bg-[#FFEDD5]/85 text-orange-950 shadow-[0_2px_8px_-2px_rgba(249,115,22,0.16)] hover:bg-[#FFEDD5]',
+                'border-[#F3CFC4] bg-[#FBEAE4]/80 text-slate-800 hover:bg-[#FBEAE4]',
             },
             {
               id: 'memes',
               label: '😂 Memes',
               activeClass:
-                'border-transparent bg-gradient-to-r from-purple-600 to-pink-500 text-white shadow-[0_6px_18px_-3px_rgba(168,85,247,0.5)] ring-1 ring-white/40',
+                'border-transparent bg-gradient-to-r from-[#FF5E62] to-[#FF9966] text-white shadow-sm',
               inactiveClass:
-                'border-purple-200 bg-[#F3E8FF] text-purple-950 shadow-[0_2px_8px_-2px_rgba(168,85,247,0.16)] hover:bg-purple-100',
+                'border-purple-200/80 bg-purple-50/80 text-slate-800 hover:bg-purple-100/70',
             },
             {
               id: 'shots',
               label: '📸 Shots',
               activeClass:
-                'border-transparent bg-gradient-to-r from-blue-600 to-cyan-500 text-white shadow-[0_6px_18px_-3px_rgba(37,99,235,0.5)] ring-1 ring-white/40',
+                'border-transparent bg-gradient-to-r from-[#FF5E62] to-[#FF9966] text-white shadow-sm',
               inactiveClass:
-                'border-sky-200 bg-[#E0F2FE] text-sky-950 shadow-[0_2px_8px_-2px_rgba(14,165,233,0.16)] hover:bg-sky-100',
+                'border-sky-200/80 bg-sky-50/80 text-slate-800 hover:bg-sky-100/70',
             },
             {
               id: 'creativity',
               label: '🎨 Creativity',
               activeClass:
-                'border-transparent bg-gradient-to-r from-emerald-500 to-teal-500 text-white shadow-[0_6px_18px_-3px_rgba(16,185,129,0.5)] ring-1 ring-white/40',
+                'border-transparent bg-gradient-to-r from-[#FF5E62] to-[#FF9966] text-white shadow-sm',
               inactiveClass:
-                'border-emerald-200 bg-[#DCFCE7] text-emerald-950 shadow-[0_2px_8px_-2px_rgba(16,185,129,0.16)] hover:bg-emerald-100',
+                'border-amber-200/80 bg-amber-50/80 text-slate-800 hover:bg-amber-100/70',
             },
             {
               id: 'qotd',
               label: '💬 QOTD',
               activeClass:
-                'border-transparent bg-gradient-to-r from-amber-500 to-orange-500 text-white shadow-[0_6px_18px_-3px_rgba(245,158,11,0.5)] ring-1 ring-white/40',
+                'border-transparent bg-gradient-to-r from-[#FF5E62] to-[#FF9966] text-white shadow-sm',
               inactiveClass:
-                'border-amber-200 bg-[#FEF3C7] text-amber-950 shadow-[0_2px_8px_-2px_rgba(245,158,11,0.16)] hover:bg-amber-100',
+                'border-[#EDE6DC] bg-[#FCFBF7] text-slate-800 hover:bg-[#F3F1EC]',
             },
           ] as Array<{
             id: FunZoneTab;
@@ -1773,7 +1862,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                 }
               }}
               className={cn(
-                'shrink-0 rounded-full border px-4 py-2 text-xs font-extrabold backdrop-blur-md transition-all duration-300 active:scale-[0.96] cursor-pointer',
+                'shrink-0 rounded-full border px-4 py-2 text-xs font-bold transition-all duration-200 active:scale-[0.97] cursor-pointer',
                 isActive ? tab.activeClass : tab.inactiveClass
               )}
             >
@@ -1840,7 +1929,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                     setMicModalOpen(true);
                   }
                 }}
-                className="inline-flex items-center gap-1.5 rounded-full bg-gradient-to-r from-orange-500 to-rose-500 px-4 py-2 text-xs font-bold text-white shadow-xs hover:opacity-95 transition active:scale-[0.98] cursor-pointer"
+                className="inline-flex items-center gap-1.5 rounded-full bg-gradient-to-r from-[#FF5E62] to-[#FF9966] px-4 py-2 text-xs font-bold text-white shadow-xs hover:opacity-95 transition active:scale-[0.98] cursor-pointer"
               >
                 <Plus className="h-3.5 w-3.5" />
                 <span>
@@ -1937,30 +2026,37 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                   return (
                     <article
                       key={`meme-${meme.id}`}
-                      className="overflow-hidden rounded-2xl border border-[#E2DFD7] bg-[#FDFCFA] shadow-xs"
+                      className="overflow-hidden rounded-2xl border border-[#EDE6DC] bg-white shadow-2xs"
                     >
                       {meme.imageUrl && (
-                        <ImageWithFallback
-                          src={meme.imageUrl}
-                          alt={meme.tag}
-                          locationLabel={meme.tag}
-                          className="w-full max-h-80 object-cover"
-                        />
+                        <div className="relative bg-slate-100">
+                          <ImageWithFallback
+                            src={meme.imageUrl}
+                            alt={meme.tag}
+                            locationLabel={meme.tag}
+                            className="w-full h-auto max-h-[480px] object-cover"
+                          />
+                          {meme.tag && (
+                            <span className="absolute top-3 left-3 inline-flex items-center gap-1 rounded-full bg-white/85 backdrop-blur-md px-3 py-1 text-xs font-medium text-slate-800 shadow-xs">
+                              {meme.tag}
+                            </span>
+                          )}
+                        </div>
                       )}
 
-                      <div className="bg-[#1E222D] p-4 space-y-2">
-                        <span className="inline-flex rounded-full bg-orange-500/20 border border-orange-400/30 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-orange-300">
-                          CAMPUS MEME
+                      <div className="bg-white p-4 space-y-2">
+                        <span className="inline-flex rounded-full border border-[#EDE6DC] bg-[#FAF8F4] px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-slate-600">
+                          CAMPUS MEME{!meme.imageUrl && meme.tag ? ` • ${meme.tag}` : ''}
                         </span>
-                        <p className="font-display text-sm sm:text-base font-bold text-white leading-snug">
+                        <p className="text-base font-semibold text-slate-900 leading-snug">
                           {meme.caption}
                         </p>
-                        <p className="text-xs font-medium text-white/75">
+                        <p className="text-xs font-medium text-slate-500">
                           By {meme.authorLabel}
                         </p>
                       </div>
 
-                      <div className="flex items-center justify-between gap-2 px-4 py-3 bg-[#FDFCFA]">
+                      <div className="flex items-center justify-between gap-2 border-t border-[#EDE6DC]/60 px-4 py-3 bg-white">
                         <div className="flex flex-wrap items-center gap-1.5 relative">
                           {(
                             [
@@ -1979,8 +2075,8 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                                 className={cn(
                                   'inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-semibold transition active:scale-95 cursor-pointer',
                                   isSelected
-                                    ? 'border-indigo-300 bg-indigo-50 text-[#111827]'
-                                    : 'border-[#E2DFD7] bg-[#F3F1EC] text-[#111827] hover:bg-[#EAE7E0]',
+                                    ? 'border-[#FF5E62] bg-[#FFF1F2] text-[#E11D48]'
+                                    : 'border-[#EDE6DC] bg-[#FAF8F4] text-slate-800 hover:bg-[#F3F1EC]',
                                   isPopping && 'scale-105'
                                 )}
                               >
@@ -1998,13 +2094,13 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                                   prev === meme.id ? null : meme.id
                                 )
                               }
-                              className="inline-flex items-center justify-center rounded-full border border-[#E2DFD7] bg-[#FDFCFA] p-1.5 text-[#374151] hover:bg-[#F3F1EC] cursor-pointer"
+                              className="inline-flex items-center justify-center rounded-full border border-[#EDE6DC] bg-white p-1.5 text-slate-600 hover:bg-[#FAF8F4] cursor-pointer"
                               aria-label="More reactions"
                             >
                               <SmilePlus className="h-3.5 w-3.5" />
                             </button>
                             {openMemeTrayId === meme.id && (
-                              <div className="absolute bottom-full left-0 mb-2 grid grid-cols-5 gap-1 rounded-2xl border border-[#E2DFD7] bg-[#FDFCFA] p-1.5 shadow-xl z-20 w-52 animate-fade-up">
+                              <div className="absolute bottom-full left-0 mb-2 grid grid-cols-5 gap-1 rounded-2xl border border-[#EDE6DC] bg-white p-1.5 shadow-xl z-20 w-52 animate-fade-up">
                                 {CAMPUS_REACTIONS.map((r) => (
                                   <button
                                     key={r.type}
@@ -2012,9 +2108,9 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                                     title={r.label}
                                     onClick={() => handleReactMeme(meme.id, r.type)}
                                     className={cn(
-                                      'flex h-8 w-8 items-center justify-center rounded-xl text-base transition hover:scale-115 hover:bg-[#F3F1EC]',
+                                      'flex h-8 w-8 items-center justify-center rounded-xl text-base transition hover:scale-115 hover:bg-[#FAF8F4]',
                                       meme.myReaction === r.type &&
-                                        'bg-indigo-50 ring-1 ring-indigo-300'
+                                        'bg-[#FFF1F2] ring-1 ring-[#FF5E62]'
                                     )}
                                   >
                                     {r.emoji}
@@ -2034,7 +2130,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                               url: `${window.location.origin}/fun-zone?meme=${encodeURIComponent(meme.id)}`,
                             })
                           }
-                          className="rounded-full p-1.5 text-[#6B7280] hover:bg-[#F3F1EC] hover:text-[#111827] cursor-pointer"
+                          className="rounded-full p-1.5 text-slate-500 hover:bg-[#FAF8F4] hover:text-slate-900 cursor-pointer"
                           aria-label="Share meme"
                         >
                           <Share2 className="h-4 w-4" />
@@ -2055,35 +2151,35 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                   return (
                     <article
                       key={`shot-${shot.id}`}
-                      className="overflow-hidden rounded-2xl border border-[#E2DFD7] bg-[#FDFCFA] shadow-xs"
+                      className="overflow-hidden rounded-2xl border border-[#EDE6DC] bg-white shadow-2xs"
                     >
-                      <div className="relative">
+                      <div className="relative bg-slate-100">
                         <ImageWithFallback
                           src={shot.imageUrl}
                           alt={shot.location}
                           locationLabel={shot.location}
                           gradientClass={shot.fallbackGradient}
-                          className="w-full max-h-80 object-cover"
+                          className="w-full h-auto max-h-[480px] object-cover"
                         />
-                        <span className="absolute top-3 left-3 inline-flex items-center gap-1 rounded-full bg-[#FDFCFA]/95 backdrop-blur-xs border border-[#E2DFD7] px-2.5 py-1 text-[11px] font-bold text-[#111827] shadow-xs">
-                          <MapPin className="h-3 w-3 text-[#6366F1]" />
+                        <span className="absolute top-3 left-3 inline-flex items-center gap-1 rounded-full bg-white/85 backdrop-blur-md px-3 py-1 text-xs font-medium text-slate-800 shadow-xs">
+                          <MapPin className="h-3 w-3 text-[#E11D48]" />
                           {shot.location}
                         </span>
                       </div>
 
-                      <div className="bg-gradient-to-r from-indigo-600 via-purple-600 to-indigo-700 p-4 space-y-2">
-                        <span className="inline-flex rounded-full bg-white/20 border border-white/25 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-white">
+                      <div className="bg-white p-4 space-y-2">
+                        <span className="inline-flex rounded-full border border-[#EDE6DC] bg-[#FAF8F4] px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-slate-600">
                           CAMPUS SHOT
                         </span>
-                        <p className="font-display text-sm sm:text-base font-bold text-white leading-snug">
+                        <p className="text-base font-semibold text-slate-900 leading-snug">
                           {shot.caption}
                         </p>
-                        <p className="text-xs font-medium text-white/85">
-                          By {shot.authorLabel}
+                        <p className="text-xs font-medium text-slate-500">
+                          By {shot.authorLabel} • {shot.timestamp}
                         </p>
                       </div>
 
-                      <div className="flex items-center justify-between gap-2 px-4 py-3 bg-[#FDFCFA]">
+                      <div className="flex items-center justify-between gap-2 border-t border-[#EDE6DC]/60 px-4 py-3 bg-white">
                         <div className="flex items-center gap-1.5">
                           {(
                             [
@@ -2104,8 +2200,8 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                               className={cn(
                                 'inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-semibold transition active:scale-95 cursor-pointer',
                                 rx.my === pill.key
-                                  ? 'border-indigo-300 bg-indigo-50 text-[#111827]'
-                                  : 'border-[#E2DFD7] bg-[#F3F1EC] text-[#111827] hover:bg-[#EAE7E0]'
+                                  ? 'border-[#FF5E62] bg-[#FFF1F2] text-[#E11D48]'
+                                  : 'border-[#EDE6DC] bg-[#FAF8F4] text-slate-800 hover:bg-[#F3F1EC]'
                               )}
                             >
                               <span>{pill.emoji}</span>
@@ -2123,7 +2219,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                               url: `${window.location.origin}/fun-zone?shot=${encodeURIComponent(shot.id)}`,
                             })
                           }
-                          className="rounded-full p-1.5 text-[#6B7280] hover:bg-[#F3F1EC] hover:text-[#111827] cursor-pointer"
+                          className="rounded-full p-1.5 text-slate-500 hover:bg-[#FAF8F4] hover:text-slate-900 cursor-pointer"
                           aria-label="Share campus shot"
                         >
                           <Share2 className="h-4 w-4" />
@@ -2143,42 +2239,112 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                   ? 'Anonymous Student'
                   : creative.author?.name || 'DLink Student';
 
+                if (creative.imageUrl) {
+                  return (
+                    <article
+                      key={`creative-${creative.id}`}
+                      className="overflow-hidden rounded-2xl border border-[#EDE6DC] bg-white shadow-2xs"
+                    >
+                      <div className="relative bg-slate-100">
+                        <ImageWithFallback
+                          src={creative.imageUrl}
+                          alt={creative.title}
+                          locationLabel={creative.kind}
+                          className="w-full h-auto max-h-[480px] object-cover"
+                        />
+                        <span className="absolute top-3 left-3 inline-flex rounded-full bg-white/85 backdrop-blur-md px-3 py-1 text-xs font-medium text-slate-800 shadow-xs">
+                          {creative.kind}
+                        </span>
+                      </div>
+
+                      <div className="bg-white p-4 space-y-2">
+                        <span className="inline-flex rounded-full border border-[#EDE6DC] bg-[#FAF8F4] px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-slate-600">
+                          CREATIVE
+                        </span>
+                        <p className="text-base font-semibold text-slate-900 leading-snug">
+                          {creative.title}
+                        </p>
+                        <p className="text-xs font-medium text-slate-500">
+                          By {authorName} • {creative.timestamp}
+                        </p>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2 border-t border-[#EDE6DC]/60 px-4 py-3 bg-white">
+                        <div className="flex items-center gap-1.5">
+                          {(
+                            [
+                              { key: 'laugh' as const, emoji: '😂', count: rx.laugh },
+                              { key: 'fire' as const, emoji: '🔥', count: rx.fire },
+                              { key: 'skull' as const, emoji: '💀', count: rx.skull },
+                            ]
+                          ).map((pill) => (
+                            <button
+                              key={pill.key}
+                              type="button"
+                              onClick={() => {
+                                handleReactExtra(creative.id, pill.key, creative.likes);
+                                if (pill.key === 'laugh') {
+                                  onToggleOpenMicLike(creative.id);
+                                }
+                              }}
+                              className={cn(
+                                'inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-semibold transition active:scale-95 cursor-pointer',
+                                rx.my === pill.key
+                                  ? 'border-[#FF5E62] bg-[#FFF1F2] text-[#E11D48]'
+                                  : 'border-[#EDE6DC] bg-[#FAF8F4] text-slate-800 hover:bg-[#F3F1EC]'
+                              )}
+                            >
+                              <span>{pill.emoji}</span>
+                              <span>{pill.count}</span>
+                            </button>
+                          ))}
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleTriggerShare({
+                              title: `${creative.title} — Campus Creativity`,
+                              text: creative.content.slice(0, 140),
+                              url: `${window.location.origin}/fun-zone?creative=${encodeURIComponent(creative.id)}`,
+                            })
+                          }
+                          className="rounded-full p-1.5 text-slate-500 hover:bg-[#FAF8F4] hover:text-slate-900 cursor-pointer"
+                          aria-label="Share creative piece"
+                        >
+                          <Share2 className="h-4 w-4" />
+                        </button>
+                      </div>
+                    </article>
+                  );
+                }
+
+                /* Text-Only Creativity / Poetry / Quote Card: Warm Ivory Paper Card */
                 return (
                   <article
                     key={`creative-${creative.id}`}
-                    className="overflow-hidden rounded-2xl border border-[#E2DFD7] bg-[#FDFCFA] shadow-xs"
+                    className="rounded-2xl border border-[#EAE2D6] border-l-4 border-l-amber-500 bg-[#FAF8F4] p-5 shadow-2xs"
                   >
-                    {creative.imageUrl ? (
-                      <ImageWithFallback
-                        src={creative.imageUrl}
-                        alt={creative.title}
-                        locationLabel={creative.kind}
-                        className="w-full max-h-80 object-cover"
-                      />
-                    ) : (
-                      <div className="bg-[#F3F1EC] p-5 border-b border-[#E2DFD7] space-y-2">
-                        <span className="inline-flex rounded-full border border-[#E2DFD7] bg-[#FDFCFA] px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[#374151]">
-                          {creative.kind}
-                        </span>
-                        <p className="font-editorial text-sm sm:text-base italic text-[#111827] leading-relaxed">
-                          &ldquo;{creative.content}&rdquo;
-                        </p>
-                      </div>
-                    )}
+                    <span className="inline-flex rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-amber-800">
+                      {creative.kind.toUpperCase()}
+                    </span>
 
-                    <div className="bg-[#1E222D] p-4 space-y-2">
-                      <span className="inline-flex rounded-full bg-purple-500/20 border border-purple-400/30 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-purple-200">
-                        CAMPUS CREATIVITY
-                      </span>
-                      <p className="font-display text-sm sm:text-base font-bold text-white leading-snug">
+                    <p className="mt-3 font-serif italic text-base leading-relaxed text-slate-900">
+                      &ldquo;{creative.content}&rdquo;
+                    </p>
+
+                    <div className="my-3.5 border-t border-[#EAE2D6]" />
+
+                    <div className="space-y-1">
+                      <h3 className="font-display text-sm sm:text-base font-bold text-slate-900">
                         {creative.title}
-                      </p>
-                      <p className="text-xs font-medium text-white/75">
-                        By {authorName}
+                      </h3>
+                      <p className="text-xs font-medium text-slate-500">
+                        By {authorName} • {creative.timestamp}
                       </p>
                     </div>
 
-                    <div className="flex items-center justify-between gap-2 px-4 py-3 bg-[#FDFCFA]">
+                    <div className="mt-3.5 flex items-center justify-between gap-2">
                       <div className="flex items-center gap-1.5">
                         {(
                           [
@@ -2199,8 +2365,8 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                             className={cn(
                               'inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-semibold transition active:scale-95 cursor-pointer',
                               rx.my === pill.key
-                                ? 'border-indigo-300 bg-indigo-50 text-[#111827]'
-                                : 'border-[#E2DFD7] bg-[#F3F1EC] text-[#111827] hover:bg-[#EAE7E0]'
+                                ? 'border-[#FF5E62] bg-[#FFF1F2] text-[#E11D48]'
+                                : 'border-[#EAE2D6] bg-white text-slate-800 hover:bg-[#F3F1EC]'
                             )}
                           >
                             <span>{pill.emoji}</span>
@@ -2218,7 +2384,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                             url: `${window.location.origin}/fun-zone?creative=${encodeURIComponent(creative.id)}`,
                           })
                         }
-                        className="rounded-full p-1.5 text-[#6B7280] hover:bg-[#F3F1EC] hover:text-[#111827] cursor-pointer"
+                        className="rounded-full p-1.5 text-slate-500 hover:bg-white hover:text-slate-900 cursor-pointer"
                         aria-label="Share creative piece"
                       >
                         <Share2 className="h-4 w-4" />
@@ -2237,53 +2403,41 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
         open={memeModalOpen}
         onClose={() => setMemeModalOpen(false)}
         title="Post a Campus Meme"
-        subtitle="Drop a quote-card or upload a meme image."
+        subtitle="Drop a relatable meme or upload an image of any size."
       >
         <form onSubmit={handleAddMeme} className="space-y-3.5">
           <div className="space-y-1.5">
-            <label className="text-[11px] font-bold uppercase tracking-wide text-[#475569]">
-              Meme Tag
+            <label className="text-[11px] font-bold uppercase tracking-wide text-slate-600">
+              Campus Tag / Location
             </label>
+            <div className="flex flex-wrap gap-1.5">
+              {CAMPUS_TAG_OPTIONS.map((tagOption) => (
+                <button
+                  key={tagOption}
+                  type="button"
+                  onClick={() => setMemeTag(tagOption)}
+                  className={cn(
+                    'rounded-full border px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer',
+                    memeTag === tagOption
+                      ? 'border-transparent bg-gradient-to-r from-[#FF5E62] to-[#FF9966] text-white'
+                      : 'border-[#EDE6DC] bg-[#FAF8F4] text-slate-700 hover:bg-[#F3F1EC]'
+                  )}
+                >
+                  {tagOption}
+                </button>
+              ))}
+            </div>
             <input
               type="text"
               value={memeTag}
               onChange={(e) => setMemeTag(e.target.value)}
-              placeholder="e.g. POV: 8:30 AM Lecture"
-              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs focus:border-[#6366F1] focus:bg-white focus:outline-none"
+              placeholder="Or type a custom tag..."
+              className="w-full rounded-xl border border-[#EDE6DC] bg-[#FAF8F4] px-3.5 py-2 text-xs focus:border-[#FF5E62] focus:bg-white focus:outline-none"
             />
           </div>
 
           <div className="space-y-1.5">
-            <label className="text-[11px] font-bold uppercase tracking-wide text-[#475569]">
-              Card Style
-            </label>
-            <div className="grid grid-cols-4 gap-2">
-              {(Object.keys(MEME_THEMES) as MemeTheme[]).map((key) => (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => setMemeTheme(key)}
-                  className={cn(
-                    'flex flex-col items-center gap-1 rounded-xl border p-2 text-[11px] font-semibold transition',
-                    memeTheme === key
-                      ? 'border-[#6366F1] bg-indigo-50 text-[#0F172A]'
-                      : 'border-slate-200 bg-white text-[#475569]'
-                  )}
-                >
-                  <span
-                    className={cn(
-                      'h-4 w-full rounded-md',
-                      MEME_THEMES[key].previewClass
-                    )}
-                  />
-                  <span>{MEME_THEMES[key].label}</span>
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="space-y-1.5">
-            <label className="text-[11px] font-bold uppercase tracking-wide text-[#475569]">
+            <label className="text-[11px] font-bold uppercase tracking-wide text-slate-600">
               Caption
             </label>
             <textarea
@@ -2291,13 +2445,13 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
               value={memeCaption}
               onChange={(e) => setMemeCaption(e.target.value)}
               placeholder="Write your campus meme caption..."
-              className="w-full rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs focus:border-[#6366F1] focus:bg-white focus:outline-none resize-none"
+              className="w-full rounded-xl border border-[#EDE6DC] bg-[#FAF8F4] p-3 text-xs focus:border-[#FF5E62] focus:bg-white focus:outline-none resize-none"
               required
             />
           </div>
 
           <div className="space-y-1.5">
-            <label className="text-[11px] font-bold uppercase tracking-wide text-[#475569]">
+            <label className="text-[11px] font-bold uppercase tracking-wide text-slate-600">
               Optional Image
             </label>
             <div className="flex items-center gap-2">
@@ -2306,10 +2460,10 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                 value={memeImageUrl}
                 onChange={(e) => setMemeImageUrl(e.target.value)}
                 placeholder="Paste image URL or upload..."
-                className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs focus:border-[#6366F1] focus:bg-white focus:outline-none"
+                className="flex-1 rounded-xl border border-[#EDE6DC] bg-[#FAF8F4] px-3 py-2 text-xs focus:border-[#FF5E62] focus:bg-white focus:outline-none"
               />
-              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-[#0F172A] hover:bg-slate-50 shrink-0">
-                <ImagePlus className="h-3.5 w-3.5 text-[#6366F1]" />
+              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-[#EDE6DC] bg-white px-3 py-2 text-xs font-semibold text-slate-900 hover:bg-[#FAF8F4] shrink-0">
+                <ImagePlus className="h-3.5 w-3.5 text-[#E11D48]" />
                 <span>Upload</span>
                 <input
                   type="file"
@@ -2321,6 +2475,15 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                 />
               </label>
             </div>
+            {memeImageUrl.trim() && (
+              <div className="mt-2 overflow-hidden rounded-xl border border-[#EDE6DC] bg-[#FAF8F4] p-1.5">
+                <img
+                  src={memeImageUrl}
+                  alt="Meme preview"
+                  className="w-full h-auto max-h-72 object-contain rounded-xl"
+                />
+              </div>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
@@ -2331,7 +2494,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
             />
             <button
               type="submit"
-              className="rounded-full bg-gradient-to-r from-orange-500 to-rose-500 px-4 py-2 text-xs font-bold text-white shadow-xs hover:opacity-95"
+              className="rounded-full bg-gradient-to-r from-[#FF5E62] to-[#FF9966] px-4 py-2 text-xs font-bold text-white shadow-xs hover:opacity-95 cursor-pointer"
             >
               Publish Meme
             </button>
@@ -2344,25 +2507,46 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
         open={shotModalOpen}
         onClose={() => setShotModalOpen(false)}
         title="Share a Campus Shot"
-        subtitle="Post a sunset, monsoon view, or campus corner."
+        subtitle="Post a sunset, monsoon view, or campus corner in any aspect ratio."
       >
         <form onSubmit={handleAddShot} className="space-y-3.5">
           <div className="space-y-1.5">
-            <label className="text-[11px] font-bold uppercase tracking-wide text-[#475569]">
-              Location Tag
+            <label className="text-[11px] font-bold uppercase tracking-wide text-slate-600">
+              Campus Tag / Location
             </label>
+            <div className="flex flex-wrap gap-1.5">
+              {CAMPUS_TAG_OPTIONS.slice(0, 5).map((locOption) => {
+                const cleanLoc = locOption.replace(/^[^\w]+\s*/, '');
+                const selected = shotLocation === cleanLoc || shotLocation === locOption;
+                return (
+                  <button
+                    key={locOption}
+                    type="button"
+                    onClick={() => setShotLocation(cleanLoc)}
+                    className={cn(
+                      'rounded-full border px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer',
+                      selected
+                        ? 'border-transparent bg-gradient-to-r from-[#FF5E62] to-[#FF9966] text-white'
+                        : 'border-[#EDE6DC] bg-[#FAF8F4] text-slate-700 hover:bg-[#F3F1EC]'
+                    )}
+                  >
+                    {locOption}
+                  </button>
+                );
+              })}
+            </div>
             <input
               type="text"
               value={shotLocation}
               onChange={(e) => setShotLocation(e.target.value)}
               placeholder="e.g. Library Terrace, Main Gate"
-              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs focus:border-[#6366F1] focus:bg-white focus:outline-none"
+              className="w-full rounded-xl border border-[#EDE6DC] bg-[#FAF8F4] px-3.5 py-2 text-xs focus:border-[#FF5E62] focus:bg-white focus:outline-none"
               required
             />
           </div>
 
           <div className="space-y-1.5">
-            <label className="text-[11px] font-bold uppercase tracking-wide text-[#475569]">
+            <label className="text-[11px] font-bold uppercase tracking-wide text-slate-600">
               Photo
             </label>
             <div className="flex items-center gap-2">
@@ -2371,10 +2555,10 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                 value={shotImageUrl}
                 onChange={(e) => setShotImageUrl(e.target.value)}
                 placeholder="Paste image URL or upload..."
-                className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs focus:border-[#6366F1] focus:bg-white focus:outline-none"
+                className="flex-1 rounded-xl border border-[#EDE6DC] bg-[#FAF8F4] px-3 py-2 text-xs focus:border-[#FF5E62] focus:bg-white focus:outline-none"
               />
-              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-[#0F172A] hover:bg-slate-50 shrink-0">
-                <Camera className="h-3.5 w-3.5 text-[#6366F1]" />
+              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-[#EDE6DC] bg-white px-3 py-2 text-xs font-semibold text-slate-900 hover:bg-[#FAF8F4] shrink-0">
+                <Camera className="h-3.5 w-3.5 text-[#E11D48]" />
                 <span>Upload</span>
                 <input
                   type="file"
@@ -2386,10 +2570,19 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                 />
               </label>
             </div>
+            {shotImageUrl.trim() && (
+              <div className="mt-2 overflow-hidden rounded-xl border border-[#EDE6DC] bg-[#FAF8F4] p-1.5">
+                <img
+                  src={shotImageUrl}
+                  alt="Shot preview"
+                  className="w-full h-auto max-h-72 object-contain rounded-xl"
+                />
+              </div>
+            )}
           </div>
 
           <div className="space-y-1.5">
-            <label className="text-[11px] font-bold uppercase tracking-wide text-[#475569]">
+            <label className="text-[11px] font-bold uppercase tracking-wide text-slate-600">
               Caption
             </label>
             <textarea
@@ -2397,7 +2590,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
               value={shotCaption}
               onChange={(e) => setShotCaption(e.target.value)}
               placeholder="What makes this moment worth sharing?"
-              className="w-full rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs focus:border-[#6366F1] focus:bg-white focus:outline-none resize-none"
+              className="w-full rounded-xl border border-[#EDE6DC] bg-[#FAF8F4] p-3 text-xs focus:border-[#FF5E62] focus:bg-white focus:outline-none resize-none"
               required
             />
           </div>
@@ -2410,7 +2603,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
             />
             <button
               type="submit"
-              className="rounded-full bg-gradient-to-r from-orange-500 to-rose-500 px-4 py-2 text-xs font-bold text-white shadow-xs hover:opacity-95"
+              className="rounded-full bg-gradient-to-r from-[#FF5E62] to-[#FF9966] px-4 py-2 text-xs font-bold text-white shadow-xs hover:opacity-95 cursor-pointer"
             >
               Post Shot
             </button>

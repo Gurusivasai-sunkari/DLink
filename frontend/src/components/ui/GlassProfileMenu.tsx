@@ -100,9 +100,16 @@ export const GlassProfileMenu: React.FC<GlassProfileMenuProps> = ({
           {/* Liquid glass card */}
           <div className="rounded-[22px] bg-white/88 backdrop-blur-xl border border-black/[0.09] shadow-[0_20px_50px_rgba(24,24,27,0.12),inset_0_1px_0_rgba(255,255,255,0.9)] p-1.5">
             <div className="border-b border-black/[0.07] px-3 py-2.5 mb-1">
-              <p className="truncate text-xs font-bold text-[#18181B]">
-                {user.displayName}
-              </p>
+              <div className="flex items-center justify-between gap-2">
+                <p className="truncate text-xs font-bold text-[#18181B]">
+                  {user.displayName}
+                </p>
+                {isDemoMode && (
+                  <span className="shrink-0 rounded-full bg-amber-100 border border-amber-200 px-2 py-0.5 text-[10px] font-bold text-amber-800">
+                    Dev Preview
+                  </span>
+                )}
+              </div>
               <p className="truncate text-[11px] text-[#71717A]">
                 {[user.department, user.year].filter(Boolean).join(' • ') || 'DLink Member'}
               </p>

@@ -1941,25 +1941,6 @@ export function App() {
         showToast(demoActive ? 'Exited development preview' : 'Signed out', 'info');
       }}
     >
-      {demoActive && !hasBackendAuth() && (
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E7E3DC] bg-white px-3.5 py-2 text-xs text-[#55544E]">
-          <span>
-            <strong className="text-[#20211F]">Local Development Preview</strong> — exploring with mock data only (not real authentication or production deployment).
-          </span>
-          <button
-            type="button"
-            onClick={() => {
-              endSession();
-              clearAllUserState();
-              navigate('home', undefined, true);
-              showToast('Exited development preview', 'info');
-            }}
-            className="rounded-lg border border-[#E7E3DC] bg-[#F5F2EC] px-2.5 py-1 text-[11px] font-semibold text-[#20211F] hover:bg-[#EDE8DF] transition cursor-pointer"
-          >
-            Exit Preview
-          </button>
-        </div>
-      )}
       {backendLoading && (
         <div className="mb-3 rounded-xl border border-sky-200 bg-sky-50 px-3 py-2 text-xs text-sky-800">
           Syncing campus data from DLink backend...
