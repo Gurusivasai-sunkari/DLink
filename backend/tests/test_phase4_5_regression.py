@@ -276,7 +276,7 @@ def test_admin_login_preserved_alongside_student_onboarding(p45_db):
 
     from app.security.jwt import sign_auth_token
     cmod_headers = {"Authorization": f"Bearer {sign_auth_token(cmod.id, cmod.role)}"}
-    assert client.get("/api/admin/moderation/queue", headers=cmod_headers).status_code == 200
+    assert client.get("/api/admin/moderation/queue", headers=cmod_headers).status_code == 403
     assert client.get("/api/admin/students", headers=cmod_headers).status_code == 403
     assert client.get("/api/admin/appeals", headers=cmod_headers).status_code == 403
     assert client.get("/api/admin/audit-logs", headers=cmod_headers).status_code == 403

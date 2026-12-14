@@ -14,6 +14,7 @@ import type {
 } from '../types';
 import { Modal } from './Modal';
 import { PostCard } from './PostCard';
+import GlassSelect from './ui/GlassSelect';
 import { cn } from '../utils/cn';
 import { apiClient, isBackendConfigured } from '../services/api';
 import { authStorage } from '../features/auth/mockAuth';
@@ -311,18 +312,16 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
               <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#77766F] mb-1">
                 Post to Community
               </label>
-              <select
+              <GlassSelect
+                size="md"
+                className="w-full"
                 value={communityId}
-                onChange={(e) => setCommunityId(e.target.value)}
-                className="w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3 py-2 text-xs font-medium text-[#20211F] focus:border-[#526457] focus:bg-white focus:outline-none"
-              >
-                <option value="">General SRM AP Feed</option>
-                {communities.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
-                ))}
-              </select>
+                onValueChange={setCommunityId}
+                options={[
+                  { value: '', label: 'General SRM AP Feed' },
+                  ...communities.map((c) => ({ value: c.id, label: c.name })),
+                ]}
+              />
             </div>
 
             {/* Strictly 2 Post Type Pills: Opinion | Confession */}

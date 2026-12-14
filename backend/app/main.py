@@ -75,7 +75,7 @@ def create_fastapi_app() -> FastAPI:
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
         response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
-        response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
+        response.headers["Cross-Origin-Opener-Policy"] = "same-origin-allow-popups"
         # Respect any Cache-Control set by a route (e.g. media); default to no-store.
         response.headers.setdefault("Cache-Control", "no-store")
         if is_prod:

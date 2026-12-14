@@ -306,7 +306,7 @@ def test_profile_notifications_appeals_and_college_email_privacy(p82_db):
         json={
             "displayName": "Updated P1",
             "bio": "Systems enthusiast",
-            "interests": ["ai", "rust"],
+            "interests": ["Tech & Coding", "Academics"],
         },
     )
     assert patch_res.status_code == 200
@@ -399,7 +399,7 @@ def test_admin_rbac_moderation_dictionary_and_dismiss_behavior(p82_db):
     p82_db.refresh(pub_post)
     assert pub_post.moderationStatus == ModerationStatus.REMOVED
 
-    # Dictionary CRUD
+    # Dictionary CRUD (ADMIN & SUPER_ADMIN allowed)
     kw_res = client.post(
         "/api/admin/dictionary",
         headers=h_adm,
@@ -407,5 +407,5 @@ def test_admin_rbac_moderation_dictionary_and_dismiss_behavior(p82_db):
     )
     assert kw_res.status_code == 201
     kw_id = kw_res.json()["keyword"]["id"]
-    assert client.patch(f"/api/admin/dictionary/{kw_id}", headers=h_adm, json={"isEnabled": False}).status_code == 200
+    assert client.patch(f"/api/admin/dictionary/{kw_id}", headers=h_sup, json={"isEnabled": False}).status_code == 200
     assert client.delete(f"/api/admin/dictionary/{kw_id}", headers=h_adm).status_code == 200

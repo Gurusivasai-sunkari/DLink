@@ -58,7 +58,15 @@ class RoleChangeRequest(BaseModel):
 
 class SuspendRequest(BaseModel):
     suspend: bool
-    reason: str = Field(default="Super Admin governance action", min_length=3, max_length=500)
+    reason: str = Field(min_length=3, max_length=500)
+
+    @field_validator("reason")
+    @classmethod
+    def _clean_reason(cls, v: str) -> str:
+        cleaned = clean_text(v, max_length=500)
+        if len(cleaned) < 3:
+            raise ValueError("Suspension reason must be at least 3 characters.")
+        return cleaned
 
 
 class UpdateReportRequest(BaseModel):
@@ -116,6 +124,8 @@ class GovernanceSettingsUpdate(BaseModel):
 
 class AddKeywordRequest(BaseModel):
     word: str = Field(min_length=1, max_length=200)
+    language: Literal["en", "te", "hi"] = "en"
+    classification: Literal["SEVERE_ABUSE", "TARGETED_HARASSMENT", "MILD_PROFANITY"] = "TARGETED_HARASSMENT"
     category: str = Field(default="other", max_length=50)
     severity: KeywordSeverity = KeywordSeverity.MEDIUM
 
@@ -134,9 +144,22 @@ class AddKeywordRequest(BaseModel):
 
 
 class UpdateKeywordRequest(BaseModel):
+    word: str | None = Field(default=None, min_length=1, max_length=200)
+    language: Literal["en", "te", "hi"] | None = None
+    classification: Literal["SEVERE_ABUSE", "TARGETED_HARASSMENT", "MILD_PROFANITY"] | None = None
     isEnabled: bool | None = None
     category: str | None = Field(default=None, max_length=50)
     severity: KeywordSeverity | None = None
+
+    @field_validator("word")
+    @classmethod
+    def _clean_word(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        cleaned = clean_text(v, max_length=200).lower()
+        if not cleaned:
+            raise ValueError("must not be empty")
+        return cleaned
 
     @field_validator("category")
     @classmethod
@@ -146,6 +169,8 @@ class UpdateKeywordRequest(BaseModel):
 
 class BulkKeywordsRequest(BaseModel):
     words: list[str] = Field(min_length=1, max_length=MAX_KEYWORDS_PER_IMPORT)
+    language: Literal["en", "te", "hi"] = "en"
+    classification: Literal["SEVERE_ABUSE", "TARGETED_HARASSMENT", "MILD_PROFANITY"] = "TARGETED_HARASSMENT"
     category: str = Field(default="other", max_length=50)
     severity: KeywordSeverity = KeywordSeverity.MEDIUM
 
@@ -169,6 +194,7 @@ class BulkKeywordsRequest(BaseModel):
 
 class ResolveAppealRequest(BaseModel):
     status: Literal["Approved", "Rejected"]
+    decisionReason: str | None = Field(default=None, max_length=500)
 
 
 def _escape_like(term: str) -> str:
@@ -298,7 +324,7 @@ def change_student_role(
 def suspend_student(
     student_id: str,
     body: SuspendRequest,
-    auth: AuthPayload = Depends(require_roles(*SUPER_ROLES)),
+    auth: AuthPayload = Depends(require_roles(*ADMIN_ROLES)),
     db: Session = Depends(get_db),
 ):
     if student_id == auth.user_id:
@@ -317,7 +343,7 @@ def suspend_student(
             detail="A super admin account cannot be suspended here.",
         )
 
-    clean_reason = clean_text(body.reason, max_length=500) or "Super Admin governance action"
+    clean_reason = body.reason
     user.isSuspended = body.suspend
     db.add(
         AuditLog(
@@ -325,7 +351,11 @@ def suspend_student(
             action="USER_SUSPENDED" if body.suspend else "USER_RESTORED",
             targetId=user.id,
             details=f"{'Suspended' if body.suspend else 'Restored'} {user.displayName}: {clean_reason}",
-            metadataJson={"reason": clean_reason, "suspend": body.suspend},
+            metadataJson={
+                "reason": clean_reason,
+                "suspend": body.suspend,
+                "reviewerRole": auth.role.value,
+            },
         )
     )
     db.commit()
@@ -627,7 +657,7 @@ def admin_remove_comment(
 def list_dictionary(db: Session = Depends(get_db)):
     rows = (
         db.query(ModerationKeyword)
-        .order_by(ModerationKeyword.addedAt.desc())
+        .order_by(ModerationKeyword.source.asc(), ModerationKeyword.addedAt.desc())
         .limit(MAX_KEYWORDS_PER_IMPORT)
         .all()
     )
@@ -636,10 +666,16 @@ def list_dictionary(db: Session = Depends(get_db)):
             {
                 "id": k.id,
                 "word": k.word,
+                "language": k.language,
+                "source": k.source,
+                "classification": k.classification,
                 "category": k.category,
                 "severity": k.severity.value,
                 "isEnabled": k.isEnabled,
+                "createdById": k.createdById,
+                "updatedById": k.updatedById,
                 "addedAt": k.addedAt.isoformat(),
+                "updatedAt": k.updatedAt.isoformat() if k.updatedAt else k.addedAt.isoformat(),
             }
             for k in rows
         ]
@@ -649,22 +685,30 @@ def list_dictionary(db: Session = Depends(get_db)):
 @router.post("/dictionary", status_code=status.HTTP_201_CREATED)
 def add_keyword(
     body: AddKeywordRequest,
-    auth: AuthPayload = Depends(require_roles(*SUPER_ROLES)),
+    auth: AuthPayload = Depends(require_roles(*ADMIN_ROLES)),
     db: Session = Depends(get_db),
 ):
     word = body.word  # already cleaned and lower-cased by the request model
 
     kw = db.query(ModerationKeyword).filter(ModerationKeyword.word == word).first()
     if kw:
+        kw.language = body.language
+        kw.classification = body.classification
         kw.category = body.category
         kw.severity = body.severity
         kw.isEnabled = True
+        kw.updatedById = auth.user_id
     else:
         kw = ModerationKeyword(
             word=word,
+            language=body.language,
+            source="CUSTOM",
+            classification=body.classification,
             category=body.category,
             severity=body.severity,
             isEnabled=True,
+            createdById=auth.user_id,
+            updatedById=auth.user_id,
         )
         db.add(kw)
         db.flush()
@@ -674,19 +718,35 @@ def add_keyword(
             adminId=auth.user_id,
             action="KEYWORD_ADDED",
             targetId=kw.id,
-            details=f'Added keyword "{word}" ({body.severity.value})',
+            details=f'Added keyword "{word}" [{body.language}/{body.classification}] ({body.severity.value})',
+            metadataJson={
+                "word": word,
+                "language": body.language,
+                "classification": body.classification,
+                "source": kw.source,
+            },
         )
     )
     db.commit()
     db.refresh(kw)
-    return {"keyword": {"id": kw.id, "word": kw.word, "severity": kw.severity.value}}
+    return {
+        "keyword": {
+            "id": kw.id,
+            "word": kw.word,
+            "language": kw.language,
+            "source": kw.source,
+            "classification": kw.classification,
+            "severity": kw.severity.value,
+            "isEnabled": kw.isEnabled,
+        }
+    }
 
 
 @router.patch("/dictionary/{keyword_id}")
 def update_keyword(
     keyword_id: str,
     body: UpdateKeywordRequest,
-    auth: AuthPayload = Depends(require_roles(*SUPER_ROLES)),
+    auth: AuthPayload = Depends(require_roles(*ADMIN_ROLES)),
     db: Session = Depends(get_db),
 ):
     kw = db.query(ModerationKeyword).filter(ModerationKeyword.id == keyword_id).first()
@@ -694,37 +754,58 @@ def update_keyword(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Keyword not found.")
 
     changes = body.model_dump(exclude_none=True)
+    if "word" in changes and kw.source == "BUILT_IN":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Built-in dictionary words cannot be renamed; you may disable or reclassify them.",
+        )
     for k, v in changes.items():
         setattr(kw, k, v)
+    kw.updatedById = auth.user_id
     db.add(
         AuditLog(
             adminId=auth.user_id,
             action="KEYWORD_UPDATED",
             targetId=kw.id,
             details=f'Updated keyword "{kw.word}": {", ".join(sorted(changes)) or "no changes"}',
+            metadataJson={"changes": sorted(changes), "source": kw.source},
         )
     )
     db.commit()
     db.refresh(kw)
-    return {"keyword": {"id": kw.id, "word": kw.word, "isEnabled": kw.isEnabled}}
+    return {
+        "keyword": {
+            "id": kw.id,
+            "word": kw.word,
+            "language": kw.language,
+            "source": kw.source,
+            "classification": kw.classification,
+            "isEnabled": kw.isEnabled,
+        }
+    }
 
 
 @router.delete("/dictionary/{keyword_id}")
 def delete_keyword(
     keyword_id: str,
-    auth: AuthPayload = Depends(require_roles(*SUPER_ROLES)),
+    auth: AuthPayload = Depends(require_roles(*ADMIN_ROLES)),
     db: Session = Depends(get_db),
 ):
     kw = db.query(ModerationKeyword).filter(ModerationKeyword.id == keyword_id).first()
     if kw is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Keyword not found.")
+    if kw.source == "BUILT_IN":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Built-in dictionary entries cannot be deleted; disable them instead.",
+        )
     db.delete(kw)
     db.add(
         AuditLog(
             adminId=auth.user_id,
             action="KEYWORD_REMOVED",
             targetId=keyword_id,
-            details="Deleted moderation dictionary entry",
+            details=f'Deleted custom moderation dictionary entry "{kw.word}"',
         )
     )
     db.commit()
@@ -734,7 +815,7 @@ def delete_keyword(
 @router.post("/dictionary/bulk", status_code=status.HTTP_201_CREATED)
 def bulk_import_keywords(
     body: BulkKeywordsRequest,
-    auth: AuthPayload = Depends(require_roles(*SUPER_ROLES)),
+    auth: AuthPayload = Depends(require_roles(*ADMIN_ROLES)),
     db: Session = Depends(get_db),
 ):
     clean = body.words  # already cleaned, lower-cased, de-duplicated and capped by the model
@@ -747,9 +828,14 @@ def bulk_import_keywords(
     to_insert = [
         ModerationKeyword(
             word=w,
+            language=body.language,
+            source="CUSTOM",
+            classification=body.classification,
             category=body.category,
             severity=body.severity,
             isEnabled=True,
+            createdById=auth.user_id,
+            updatedById=auth.user_id,
         )
         for w in clean
         if w not in existing
@@ -784,8 +870,13 @@ def list_appeals(db: Session = Depends(get_db)):
             {
                 "id": a.id,
                 "userId": a.userId,
+                "targetType": a.targetType,
+                "targetId": a.targetId,
                 "reason": a.reason,
                 "status": a.status,
+                "decisionReason": a.decisionReason,
+                "reviewedById": a.reviewedById,
+                "reviewedAt": a.reviewedAt.isoformat() if a.reviewedAt else None,
                 "createdAt": a.createdAt.isoformat(),
                 "user": {"id": a.user.id, "displayName": a.user.displayName, "email": a.user.email},
             }
@@ -812,22 +903,70 @@ def resolve_appeal(
             detail="This appeal has already been resolved.",
         )
 
+    now = datetime.now(timezone.utc)
+    clean_reason = clean_text(body.decisionReason or "", max_length=500)
     appeal.status = body.status
-    if body.status == "Approved":
-        user = db.query(User).filter(User.id == appeal.userId).first()
-        if user:
-            user.isSuspended = False
+    appeal.reviewedById = auth.user_id
+    appeal.reviewedAt = now
+    if clean_reason:
+        appeal.decisionReason = clean_reason
 
+    if body.status == "Approved":
+        if appeal.targetType in (None, "ACCOUNT_SUSPENSION"):
+            user = db.query(User).filter(User.id == appeal.userId).first()
+            if user:
+                user.isSuspended = False
+        elif appeal.targetType == "PINK_SLIP" and appeal.targetId:
+            slip = db.query(PinkSlip).filter(PinkSlip.id == appeal.targetId).first()
+            if slip:
+                slip.status = "REVERSED"
+                slip.reversedById = auth.user_id
+                slip.reversedAt = now
+                slip.reversedReason = clean_reason or "Appeal approved"
+        elif appeal.targetType == "POST_REMOVAL" and appeal.targetId:
+            post = db.query(Post).filter(Post.id == appeal.targetId).first()
+            if post:
+                post.moderationStatus = ModerationStatus.PUBLISHED
+        elif appeal.targetType == "COMMENT_REMOVAL" and appeal.targetId:
+            comment = db.query(Comment).filter(Comment.id == appeal.targetId).first()
+            if comment:
+                comment.moderationStatus = ModerationStatus.PUBLISHED
+
+    db.add(
+        Notification(
+            userId=appeal.userId,
+            category="appeal_decision",
+            title=f"Appeal {body.status}",
+            body=(
+                f"Your appeal was {body.status.lower()}."
+                + (f" Reason: {clean_reason}" if clean_reason else "")
+            ),
+            targetSection="settings",
+        )
+    )
     db.add(
         AuditLog(
             adminId=auth.user_id,
             action=f"APPEAL_{body.status.upper()}",
             targetId=appeal.id,
-            details=f"{body.status} appeal for user {appeal.userId}",
+            details=f"{body.status} appeal for user {appeal.userId}"
+            + (f" ({clean_reason})" if clean_reason else ""),
+            metadataJson={
+                "targetType": appeal.targetType,
+                "targetId": appeal.targetId,
+                "decisionReason": clean_reason or None,
+            },
         )
     )
     db.commit()
-    return {"appeal": {"id": appeal.id, "status": appeal.status}}
+    return {
+        "appeal": {
+            "id": appeal.id,
+            "status": appeal.status,
+            "decisionReason": appeal.decisionReason,
+            "reviewedAt": appeal.reviewedAt.isoformat() if appeal.reviewedAt else None,
+        }
+    }
 
 
 @router.get(

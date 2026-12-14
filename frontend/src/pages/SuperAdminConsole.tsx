@@ -8,7 +8,6 @@ import {
   LogOut,
   Menu,
   Scale,
-  Search,
   Settings,
   Shield,
   ShieldAlert,
@@ -35,6 +34,8 @@ import { apiClient, isBackendConfigured } from '../services/api';
 import { authStorage } from '../features/auth/mockAuth';
 import { checkContentModeration } from '../utils/moderationEngine';
 import { Modal } from '../components/Modal';
+import GlassSelect from '../components/ui/GlassSelect';
+import LabelInput from '../components/ui/LabelInput';
 import { cn } from '../utils/cn';
 
 type ConsoleModule =
@@ -60,7 +61,9 @@ interface SuperAdminConsoleProps {
   onAddKeyword: (
     word: string,
     severity: ModerationKeyword['severity'],
-    category: ModerationKeyword['category']
+    category: ModerationKeyword['category'],
+    language?: 'en' | 'te' | 'hi',
+    classification?: 'SEVERE_ABUSE' | 'TARGETED_HARASSMENT' | 'MILD_PROFANITY'
   ) => void;
   onToggleKeyword: (id: string) => void;
   onRemoveKeyword: (id: string) => void;
@@ -159,9 +162,11 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
   const [reverseSlipTarget, setReverseSlipTarget] = useState<PinkSlip | null>(null);
   const [reverseReason, setReverseReason] = useState('');
 
-  // Dictionary
+  // Dictionary (Optional Custom Rules)
   const [kwSearch, setKwSearch] = useState('');
   const [newWord, setNewWord] = useState('');
+  const [newLanguage, setNewLanguage] = useState<'en' | 'te' | 'hi'>('en');
+  const [newClassification, setNewClassification] = useState<'SEVERE_ABUSE' | 'TARGETED_HARASSMENT' | 'MILD_PROFANITY'>('TARGETED_HARASSMENT');
   const [newCategory, setNewCategory] = useState<ModerationKeyword['category']>('harassment');
   const [newSeverity, setNewSeverity] = useState<ModerationKeyword['severity']>('medium');
   const [testInput, setTestInput] = useState('');
@@ -560,39 +565,45 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 rounded-2xl border border-[#E7E3DC] bg-white p-3.5">
-                <select
+                <GlassSelect
+                  size="md"
+                  className="w-full"
                   value={reportStatusFilter}
-                  onChange={(e) => setReportStatusFilter(e.target.value)}
-                  className="rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3 py-2 text-xs"
-                >
-                  <option value="ALL">All Statuses</option>
-                  <option value="PENDING">Pending</option>
-                  <option value="REVIEWED">In Review</option>
-                  <option value="ESCALATED">Escalated</option>
-                  <option value="RESOLVED">Resolved</option>
-                  <option value="DISMISSED">Dismissed</option>
-                </select>
-                <select
+                  onValueChange={setReportStatusFilter}
+                  options={[
+                    { value: 'ALL', label: 'All Statuses' },
+                    { value: 'PENDING', label: 'Pending' },
+                    { value: 'REVIEWED', label: 'In Review' },
+                    { value: 'ESCALATED', label: 'Escalated' },
+                    { value: 'RESOLVED', label: 'Resolved' },
+                    { value: 'DISMISSED', label: 'Dismissed' },
+                  ]}
+                />
+                <GlassSelect
+                  size="md"
+                  className="w-full"
                   value={reportTypeFilter}
-                  onChange={(e) => setReportTypeFilter(e.target.value)}
-                  className="rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3 py-2 text-xs"
-                >
-                  <option value="ALL">All Types</option>
-                  <option value="Post">Post</option>
-                  <option value="Comment">Comment</option>
-                  <option value="CommunityMessage">Community Message</option>
-                  <option value="User">User</option>
-                </select>
-                <select
+                  onValueChange={setReportTypeFilter}
+                  options={[
+                    { value: 'ALL', label: 'All Types' },
+                    { value: 'Post', label: 'Post' },
+                    { value: 'Comment', label: 'Comment' },
+                    { value: 'CommunityMessage', label: 'Community Message' },
+                    { value: 'User', label: 'User' },
+                  ]}
+                />
+                <GlassSelect
+                  size="md"
+                  className="w-full"
                   value={reportSeverityFilter}
-                  onChange={(e) => setReportSeverityFilter(e.target.value)}
-                  className="rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3 py-2 text-xs"
-                >
-                  <option value="ALL">All Severities</option>
-                  <option value="HIGH">High</option>
-                  <option value="MEDIUM">Medium</option>
-                  <option value="LOW">Low</option>
-                </select>
+                  onValueChange={setReportSeverityFilter}
+                  options={[
+                    { value: 'ALL', label: 'All Severities' },
+                    { value: 'HIGH', label: 'High' },
+                    { value: 'MEDIUM', label: 'Medium' },
+                    { value: 'LOW', label: 'Low' },
+                  ]}
+                />
               </div>
 
               <div className="space-y-2.5">
@@ -752,32 +763,34 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
                   Assign Community Moderator Scope
                 </h2>
                 <form onSubmit={handleAssignCommunityMod} className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                  <select
+                  <GlassSelect
+                    size="md"
+                    className="w-full"
+                    placeholder="Select user..."
                     value={modAssignUserId}
-                    onChange={(e) => setModAssignUserId(e.target.value)}
-                    className="rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3 py-2 text-xs"
-                    required
-                  >
-                    <option value="">Select user...</option>
-                    {students.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.displayName} ({s.role})
-                      </option>
-                    ))}
-                  </select>
-                  <select
+                    onValueChange={setModAssignUserId}
+                    options={[
+                      { value: '', label: 'Select user...' },
+                      ...students.map((s) => ({
+                        value: s.id,
+                        label: `${s.displayName} (${s.role})`,
+                      })),
+                    ]}
+                  />
+                  <GlassSelect
+                    size="md"
+                    className="w-full"
+                    placeholder="Select community..."
                     value={modAssignCommunityId}
-                    onChange={(e) => setModAssignCommunityId(e.target.value)}
-                    className="rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3 py-2 text-xs"
-                    required
-                  >
-                    <option value="">Select community...</option>
-                    {communities.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name}
-                      </option>
-                    ))}
-                  </select>
+                    onValueChange={setModAssignCommunityId}
+                    options={[
+                      { value: '', label: 'Select community...' },
+                      ...communities.map((c) => ({
+                        value: c.id,
+                        label: c.name,
+                      })),
+                    ]}
+                  />
                   <button
                     type="submit"
                     className="rounded-xl bg-[#20211F] px-4 py-2 text-xs font-semibold text-white hover:bg-black"
@@ -792,16 +805,12 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
                 <h2 className="font-display text-sm font-bold text-[#20211F]">
                   Promote or Manage User Role
                 </h2>
-                <div className="relative">
-                  <Search className="absolute left-3 top-2.5 h-4 w-4 text-[#77766F]" />
-                  <input
-                    type="search"
-                    value={studentSearch}
-                    onChange={(e) => setStudentSearch(e.target.value)}
-                    placeholder="Search student by name, registration number, or handle..."
-                    className="w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] pl-9 pr-3 py-2 text-xs"
-                  />
-                </div>
+                <LabelInput
+                  size="sm"
+                  label="Search Users"
+                  value={studentSearch}
+                  onChange={setStudentSearch}
+                />
                 <div className="max-h-72 overflow-y-auto space-y-2">
                   {filteredStudents.slice(0, 30).map((stu) => (
                     <div
@@ -842,9 +851,9 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
           {activeModule === 'dictionary' && (
             <div className="space-y-4">
               <div>
-                <h1 className="font-display text-lg font-bold text-[#20211F]">Restricted Moderation Dictionary</h1>
+                <h1 className="font-display text-lg font-bold text-[#20211F]">Optional Custom Moderation Rules</h1>
                 <p className="text-xs text-[#77766F]">
-                  Super Admin-only Aho-Corasick dictionary. Word matches act as moderation signals for human review — never automatic Pink Slips or suspensions.
+                  Optional administrator-defined keyword signals for human review. Empty by default — moderation is human-led through reports and never auto-suspends.
                 </p>
               </div>
 
@@ -875,58 +884,75 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
                   onSubmit={(e) => {
                     e.preventDefault();
                     if (!newWord.trim()) return;
-                    onAddKeyword(newWord.trim(), newSeverity, newCategory);
+                    onAddKeyword(newWord.trim(), newSeverity, newCategory, newLanguage, newClassification);
                     setNewWord('');
                   }}
-                  className="grid grid-cols-1 sm:grid-cols-4 gap-2"
+                  className="grid grid-cols-1 sm:grid-cols-6 gap-2"
                 >
-                  <input
-                    type="text"
+                  <LabelInput
+                    size="sm"
+                    label="Keyword"
                     value={newWord}
-                    onChange={(e) => setNewWord(e.target.value)}
-                    placeholder="Word or phrase..."
-                    className="sm:col-span-2 rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3 py-2 text-xs"
+                    onChange={setNewWord}
+                    className="sm:col-span-2"
                     required
                   />
-                  <select
+                  <GlassSelect
+                    size="md"
+                    className="w-full"
+                    value={newLanguage}
+                    onValueChange={(v) => setNewLanguage(v as 'en' | 'te' | 'hi')}
+                    options={[
+                      { value: 'en', label: 'English (EN)' },
+                      { value: 'te', label: 'Telugu (TE)' },
+                      { value: 'hi', label: 'Hindi (HI)' },
+                    ]}
+                  />
+                  <GlassSelect
+                    size="md"
+                    className="w-full"
+                    value={newClassification}
+                    onValueChange={(v) => {
+                      const next = v as 'SEVERE_ABUSE' | 'TARGETED_HARASSMENT' | 'MILD_PROFANITY';
+                      setNewClassification(next);
+                      setNewSeverity(next === 'SEVERE_ABUSE' ? 'high' : next === 'MILD_PROFANITY' ? 'low' : 'medium');
+                    }}
+                    options={[
+                      { value: 'SEVERE_ABUSE', label: 'SEVERE_ABUSE' },
+                      { value: 'TARGETED_HARASSMENT', label: 'TARGETED_HARASSMENT' },
+                      { value: 'MILD_PROFANITY', label: 'MILD_PROFANITY' },
+                    ]}
+                  />
+                  <GlassSelect
+                    size="md"
+                    className="w-full"
                     value={newCategory}
-                    onChange={(e) => setNewCategory(e.target.value as ModerationKeyword['category'])}
-                    className="rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-2.5 py-2 text-xs"
+                    onValueChange={(v) => setNewCategory(v as ModerationKeyword['category'])}
+                    options={[
+                      { value: 'harassment', label: 'Harassment' },
+                      { value: 'hate_speech', label: 'Hate Speech' },
+                      { value: 'profanity', label: 'Profanity' },
+                      { value: 'doxxing', label: 'Doxxing' },
+                      { value: 'spam', label: 'Spam' },
+                      { value: 'other', label: 'Other' },
+                    ]}
+                  />
+                  <button
+                    type="submit"
+                    className="rounded-xl bg-[#20211F] px-3.5 py-2 text-xs font-semibold text-white"
                   >
-                    <option value="harassment">Harassment</option>
-                    <option value="hate_speech">Hate Speech</option>
-                    <option value="profanity">Profanity</option>
-                    <option value="doxxing">Doxxing</option>
-                    <option value="spam">Spam</option>
-                    <option value="other">Other</option>
-                  </select>
-                  <div className="flex gap-2">
-                    <select
-                      value={newSeverity}
-                      onChange={(e) => setNewSeverity(e.target.value as ModerationKeyword['severity'])}
-                      className="flex-1 rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-2.5 py-2 text-xs"
-                    >
-                      <option value="low">Low</option>
-                      <option value="medium">Medium</option>
-                      <option value="high">High</option>
-                    </select>
-                    <button
-                      type="submit"
-                      className="rounded-xl bg-[#20211F] px-3.5 py-2 text-xs font-semibold text-white"
-                    >
-                      Add
-                    </button>
-                  </div>
+                    Add
+                  </button>
                 </form>
 
                 <div className="rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] p-3 space-y-1.5">
                   <p className="text-[11px] font-semibold text-[#20211F]">Test Aho-Corasick Signal</p>
-                  <input
-                    type="text"
+                  <LabelInput
+                    size="sm"
+                    label="Test Sample"
                     value={testInput}
-                    onChange={(e) => setTestInput(e.target.value)}
-                    placeholder="Type candidate text..."
-                    className="w-full rounded-lg border border-[#E7E3DC] bg-white px-3 py-1.5 text-xs"
+                    onChange={setTestInput}
+                    background="#F5F2EC"
                   />
                   {testResult && (
                     <p className={cn('text-[11px] font-semibold', testResult.flagged ? 'text-amber-700' : 'text-emerald-700')}>
@@ -938,49 +964,55 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
                 </div>
               </div>
 
-              <input
-                type="search"
+              <LabelInput
+                size="sm"
+                label="Search Custom Rules"
                 value={kwSearch}
-                onChange={(e) => setKwSearch(e.target.value)}
-                placeholder="Search dictionary..."
-                className="w-full rounded-xl border border-[#E7E3DC] bg-white px-3.5 py-2 text-xs"
+                onChange={setKwSearch}
+                background="#F3F1EC"
               />
 
               <div className="space-y-1.5">
-                {filteredKeywords.slice(0, 100).map((kw) => (
-                  <div
-                    key={kw.id}
-                    className="flex items-center justify-between gap-3 rounded-xl border border-[#E7E3DC] bg-white px-3.5 py-2"
-                  >
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-mono text-xs font-bold">{kw.word}</span>
-                      <span className="rounded bg-[#F5F2EC] px-2 py-0.5 text-[10px]">{kw.category}</span>
-                      <span className="rounded bg-amber-50 px-2 py-0.5 text-[10px] font-semibold uppercase text-amber-800">
-                        {kw.severity}
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => onToggleKeyword(kw.id)}
-                        className={cn(
-                          'rounded-lg px-2.5 py-1 text-[11px] font-semibold',
-                          kw.isEnabled ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500'
-                        )}
-                      >
-                        {kw.isEnabled ? 'Active' : 'Disabled'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onRemoveKeyword(kw.id)}
-                        className="p-1 text-[#77766F] hover:text-rose-600"
-                        aria-label="Delete keyword"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
+                {filteredKeywords.length === 0 ? (
+                  <div className="rounded-xl border border-[#E7E3DC] bg-white p-6 text-center text-xs text-[#77766F]">
+                    No custom moderation rules configured.
                   </div>
-                ))}
+                ) : (
+                  filteredKeywords.slice(0, 120).map((kw) => (
+                    <div
+                      key={kw.id}
+                      className="flex items-center justify-between gap-3 rounded-xl border border-[#E7E3DC] bg-white px-3.5 py-2"
+                    >
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-mono text-xs font-bold">{kw.word}</span>
+                        <span className="rounded bg-[#F5F2EC] px-2 py-0.5 text-[10px]">{kw.category}</span>
+                        <span className="rounded bg-amber-50 px-2 py-0.5 text-[10px] font-semibold uppercase text-amber-800">
+                          {kw.severity}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => onToggleKeyword(kw.id)}
+                          className={cn(
+                            'rounded-lg px-2.5 py-1 text-[11px] font-semibold cursor-pointer',
+                            kw.isEnabled ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500'
+                          )}
+                        >
+                          {kw.isEnabled ? 'Active' : 'Disabled'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onRemoveKeyword(kw.id)}
+                          className="p-1 text-[#77766F] hover:text-rose-600 cursor-pointer"
+                          aria-label="Delete keyword"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))
+                )}
               </div>
 
               {dictionaryLogs.length > 0 && (
@@ -1183,12 +1215,13 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
             <div className="space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h1 className="font-display text-lg font-bold text-[#20211F]">Audit Logs</h1>
-                <input
-                  type="search"
+                <LabelInput
+                  size="sm"
+                  label="Filter Logs"
                   value={auditFilter}
-                  onChange={(e) => setAuditFilter(e.target.value)}
-                  placeholder="Filter by action or details..."
-                  className="rounded-xl border border-[#E7E3DC] bg-white px-3.5 py-2 text-xs w-64"
+                  onChange={setAuditFilter}
+                  background="#F3F1EC"
+                  className="w-64"
                 />
               </div>
               <div className="space-y-2">
@@ -1274,42 +1307,33 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
           <form onSubmit={handleConfirmRoleChange} className="space-y-3 text-xs">
             <div>
               <label className="block font-semibold mb-1">Target Role</label>
-              <select
+              <GlassSelect
+                size="md"
+                className="w-full"
                 value={nextRoleChoice}
-                onChange={(e) => setNextRoleChoice(e.target.value as UserRole)}
-                className="w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3 py-2"
-              >
-                <option value="admin">Admin (Day-to-day Operator)</option>
-                <option value="moderator">Moderator (Assigned Community Chat Only)</option>
-                <option value="student">Student (Revoke Staff Access)</option>
-              </select>
-            </div>
-            <div>
-              <label className="block font-semibold mb-1">Mandatory Reason</label>
-              <input
-                type="text"
-                value={roleReason}
-                onChange={(e) => setRoleReason(e.target.value)}
-                placeholder="Reason for granting or revoking role..."
-                className="w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3 py-2"
-                required
-                minLength={3}
+                onValueChange={(v) => setNextRoleChoice(v as UserRole)}
+                options={[
+                  { value: 'admin', label: 'Admin (Day-to-day Operator)' },
+                  { value: 'moderator', label: 'Moderator (Assigned Community Chat Only)' },
+                  { value: 'student', label: 'Student (Revoke Staff Access)' },
+                ]}
               />
             </div>
+            <LabelInput
+              size="sm"
+              label="Reason"
+              value={roleReason}
+              onChange={setRoleReason}
+              required
+            />
             {nextRoleChoice === 'admin' && (
-              <div>
-                <label className="block font-semibold mb-1">
-                  Optional Temporary Admin Portal Password (min 10 chars)
-                </label>
-                <input
-                  type="password"
-                  value={tempPassword}
-                  onChange={(e) => setTempPassword(e.target.value)}
-                  placeholder="Leave blank to keep existing credentials"
-                  className="w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3 py-2"
-                  minLength={10}
-                />
-              </div>
+              <LabelInput
+                size="sm"
+                label="Temp Password"
+                kind="password"
+                value={tempPassword}
+                onChange={setTempPassword}
+              />
             )}
             <div className="flex justify-end gap-2 pt-2">
               <button

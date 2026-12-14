@@ -23,6 +23,7 @@ import { IdentitySelectorPill } from '../anonymous-system/IdentityBadge';
 import { Modal } from '../../components/Modal';
 import { QotdHeroCard } from '../../components/QotdHeroCard';
 import { ShareSheetModal } from '../../components/ShareSheetModal';
+import GlassSelect from '../../components/ui/GlassSelect';
 import { cn } from '../../utils/cn';
 import { apiClient, isBackendConfigured } from '../../services/api';
 import { authStorage } from '../auth/mockAuth';
@@ -2619,17 +2620,16 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
         subtitle="Poetry, short stories, sketches & creative writing."
       >
         <form onSubmit={handleMicSubmit} className="space-y-3">
-          <select
+          <GlassSelect
+            size="md"
+            className="w-full"
             value={micKind}
-            onChange={(e) => setMicKind(e.target.value as OpenMicEntry['kind'])}
-            className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs"
-          >
-            {['Poetry', 'Story', 'Artwork', 'Creative Writing'].map((k) => (
-              <option key={k} value={k}>
-                {k}
-              </option>
-            ))}
-          </select>
+            onValueChange={(v) => setMicKind(v as OpenMicEntry['kind'])}
+            options={['Poetry', 'Story', 'Artwork', 'Creative Writing'].map((k) => ({
+              value: k,
+              label: k,
+            }))}
+          />
           <input
             type="text"
             value={micTitle}

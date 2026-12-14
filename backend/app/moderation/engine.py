@@ -49,9 +49,18 @@ def normalize_for_moderation(
 ) -> str:
     active_leet = leet_map if leet_map is not None else DEFAULT_LEET_MAP
     cleaned = _ZERO_WIDTH_RE.sub("", text)
-    decomposed = unicodedata.normalize("NFKD", cleaned)
-    no_diacritics = "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
-    normalized = unicodedata.normalize("NFKC", no_diacritics).lower()
+    nfkc = unicodedata.normalize("NFKC", cleaned)
+    # Strip combining marks only from Latin characters (preserving Telugu/Hindi matras & virama)
+    out_chars: list[str] = []
+    for ch in nfkc:
+        if ord(ch) < 0x0250:
+            decomposed = unicodedata.normalize("NFKD", ch)
+            for dch in decomposed:
+                if unicodedata.category(dch) != "Mn":
+                    out_chars.append(dch)
+        else:
+            out_chars.append(ch)
+    normalized = "".join(out_chars).lower()
 
     substituted = "".join(active_leet.get(ch, ch) for ch in normalized)
     collapsed = _REPEATED_ALPHA_RE.sub(r"\1", substituted)
@@ -68,7 +77,7 @@ def collapse_separated_obfuscations(normalized: str) -> str:
 def _is_word_char(ch: str | None) -> bool:
     if not ch:
         return False
-    return ch.isalnum() or ch == "_"
+    return ch.isalnum() or ch == "_" or unicodedata.category(ch).startswith("M")
 
 
 class AhoCorasickModerationTrie:
@@ -130,9 +139,8 @@ class AhoCorasickModerationTrie:
                 before = normalized[start_idx - 1] if start_idx > 0 else None
                 after = normalized[i + 1] if i + 1 < n else None
 
-                if " " not in word and len(word) <= self.config.max_word_boundary_length:
-                    if _is_word_char(before) or _is_word_char(after):
-                        continue
+                if _is_word_char(before) or _is_word_char(after):
+                    continue
 
                 if word in self._safe_words:
                     continue

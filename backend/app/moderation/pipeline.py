@@ -43,7 +43,10 @@ class DictionaryModerationClassifier(ModerationClassifier):
     ) -> ModerationDecision:
         rows = (
             db.query(ModerationKeyword.word)
-            .filter(ModerationKeyword.isEnabled.is_(True))
+            .filter(
+                ModerationKeyword.isEnabled.is_(True),
+                ModerationKeyword.source != "BUILT_IN",
+            )
             .all()
         )
         keywords = [r[0] for r in rows]
@@ -57,7 +60,7 @@ class DictionaryModerationClassifier(ModerationClassifier):
                 evidence=None,
             )
 
-        # Dictionary match flags for admin review only; never auto-punishes.
+        # Optional custom rules flag for human review only; never auto-blocks or auto-punishes.
         return ModerationDecision(
             status=ModerationStatus.PENDING_REVIEW,
             flagged=True,

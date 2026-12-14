@@ -5,14 +5,11 @@ import {
   FileText,
   Flag,
   ImagePlus,
-  Info,
   Megaphone,
-  MessageSquare,
   MoreVertical,
   Paperclip,
   Plus,
   Send,
-  ShieldCheck,
   Users,
 } from 'lucide-react';
 import type {
@@ -31,6 +28,7 @@ import { apiClient, isBackendConfigured } from '../services/api';
 import { authStorage } from '../features/auth/mockAuth';
 import { IdentitySelectorPill } from '../features/anonymous-system/IdentityBadge';
 import BouncingDotTabs from '../components/ui/BouncingDotTabs';
+import CommunityGlideToolbar from '../components/ui/CommunityGlideToolbar';
 import { GooeyLeaveConfirm } from '../components/ui/GooeyLeaveConfirm';
 import { cn } from '../utils/cn';
 
@@ -350,36 +348,22 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
             )}
 
             {/* Community Tabs */}
-            <div className="mt-4 flex gap-1.5 overflow-x-auto no-scrollbar border-t border-slate-100 pt-3">
-              {[
-                { id: 'posts' as const, label: `Posts (${communityPosts.length})`, icon: Users },
-                {
-                  id: 'announcements' as const,
-                  label: `Announcements (${announcementPosts.length})`,
-                  icon: Megaphone,
-                },
-                { id: 'chat' as const, label: `Chat (${communityMessages.length})`, icon: MessageSquare },
-                { id: 'about' as const, label: 'About', icon: Info },
-                { id: 'members' as const, label: 'Members', icon: ShieldCheck },
-              ].map((t) => {
-                const Icon = t.icon;
-                return (
-                  <button
-                    key={t.id}
-                    type="button"
-                    onClick={() => setDetailTab(t.id)}
-                    className={cn(
-                      'inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition',
-                      detailTab === t.id
-                        ? 'border-[#526457] bg-[#526457] text-white'
-                        : 'border-[#E7E3DC] bg-[#F5F2EC] text-[#55544E] hover:text-[#20211F]'
-                    )}
-                  >
-                    <Icon className="h-3.5 w-3.5" />
-                    {t.label}
-                  </button>
-                );
-              })}
+            <div className="mt-4 border-t border-slate-100 pt-3">
+              <CommunityGlideToolbar
+                activeId={detailTab}
+                onSelect={setDetailTab}
+                items={[
+                  { id: 'posts', label: `Posts (${communityPosts.length})` },
+                  {
+                    id: 'announcements',
+                    label: `Announcements (${announcementPosts.length})`,
+                    badge: announcementPosts.length > 0,
+                  },
+                  { id: 'chat', label: `Chat (${communityMessages.length})` },
+                  { id: 'about', label: 'About' },
+                  { id: 'members', label: `Members (${activeCommunity.memberCount})` },
+                ]}
+              />
             </div>
           </div>
         </section>

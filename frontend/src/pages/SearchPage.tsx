@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Clock,
   HelpCircle,
@@ -15,6 +15,8 @@ import type {
   UserProfile,
 } from '../types';
 import { STUDENTS } from '../data/mockData';
+import { apiClient, isBackendConfigured } from '../services/api';
+import { authStorage } from '../features/auth/mockAuth';
 import { cn } from '../utils/cn';
 
 type SearchTab = 'all' | 'posts' | 'students' | 'groups' | 'doubts' | 'projects';
@@ -49,7 +51,45 @@ export const SearchPage: React.FC<SearchPageProps> = ({
   onViewStudent,
 }) => {
   const [tab, setTab] = useState<SearchTab>('all');
+  const [backendStudents, setBackendStudents] = useState<PublicAuthor[] | null>(null);
   const q = query.trim().toLowerCase();
+
+  useEffect(() => {
+    const hasAuth = isBackendConfigured() && Boolean(authStorage.getToken());
+    if (!hasAuth || !q) {
+      setBackendStudents(null);
+      return;
+    }
+    let cancelled = false;
+    apiClient
+      .searchPublicStudents(q)
+      .then((res) => {
+        if (cancelled) return;
+        setBackendStudents(
+          (res.students || []).map((s) => ({
+            id: s.id,
+            name: s.displayName,
+            handle: s.handle,
+            avatarColor: 'bg-[#3F4E42] text-white',
+            avatarId: s.avatarId ?? null,
+            initials: (s.displayName || 'DL')
+              .split(' ')
+              .map((w) => w[0])
+              .join('')
+              .slice(0, 2)
+              .toUpperCase(),
+            department: s.department || '',
+            year: s.year || '',
+          }))
+        );
+      })
+      .catch(() => {
+        if (!cancelled) setBackendStudents([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [q]);
 
   // IMPORTANT PRIVACY RULE: Anonymous posts never match real author names/handles in search!
   const matchedPosts = q
@@ -87,14 +127,17 @@ export const SearchPage: React.FC<SearchPageProps> = ({
       : []),
   ];
 
-  const matchedStudents = q
-    ? discoverableStudents.filter(
-        (s) =>
-          s.name.toLowerCase().includes(q) ||
-          s.handle.toLowerCase().includes(q) ||
-          s.department.toLowerCase().includes(q)
-      )
-    : [];
+  const matchedStudents =
+    backendStudents !== null
+      ? backendStudents
+      : q
+        ? discoverableStudents.filter(
+            (s) =>
+              s.name.toLowerCase().includes(q) ||
+              s.handle.toLowerCase().includes(q) ||
+              s.department.toLowerCase().includes(q)
+          )
+        : [];
 
   const matchedGroups = q
     ? studyGroups.filter(

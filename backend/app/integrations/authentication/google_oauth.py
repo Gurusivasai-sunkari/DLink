@@ -23,7 +23,7 @@ def verify_google_id_token(token: str) -> VerifiedGoogleIdentity:
     College email ownership is collected separately during onboarding.
     """
     settings = get_settings()
-    client_id = settings.google_client_id.strip()
+    client_id = settings.google_client_id.strip().strip('"').strip("'")
 
     if not client_id:
         raise RuntimeError("Google OAuth is not configured (missing GOOGLE_CLIENT_ID).")

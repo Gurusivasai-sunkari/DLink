@@ -52,6 +52,8 @@ class User(Base):
     semester: Mapped[str] = mapped_column(String(32), default="Sem 1", nullable=False)
     year: Mapped[str] = mapped_column(String(32), default="1st Year", nullable=False)
     bio: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    avatarId: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    profileSetupState: Mapped[str | None] = mapped_column(String(20), nullable=True)
     interests: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
     skills: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
     role: Mapped[UserRole] = mapped_column(Enum(UserRole, name="UserRole"), default=UserRole.STUDENT, nullable=False)
@@ -163,6 +165,7 @@ class Post(Base):
     tags: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
     pollJson: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     isAnnouncement: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    isArchived: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     moderationStatus: Mapped[ModerationStatus] = mapped_column(
         Enum(ModerationStatus, name="ModerationStatus"), default=ModerationStatus.PUBLISHED, nullable=False
     )
@@ -182,6 +185,7 @@ class Post(Base):
         Index("Post_communityId_moderationStatus_createdAt_idx", "communityId", "moderationStatus", "createdAt"),
         Index("Post_category_moderationStatus_idx", "category", "moderationStatus"),
         Index("Post_authorId_idx", "authorId"),
+        Index("Post_authorId_isArchived_idx", "authorId", "isArchived"),
     )
 
 
@@ -282,17 +286,23 @@ class ModerationKeyword(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_id)
     word: Mapped[str] = mapped_column(String(200), unique=True, nullable=False)
+    language: Mapped[str] = mapped_column(String(20), default="en", nullable=False)
+    source: Mapped[str] = mapped_column(String(20), default="CUSTOM", nullable=False)
+    classification: Mapped[str] = mapped_column(String(30), default="TARGETED_HARASSMENT", nullable=False)
     category: Mapped[str] = mapped_column(String(50), default="other", nullable=False)
     severity: Mapped[KeywordSeverity] = mapped_column(
         Enum(KeywordSeverity, name="KeywordSeverity"), default=KeywordSeverity.MEDIUM, nullable=False
     )
     isEnabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    createdById: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    updatedById: Mapped[str | None] = mapped_column(String(36), nullable=True)
     addedAt: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
     updatedAt: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False)
 
     __table_args__ = (
         Index("ModerationKeyword_isEnabled_idx", "isEnabled"),
         Index("ModerationKeyword_category_idx", "category"),
+        Index("ModerationKeyword_language_idx", "language"),
     )
 
 
@@ -333,14 +343,22 @@ class Appeal(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_id)
     userId: Mapped[str] = mapped_column(ForeignKey("User.id", ondelete="CASCADE"), nullable=False)
+    targetType: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    targetId: Mapped[str | None] = mapped_column(String(64), nullable=True)
     reason: Mapped[str] = mapped_column(Text, nullable=False)
     status: Mapped[str] = mapped_column(String(30), default="Pending", nullable=False)
+    reviewedById: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    decisionReason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    reviewedAt: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     createdAt: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
     updatedAt: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False)
 
     user: Mapped["User"] = relationship(back_populates="appeals")
 
-    __table_args__ = (Index("Appeal_status_createdAt_idx", "status", "createdAt"),)
+    __table_args__ = (
+        Index("Appeal_status_createdAt_idx", "status", "createdAt"),
+        Index("Appeal_userId_target_idx", "userId", "targetType", "targetId"),
+    )
 
 
 class AuditLog(Base):

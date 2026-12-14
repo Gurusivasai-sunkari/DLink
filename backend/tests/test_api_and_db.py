@@ -373,11 +373,11 @@ def test_posts_comments_reactions_bookmarks_reports_and_moderation(client: TestC
     rep2 = client.post(f"/api/posts/{post_id}/report", headers=s2_headers, json={"reason": "Duplicate"})
     assert rep2.status_code == 409
 
-    # Dictionary keyword -> PENDING_REVIEW -> Admin approval
+    # Dictionary keyword -> ADMIN & SUPER_ADMIN allowed; flagged post -> PENDING_REVIEW -> Admin approval
     kw_res = client.post(
         "/api/admin/dictionary",
         headers=admin_headers,
-        json={"word": "forbiddenword", "category": "abuse", "severity": "HIGH"},
+        json={"word": "forbiddenword", "category": "abuse", "severity": "HIGH", "classification": "TARGETED_HARASSMENT"},
     )
     assert kw_res.status_code == 201
 

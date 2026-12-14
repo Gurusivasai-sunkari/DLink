@@ -143,8 +143,9 @@ export const OnboardingPage: React.FC<OnboardingPageProps> = ({
 
         <form onSubmit={handleSubmit} className="space-y-2.5">
           <LabelInput
-            label="College Email (Mandatory) · name@srmap.edu.in"
+            label="College Email"
             kind="email"
+            requireCollegeDomain
             value={collegeEmail}
             onChange={setCollegeEmail}
             corner={14}
@@ -156,7 +157,7 @@ export const OnboardingPage: React.FC<OnboardingPageProps> = ({
 
           <LabelInput
             inputRef={regNoRef}
-            label="Registration Number · e.g. AP25110010..."
+            label="Registration Number"
             kind="text"
             value={registrationNumber}
             onChange={setRegistrationNumber}
@@ -178,7 +179,7 @@ export const OnboardingPage: React.FC<OnboardingPageProps> = ({
 
           <LabelInput
             inputRef={officialNameRef}
-            label="Official Name (as in college portal)"
+            label="Official Name"
             kind="text"
             value={officialName}
             onChange={setOfficialName}
@@ -191,7 +192,7 @@ export const OnboardingPage: React.FC<OnboardingPageProps> = ({
 
           <LabelInput
             inputRef={displayNameRef}
-            label="Custom Display Name (public identity)"
+            label="Display Name"
             kind="text"
             value={displayName}
             onChange={setDisplayName}

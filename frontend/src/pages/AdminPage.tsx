@@ -6,7 +6,6 @@ import {
   KeyRound,
   Megaphone,
   Plus,
-  Search,
   Shield,
   ShieldAlert,
   Trash2,
@@ -31,6 +30,8 @@ import { apiClient, isBackendConfigured } from '../services/api';
 import { authStorage } from '../features/auth/mockAuth';
 import { checkContentModeration } from '../utils/moderationEngine';
 import { Modal } from '../components/Modal';
+import GlassSelect from '../components/ui/GlassSelect';
+import LabelInput from '../components/ui/LabelInput';
 import { cn } from '../utils/cn';
 
 interface AdminPageProps {
@@ -476,76 +477,76 @@ export const AdminPage: React.FC<AdminPageProps> = ({
             <h2 className="font-display text-sm font-bold text-[#20211F]">
               Create Official Community
             </h2>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <input
-                type="text"
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
+              <LabelInput
+                size="sm"
+                label="Community Name"
                 value={cName}
-                onChange={(e) => setCName(e.target.value)}
-                placeholder="Community name (required)"
-                className="rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3 py-2 text-xs"
+                onChange={setCName}
                 required
               />
-              <select
+              <GlassSelect
+                size="md"
+                className="w-full"
                 value={cCategory}
-                onChange={(e) => setCCategory(e.target.value as Community['category'])}
-                className="rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3 py-2 text-xs"
-              >
-                <option value="department">DEPARTMENT</option>
-                <option value="hostel">HOSTEL</option>
-                <option value="club">CLUB</option>
-                <option value="interest">INTEREST</option>
-              </select>
+                onValueChange={(v) => setCCategory(v as Community['category'])}
+                options={[
+                  { value: 'department', label: 'DEPARTMENT' },
+                  { value: 'hostel', label: 'HOSTEL' },
+                  { value: 'club', label: 'CLUB' },
+                  { value: 'interest', label: 'INTEREST' },
+                ]}
+              />
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <select
+              <GlassSelect
+                size="md"
+                className="w-full"
                 value={cVisibility}
-                onChange={(e) => setCVisibility(e.target.value as 'PUBLIC' | 'PRIVATE')}
-                className="rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3 py-2 text-xs"
-              >
-                <option value="PUBLIC">PUBLIC (Discoverable & Open Join)</option>
-                <option value="PRIVATE">PRIVATE (Approved Members Only)</option>
-              </select>
+                onValueChange={(v) => setCVisibility(v as 'PUBLIC' | 'PRIVATE')}
+                options={[
+                  { value: 'PUBLIC', label: 'PUBLIC (Discoverable & Open Join)' },
+                  { value: 'PRIVATE', label: 'PRIVATE (Approved Members Only)' },
+                ]}
+              />
 
               {cCategory === 'department' && (
-                <select
+                <GlassSelect
+                  size="md"
+                  className="w-full"
                   value={cDept}
-                  onChange={(e) => setCDept(e.target.value)}
-                  className="rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3 py-2 text-xs"
-                >
-                  <option value="">Select department (optional)</option>
-                  {Array.from(new Set(students.map((s) => s.department).filter(Boolean))).map((d) => (
-                    <option key={d} value={d}>
-                      {d}
-                    </option>
-                  ))}
-                </select>
+                  onValueChange={setCDept}
+                  options={[
+                    { value: '', label: 'Select department (optional)' },
+                    ...Array.from(
+                      new Set(students.map((s) => s.department).filter(Boolean))
+                    ).map((d) => ({ value: d, label: d })),
+                  ]}
+                />
               )}
               {cCategory === 'hostel' && (
-                <input
-                  type="text"
+                <LabelInput
+                  size="sm"
+                  label="Hostel Name"
                   value={cHostel}
-                  onChange={(e) => setCHostel(e.target.value)}
-                  placeholder="Hostel name (optional)"
-                  className="rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3 py-2 text-xs"
+                  onChange={setCHostel}
                 />
               )}
               {cCategory === 'club' && (
-                <input
-                  type="text"
+                <LabelInput
+                  size="sm"
+                  label="Club Type"
                   value={cClubType}
-                  onChange={(e) => setCClubType(e.target.value)}
-                  placeholder="Club classification (e.g. Technical, Cultural)"
-                  className="rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3 py-2 text-xs"
+                  onChange={setCClubType}
                 />
               )}
               {cCategory === 'interest' && (
-                <input
-                  type="text"
+                <LabelInput
+                  size="sm"
+                  label="Interest Tags"
                   value={cInterestTags}
-                  onChange={(e) => setCInterestTags(e.target.value)}
-                  placeholder="Interest tags, comma-separated (e.g. coding, music)"
-                  className="rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3 py-2 text-xs"
+                  onChange={setCInterestTags}
                 />
               )}
             </div>
@@ -685,16 +686,13 @@ export const AdminPage: React.FC<AdminPageProps> = ({
 
       {adminTab === 'students' && (
         <div className="space-y-4">
-          <div className="relative">
-            <Search className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-[#77766F]" />
-            <input
-              type="search"
-              value={studentQuery}
-              onChange={(e) => setStudentQuery(e.target.value)}
-              placeholder="Search student by name, @srmap.edu.in email, or registration number..."
-              className="w-full rounded-xl border border-[#E7E3DC] bg-white py-2.5 pl-10 pr-4 text-xs focus:border-[#526457] focus:outline-none"
-            />
-          </div>
+          <LabelInput
+            size="sm"
+            label="Search Students"
+            value={studentQuery}
+            onChange={setStudentQuery}
+            background="#F3F1EC"
+          />
 
           <div className="space-y-2.5">
             {filteredStudents.map((stu) => (
@@ -810,36 +808,40 @@ export const AdminPage: React.FC<AdminPageProps> = ({
               }}
               className="grid grid-cols-1 sm:grid-cols-4 gap-2"
             >
-              <input
-                type="text"
+              <LabelInput
+                size="sm"
+                label="Keyword"
                 value={newWord}
-                onChange={(e) => setNewWord(e.target.value)}
-                placeholder="Add keyword or phrase..."
-                className="sm:col-span-2 rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3 py-2 text-xs"
+                onChange={setNewWord}
+                className="sm:col-span-2"
                 required
               />
-              <select
+              <GlassSelect
+                size="md"
+                className="w-full"
                 value={newCategory}
-                onChange={(e) => setNewCategory(e.target.value as ModerationKeyword['category'])}
-                className="rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-2.5 py-2 text-xs"
-              >
-                <option value="harassment">Harassment</option>
-                <option value="hate_speech">Hate Speech</option>
-                <option value="profanity">Profanity</option>
-                <option value="doxxing">Doxxing</option>
-                <option value="spam">Spam</option>
-                <option value="other">Other</option>
-              </select>
+                onValueChange={(v) => setNewCategory(v as ModerationKeyword['category'])}
+                options={[
+                  { value: 'harassment', label: 'Harassment' },
+                  { value: 'hate_speech', label: 'Hate Speech' },
+                  { value: 'profanity', label: 'Profanity' },
+                  { value: 'doxxing', label: 'Doxxing' },
+                  { value: 'spam', label: 'Spam' },
+                  { value: 'other', label: 'Other' },
+                ]}
+              />
               <div className="flex gap-1.5">
-                <select
+                <GlassSelect
+                  size="md"
+                  className="flex-1"
                   value={newSeverity}
-                  onChange={(e) => setNewSeverity(e.target.value as ModerationKeyword['severity'])}
-                  className="flex-1 rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-2 py-2 text-xs"
-                >
-                  <option value="low">Low</option>
-                  <option value="medium">Medium</option>
-                  <option value="high">High</option>
-                </select>
+                  onValueChange={(v) => setNewSeverity(v as ModerationKeyword['severity'])}
+                  options={[
+                    { value: 'low', label: 'Low' },
+                    { value: 'medium', label: 'Medium' },
+                    { value: 'high', label: 'High' },
+                  ]}
+                />
                 <button
                   type="submit"
                   className="rounded-xl bg-[#526457] px-3 py-2 text-xs font-semibold text-white"
@@ -854,12 +856,12 @@ export const AdminPage: React.FC<AdminPageProps> = ({
               <p className="text-[11px] font-semibold text-[#20211F]">
                 Test Aho-Corasick Matcher
               </p>
-              <input
-                type="text"
+              <LabelInput
+                size="sm"
+                label="Test Sample"
                 value={testInput}
-                onChange={(e) => setTestInput(e.target.value)}
-                placeholder="Type sample post text to test matching..."
-                className="w-full rounded-lg border border-[#E7E3DC] bg-white px-3 py-1.5 text-xs"
+                onChange={setTestInput}
+                background="#F5F2EC"
               />
               {testResult && (
                 <p
@@ -876,12 +878,12 @@ export const AdminPage: React.FC<AdminPageProps> = ({
             </div>
           </div>
 
-          <input
-            type="search"
+          <LabelInput
+            size="sm"
+            label="Filter Dictionary"
             value={kwSearch}
-            onChange={(e) => setKwSearch(e.target.value)}
-            placeholder="Filter dictionary entries..."
-            className="w-full rounded-xl border border-[#E7E3DC] bg-white px-3.5 py-2 text-xs"
+            onChange={setKwSearch}
+            background="#F3F1EC"
           />
 
           <div className="space-y-2">
@@ -1018,12 +1020,11 @@ export const AdminPage: React.FC<AdminPageProps> = ({
           <h2 className="font-display text-sm font-bold text-[#20211F] flex items-center gap-2">
             <Megaphone className="h-4 w-4 text-[#526457]" /> Broadcast Campus Announcement
           </h2>
-          <input
-            type="text"
+          <LabelInput
+            size="sm"
+            label="Headline"
             value={annTitle}
-            onChange={(e) => setAnnTitle(e.target.value)}
-            placeholder="Announcement headline..."
-            className="w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3.5 py-2 text-xs"
+            onChange={setAnnTitle}
             required
           />
           <textarea
@@ -1173,26 +1174,28 @@ export const AdminPage: React.FC<AdminPageProps> = ({
             }}
             className="space-y-3"
           >
-            <input
-              type="text"
+            <LabelInput
+              size="sm"
+              label="Community Name"
               value={editingComm.name}
-              onChange={(e) => setEditingComm({ ...editingComm, name: e.target.value })}
-              className="w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3 py-2 text-xs"
+              onChange={(val) => setEditingComm({ ...editingComm, name: val })}
               required
             />
-            <select
+            <GlassSelect
+              size="md"
+              className="w-full"
               value={editingComm.visibility || 'PUBLIC'}
-              onChange={(e) =>
+              onValueChange={(v) =>
                 setEditingComm({
                   ...editingComm,
-                  visibility: e.target.value as 'PUBLIC' | 'PRIVATE',
+                  visibility: v as 'PUBLIC' | 'PRIVATE',
                 })
               }
-              className="w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3 py-2 text-xs"
-            >
-              <option value="PUBLIC">PUBLIC</option>
-              <option value="PRIVATE">PRIVATE</option>
-            </select>
+              options={[
+                { value: 'PUBLIC', label: 'PUBLIC' },
+                { value: 'PRIVATE', label: 'PRIVATE' },
+              ]}
+            />
             <textarea
               rows={2}
               value={editingComm.description}
@@ -1239,27 +1242,29 @@ export const AdminPage: React.FC<AdminPageProps> = ({
         {manageMembersComm && (
           <div className="space-y-4">
             <div className="flex flex-wrap gap-2">
-              <select
+              <GlassSelect
+                size="md"
+                className="flex-1 min-w-[160px]"
                 value={assignUserId}
-                onChange={(e) => setAssignUserId(e.target.value)}
-                className="flex-1 min-w-[160px] rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3 py-2 text-xs"
-              >
-                <option value="">Select user to add/assign role...</option>
-                {students.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.displayName} ({s.handle})
-                  </option>
-                ))}
-              </select>
-              <select
+                onValueChange={setAssignUserId}
+                options={[
+                  { value: '', label: 'Select user to add/assign role...' },
+                  ...students.map((s) => ({
+                    value: s.id,
+                    label: `${s.displayName} (${s.handle})`,
+                  })),
+                ]}
+              />
+              <GlassSelect
+                size="md"
                 value={assignRole}
-                onChange={(e) => setAssignRole(e.target.value as any)}
-                className="rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3 py-2 text-xs"
-              >
-                <option value="COMMUNITY_OWNER">COMMUNITY_OWNER</option>
-                <option value="COMMUNITY_MODERATOR">COMMUNITY_MODERATOR</option>
-                <option value="MEMBER">MEMBER</option>
-              </select>
+                onValueChange={(v) => setAssignRole(v as any)}
+                options={[
+                  { value: 'COMMUNITY_OWNER', label: 'COMMUNITY_OWNER' },
+                  { value: 'COMMUNITY_MODERATOR', label: 'COMMUNITY_MODERATOR' },
+                  { value: 'MEMBER', label: 'MEMBER' },
+                ]}
+              />
               <button
                 type="button"
                 disabled={!assignUserId}
@@ -1311,21 +1316,22 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                           Approve
                         </button>
                       )}
-                      <select
+                      <GlassSelect
+                        size="sm"
                         value={m.role}
-                        onChange={async (e) => {
+                        onValueChange={async (v) => {
                           await apiClient.updateCommunityMember(manageMembersComm.id, m.id, {
-                            role: e.target.value as any,
+                            role: v as any,
                           });
                           await openMemberManager(manageMembersComm);
                           await refreshAdminCommunities();
                         }}
-                        className="rounded-lg border border-[#E7E3DC] bg-white px-2 py-1 text-[10px]"
-                      >
-                        <option value="COMMUNITY_OWNER">COMMUNITY_OWNER</option>
-                        <option value="COMMUNITY_MODERATOR">COMMUNITY_MODERATOR</option>
-                        <option value="MEMBER">MEMBER</option>
-                      </select>
+                        options={[
+                          { value: 'COMMUNITY_OWNER', label: 'COMMUNITY_OWNER' },
+                          { value: 'COMMUNITY_MODERATOR', label: 'COMMUNITY_MODERATOR' },
+                          { value: 'MEMBER', label: 'MEMBER' },
+                        ]}
+                      />
                       <button
                         type="button"
                         onClick={async () => {

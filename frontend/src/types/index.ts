@@ -54,6 +54,7 @@ export interface PublicAuthor {
   name: string;
   handle: string;
   avatarColor: string;
+  avatarId?: string | null;
   initials: string;
   department: string;
   year: string;
@@ -208,6 +209,9 @@ export interface CommunityMessage {
 export interface ModerationKeyword {
   id: string;
   word: string;
+  language?: 'en' | 'te' | 'hi';
+  source?: 'BUILT_IN' | 'CUSTOM';
+  classification?: 'SEVERE_ABUSE' | 'TARGETED_HARASSMENT' | 'MILD_PROFANITY';
   category: 'harassment' | 'hate_speech' | 'profanity' | 'doxxing' | 'spam' | 'other';
   severity: 'low' | 'medium' | 'high';
   isEnabled: boolean;
@@ -499,6 +503,8 @@ export interface UserProfile {
   handle: string;
   initials: string;
   avatarColor: string;
+  avatarId?: string | null;
+  profileSetupState?: 'completed' | 'skipped' | null;
   department: string;
   semester?: string;
   year: string;
@@ -508,4 +514,36 @@ export interface UserProfile {
   discoverable: boolean;
   defaultAnonymous: boolean;
   displayNameChangeCount?: number;
+}
+
+export interface ProfileStats {
+  myPostsCount: number;
+  archivedCount: number;
+  savedCount: number;
+}
+
+export type AppealTargetType =
+  | 'POST_REMOVAL'
+  | 'COMMENT_REMOVAL'
+  | 'PINK_SLIP'
+  | 'ACCOUNT_SUSPENSION';
+
+export interface EligibleModerationAction {
+  targetType: AppealTargetType;
+  targetId: string;
+  title: string;
+  detail: string;
+  createdAt: string;
+  hasPendingAppeal: boolean;
+}
+
+export interface UserAppealRecord {
+  id: string;
+  targetType?: AppealTargetType | null;
+  targetId?: string | null;
+  reason: string;
+  status: string;
+  decisionReason?: string | null;
+  reviewedAt?: string | null;
+  createdAt: string;
 }
