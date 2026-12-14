@@ -7,6 +7,7 @@ from botocore.exceptions import ClientError
 from app.core.config import get_settings
 from app.integrations.storage.base import (
     MediaStorageProvider,
+    MediaVisibility,
     PresignedUploadResult,
     StorageNotConfiguredError,
     StorageObjectMetadata,
@@ -16,9 +17,21 @@ from app.integrations.storage.base import (
 class S3CompatibleStorageProvider(MediaStorageProvider):
     """S3-compatible adapter supporting Cloudflare R2, AWS S3, or MinIO."""
 
+    def __init__(self, visibility: MediaVisibility = "public") -> None:
+        self.visibility: MediaVisibility = visibility
+
     @property
     def provider_name(self) -> str:
         return "s3_compatible"
+
+    def _resolve_bucket_name(self) -> str:
+        s = get_settings()
+        if self.visibility == "private":
+            # Never fall back to the public bucket for private media.
+            return str(getattr(s, "s3_private_bucket_name", "") or "").strip()
+        pub = str(getattr(s, "s3_public_bucket_name", "") or "").strip()
+        legacy = str(getattr(s, "s3_bucket_name", "") or "").strip()
+        return pub or legacy
 
     def is_configured(self) -> bool:
         s = get_settings()
@@ -30,14 +43,16 @@ class S3CompatibleStorageProvider(MediaStorageProvider):
             and has_endpoint_or_aws_region
             and bool(s.s3_access_key_id.strip())
             and bool(s.s3_secret_access_key.strip())
-            and bool(s.s3_bucket_name.strip())
+            and bool(self._resolve_bucket_name())
         )
 
     def _client_and_bucket(self):
         s = get_settings()
-        if not self.is_configured():
+        bucket = self._resolve_bucket_name()
+        if not self.is_configured() or not bucket:
             raise StorageNotConfiguredError(
-                "Media storage provider is not configured (set MEDIA_STORAGE_PROVIDER=s3_compatible and S3_* env vars)."
+                f"Media storage provider ({self.visibility}) is not configured "
+                "(set MEDIA_STORAGE_PROVIDER=s3_compatible and S3_* env vars)."
             )
         client = boto3.client(
             "s3",
@@ -47,7 +62,8 @@ class S3CompatibleStorageProvider(MediaStorageProvider):
             aws_secret_access_key=s.s3_secret_access_key.strip(),
             config=Config(signature_version="s3v4"),
         )
-        return client, s.s3_bucket_name.strip(), s.s3_public_url.strip().rstrip("/")
+        public_url = s.s3_public_url.strip().rstrip("/") if self.visibility == "public" else ""
+        return client, bucket, public_url
 
     def upload(self, object_key: str, data: bytes, mime_type: str) -> str:
         client, bucket, public_url = self._client_and_bucket()

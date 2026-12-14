@@ -548,7 +548,7 @@ export const apiClient = {
     });
   },
   downloadNote(noteId: string) {
-    return request<{ downloads: number }>(`/api/study/notes/${encodeURIComponent(noteId)}/download`, { method: 'POST' });
+    return request<{ downloads: number; fileUrl?: string | null }>(`/api/study/notes/${encodeURIComponent(noteId)}/download`, { method: 'POST' });
   },
   reportNote(noteId: string, reason: string) {
     return request<{ report: ModerationReport }>(`/api/study/notes/${encodeURIComponent(noteId)}/report`, {
@@ -885,12 +885,82 @@ export const apiClient = {
     if (!putRes.ok) {
       throw new Error(`Direct upload failed (${putRes.status})`);
     }
-    return request<{ media: { id: string; publicUrl: string; objectKey: string; variants?: any } }>(
+    return request<{
+      media: {
+        id: string;
+        publicUrl: string | null;
+        accessUrl?: string | null;
+        objectKey: string;
+        variants?: any;
+      };
+    }>(
       `/api/media/${encodeURIComponent(presigned.mediaId)}/complete`,
       { method: 'POST' }
     );
   },
+  getMediaAccessUrl(mediaId: string, variant: 'original' | 'feed' | 'thumb' = 'original') {
+    const qs = variant !== 'original' ? `?variant=${encodeURIComponent(variant)}` : '';
+    return request<{ url: string; expiresInSeconds: number | null; expiresAt: string | null }>(
+      `/api/media/${encodeURIComponent(mediaId)}/access${qs}`
+    );
+  },
   deleteMedia(mediaId: string) {
+    privateMediaCache.delete(`${mediaId}:original`);
+    privateMediaCache.delete(`${mediaId}:feed`);
+    privateMediaCache.delete(`${mediaId}:thumb`);
     return request<{ ok: boolean }>(`/api/media/${encodeURIComponent(mediaId)}`, { method: 'DELETE' });
   },
 };
+
+const privateMediaCache = new Map<string, { url: string; expiresAtMs: number }>();
+const privateMediaInFlight = new Map<string, Promise<string>>();
+
+export function isPrivateMediaAccessPath(src: string): string | null {
+  const match = src.match(/^\/api\/media\/([^/?#]+)\/access/);
+  return match ? decodeURIComponent(match[1]) : null;
+}
+
+export function invalidatePrivateMediaCache(src: string, variant: 'original' | 'feed' | 'thumb' = 'original'): void {
+  const mediaId = isPrivateMediaAccessPath(src);
+  if (!mediaId) return;
+  privateMediaCache.delete(`${mediaId}:${variant}`);
+}
+
+export async function resolvePrivateMediaUrl(
+  src: string,
+  variant: 'original' | 'feed' | 'thumb' = 'original'
+): Promise<string> {
+  if (!src) return '';
+  const mediaId = isPrivateMediaAccessPath(src);
+  if (!mediaId) return src;
+
+  const cacheKey = `${mediaId}:${variant}`;
+  const now = Date.now();
+  const cached = privateMediaCache.get(cacheKey);
+  if (cached && now < cached.expiresAtMs - 30_000) {
+    return cached.url;
+  }
+
+  const existing = privateMediaInFlight.get(cacheKey);
+  if (existing) return existing;
+
+  const promise = apiClient
+    .getMediaAccessUrl(mediaId, variant)
+    .then((res) => {
+      if (!isSecureUrl(res.url)) {
+        throw new Error('Refusing insecure media URL.');
+      }
+      const ttlMs = (res.expiresInSeconds ?? 300) * 1000;
+      privateMediaCache.set(cacheKey, {
+        url: res.url,
+        expiresAtMs: Date.now() + ttlMs,
+      });
+      return res.url;
+    })
+    .finally(() => {
+      privateMediaInFlight.delete(cacheKey);
+    });
+
+  privateMediaInFlight.set(cacheKey, promise);
+  return promise;
+}

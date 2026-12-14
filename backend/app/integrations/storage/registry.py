@@ -4,11 +4,23 @@ from datetime import datetime, timezone
 
 from app.integrations.storage.base import (
     MediaStorageProvider,
+    MediaVisibility,
     PresignedUploadResult,
     StorageNotConfiguredError,
     StorageObjectMetadata,
 )
 from app.integrations.storage.s3_compatible import S3CompatibleStorageProvider
+
+PUBLIC_PURPOSES = {"post_image"}
+PRIVATE_PURPOSES = {"chat_attachment", "study_note"}
+
+
+def visibility_for_purpose(purpose: str) -> MediaVisibility:
+    if purpose in PUBLIC_PURPOSES:
+        return "public"
+    if purpose in PRIVATE_PURPOSES:
+        return "private"
+    raise ValueError(f"Unsupported media purpose: {purpose}")
 
 
 class UnconfiguredStorageProvider(MediaStorageProvider):
@@ -44,22 +56,35 @@ class UnconfiguredStorageProvider(MediaStorageProvider):
         raise StorageNotConfiguredError("No media storage provider is configured.")
 
 
-_s3_provider = S3CompatibleStorageProvider()
+_s3_public_provider = S3CompatibleStorageProvider("public")
+_s3_private_provider = S3CompatibleStorageProvider("private")
 _none_provider = UnconfiguredStorageProvider()
-_override_provider: MediaStorageProvider | None = None
+_override_public_provider: MediaStorageProvider | None = None
+_override_private_provider: MediaStorageProvider | None = None
 
 
-def get_media_storage() -> MediaStorageProvider:
-    if _override_provider is not None:
-        return _override_provider
-    if _s3_provider.is_configured():
-        return _s3_provider
+def get_media_storage(visibility: MediaVisibility = "public") -> MediaStorageProvider:
+    if visibility == "private":
+        if _override_private_provider is not None:
+            return _override_private_provider
+        if _s3_private_provider.is_configured():
+            return _s3_private_provider
+        return _none_provider
+    if _override_public_provider is not None:
+        return _override_public_provider
+    if _s3_public_provider.is_configured():
+        return _s3_public_provider
     return _none_provider
 
 
-def set_media_storage_for_tests(provider: MediaStorageProvider | None) -> None:
-    global _override_provider
-    _override_provider = provider
+def set_media_storage_for_tests(
+    provider: MediaStorageProvider | None,
+    *,
+    private_provider: MediaStorageProvider | None = None,
+) -> None:
+    global _override_public_provider, _override_private_provider
+    _override_public_provider = provider
+    _override_private_provider = private_provider if private_provider is not None else provider
 
 
 ALLOWED_MEDIA_RULES: dict[str, dict[str, object]] = {

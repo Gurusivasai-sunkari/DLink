@@ -40,7 +40,10 @@ class Settings(BaseSettings):
     s3_region: str = "auto"
     s3_access_key_id: str = ""
     s3_secret_access_key: str = ""
-    s3_bucket_name: str = "dlink-media"
+    s3_public_bucket_name: str = ""
+    s3_private_bucket_name: str = ""
+    # Legacy single-bucket fallback (only for public bucket if S3_PUBLIC_BUCKET_NAME is unset)
+    s3_bucket_name: str = ""
     s3_public_url: str = ""
     media_max_daily_uploads: int = 50
     media_max_user_bytes: int = 262_144_000

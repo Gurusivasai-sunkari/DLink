@@ -45,7 +45,12 @@ import {
   parseSectionFromLocation,
 } from './features/auth/roleAccess';
 import { checkContentModeration } from './utils/moderationEngine';
-import { apiClient, isBackendConfigured, setUnauthorizedHandler } from './services/api';
+import {
+  apiClient,
+  isBackendConfigured,
+  resolvePrivateMediaUrl,
+  setUnauthorizedHandler,
+} from './services/api';
 import { realtimeClient } from './services/realtime';
 import {
   mapBackendAppeal,
@@ -1750,13 +1755,26 @@ export function App() {
     showToast(`Post marked as ${status}`, 'info');
   };
 
-  const handleDownloadNote = (noteId: string) => {
+  const handleDownloadNote = async (noteId: string) => {
     const target = notes.find((n) => n.id === noteId);
     setNotes((prev) =>
       prev.map((n) => (n.id === noteId ? { ...n, downloads: n.downloads + 1 } : n))
     );
     if (hasBackendAuth()) {
-      apiClient.downloadNote(noteId).catch(() => {});
+      try {
+        const res = await apiClient.downloadNote(noteId);
+        if (res.fileUrl) {
+          const resolvedUrl = await resolvePrivateMediaUrl(res.fileUrl, 'original');
+          if (resolvedUrl) {
+            window.open(resolvedUrl, '_blank', 'noopener,noreferrer');
+            showToast('Note downloaded!');
+            return;
+          }
+        }
+      } catch {
+        showToast('Could not access study file.', 'warning');
+        return;
+      }
     }
     if (target) {
       const blob = new Blob(

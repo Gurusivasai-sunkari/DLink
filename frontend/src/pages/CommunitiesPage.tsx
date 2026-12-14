@@ -25,6 +25,7 @@ import type {
 import { isAdminRole } from '../features/auth/roleAccess';
 import { PostCard } from '../components/PostCard';
 import { apiClient, isBackendConfigured } from '../services/api';
+import { PrivateMediaImage } from '../components/PrivateMediaImage';
 import { authStorage } from '../features/auth/mockAuth';
 import { IdentitySelectorPill } from '../features/anonymous-system/IdentityBadge';
 import BouncingDotTabs from '../components/ui/BouncingDotTabs';
@@ -230,7 +231,7 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
       if (isBackendConfigured() && authStorage.getToken()) {
         try {
           const res = await apiClient.uploadFileDirectToR2(file, 'chat_attachment');
-          setAttachedImage(res.media.variants?.feedUrl || res.media.publicUrl || '');
+          setAttachedImage(res.media.accessUrl || res.media.publicUrl || '');
         } catch (err) {
           setChatUploadError(
             err instanceof Error
@@ -600,9 +601,10 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
                         </p>
 
                         {msg.imageUrl && (
-                          <img
+                          <PrivateMediaImage
                             src={msg.imageUrl}
                             alt="Chat attachment"
+                            variant="feed"
                             className="max-h-48 w-full rounded-xl object-cover border border-[#E7E3DC]"
                           />
                         )}
