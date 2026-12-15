@@ -11,6 +11,7 @@ import {
   Settings,
   Shield,
   ShieldAlert,
+  Sparkles,
   Trash2,
   Upload,
   UserCheck,
@@ -41,6 +42,7 @@ import { cn } from '../utils/cn';
 type ConsoleModule =
   | 'overview'
   | 'reports'
+  | 'fun-zone'
   | 'staff'
   | 'dictionary'
   | 'pink-slips'
@@ -82,6 +84,7 @@ interface SuperAdminConsoleProps {
 const NAV_ITEMS: { id: ConsoleModule; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
   { id: 'reports', label: 'Reports & Escalations', icon: FileWarning },
+  { id: 'fun-zone', label: 'Fun Zone Queue', icon: Sparkles },
   { id: 'staff', label: 'Admin & Mod Management', icon: UserCog },
   { id: 'dictionary', label: 'Restricted Dictionary', icon: BookX },
   { id: 'pink-slips', label: 'Pink Slips & Suspensions', icon: AlertTriangle },
@@ -181,6 +184,25 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
   // Audit filter
   const [auditFilter, setAuditFilter] = useState('');
 
+  // Fun Zone Queue (QOTD & Campus Battles)
+  const [funZoneQotds, setFunZoneQotds] = useState<
+    Array<{ id: string; prompt: string; isActive: boolean; responseCount: number; createdAt: string }>
+  >([]);
+  const [funZoneBattles, setFunZoneBattles] = useState<
+    Array<{
+      id: string;
+      title: string;
+      leftLabel: string;
+      rightLabel: string;
+      isActive: boolean;
+      leftVotes: number;
+      rightVotes: number;
+      totalVotes: number;
+      createdAt: string;
+    }>
+  >([]);
+  const [funZoneLoading, setFunZoneLoading] = useState(false);
+
   const loadGovernanceData = useCallback(async () => {
     if (!isBackendConfigured() || !authStorage.getToken()) return;
     try {
@@ -201,9 +223,76 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
     }
   }, []);
 
+  const loadFunZoneQueue = useCallback(async () => {
+    if (!isBackendConfigured() || !authStorage.getToken()) return;
+    setFunZoneLoading(true);
+    try {
+      const res = await apiClient.getFunZoneQueue();
+      setFunZoneQotds(res.qotds || []);
+      setFunZoneBattles(res.battles || []);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to load Fun Zone queue.');
+    } finally {
+      setFunZoneLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     void loadGovernanceData();
-  }, [loadGovernanceData]);
+    void loadFunZoneQueue();
+  }, [loadGovernanceData, loadFunZoneQueue]);
+
+  const formatQueueDate = (iso: string) => {
+    try {
+      return new Date(iso).toLocaleDateString('en-IN', {
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+      });
+    } catch {
+      return iso;
+    }
+  };
+
+  const handleActivateQotd = async (id: string) => {
+    try {
+      await apiClient.activateFunZoneQotd(id);
+      setFeedback('Question of the Day is now live in Fun Zone.');
+      await loadFunZoneQueue();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to activate QOTD.');
+    }
+  };
+
+  const handleDeleteQotd = async (id: string) => {
+    try {
+      await apiClient.deleteFunZoneQotd(id);
+      setFeedback('Deleted QOTD submission.');
+      await loadFunZoneQueue();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to delete QOTD.');
+    }
+  };
+
+  const handleActivateBattle = async (id: string) => {
+    try {
+      await apiClient.activateFunZoneBattle(id);
+      setFeedback('Campus Battle is now live in Fun Zone.');
+      await loadFunZoneQueue();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to activate Campus Battle.');
+    }
+  };
+
+  const handleDeleteBattle = async (id: string) => {
+    try {
+      await apiClient.deleteFunZoneBattle(id);
+      setFeedback('Deleted Campus Battle submission.');
+      await loadFunZoneQueue();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to delete Campus Battle.');
+    }
+  };
 
   const filteredReports = reports.filter((r) => {
     if (reportStatusFilter !== 'ALL' && r.status.toUpperCase() !== reportStatusFilter) return false;
@@ -673,6 +762,166 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
                   ))
                 )}
               </div>
+            </div>
+          )}
+
+          {/* FUN ZONE QUEUE (QOTD & CAMPUS BATTLES) */}
+          {activeModule === 'fun-zone' && (
+            <div className="space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h1 className="font-display text-lg font-bold text-[#20211F]">Fun Zone Queue</h1>
+                  <p className="text-xs text-[#77766F]">
+                    Review student-submitted Questions of the Day and Campus Battles with dates, set them live, or remove them.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void loadFunZoneQueue()}
+                  className="rounded-xl border border-[#E7E3DC] bg-white px-3.5 py-2 text-xs font-semibold text-[#20211F] hover:bg-[#F5F2EC]"
+                >
+                  {funZoneLoading ? 'Refreshing...' : 'Refresh Queue'}
+                </button>
+              </div>
+
+              {/* Questions of the Day List */}
+              <section className="rounded-2xl border border-[#E7E3DC] bg-white p-5 space-y-3">
+                <div className="flex items-center justify-between">
+                  <h2 className="font-display text-sm font-bold text-[#20211F]">
+                    Questions of the Day ({funZoneQotds.length})
+                  </h2>
+                  <span className="text-[11px] text-[#77766F]">
+                    Only 1 QOTD is active at a time
+                  </span>
+                </div>
+
+                {funZoneQotds.length === 0 ? (
+                  <p className="rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] p-4 text-center text-xs text-[#77766F]">
+                    No QOTD submissions yet.
+                  </p>
+                ) : (
+                  <div className="space-y-2.5">
+                    {funZoneQotds.map((q) => (
+                      <div
+                        key={q.id}
+                        className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E7E3DC] p-3.5"
+                      >
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span
+                              className={cn(
+                                'rounded-full px-2.5 py-0.5 text-[10px] font-bold',
+                                q.isActive
+                                  ? 'bg-[#EDF1EE] text-[#526457]'
+                                  : 'bg-amber-50 text-amber-800'
+                              )}
+                            >
+                              {q.isActive ? 'LIVE' : 'PENDING / ARCHIVED'}
+                            </span>
+                            <span className="rounded bg-[#F5F2EC] px-2 py-0.5 font-mono text-[11px] font-semibold text-[#55544E]">
+                              {formatQueueDate(q.createdAt)}
+                            </span>
+                            <span className="text-[11px] text-[#77766F]">
+                              {q.responseCount} {q.responseCount === 1 ? 'response' : 'responses'}
+                            </span>
+                          </div>
+                          <p className="text-xs font-semibold text-[#20211F]">{q.prompt}</p>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          {!q.isActive && (
+                            <button
+                              type="button"
+                              onClick={() => void handleActivateQotd(q.id)}
+                              className="rounded-lg bg-[#526457] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#425246]"
+                            >
+                              Approve & Set Live
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteQotd(q.id)}
+                            className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100"
+                          >
+                            Delete
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+
+              {/* Campus Battles List */}
+              <section className="rounded-2xl border border-[#E7E3DC] bg-white p-5 space-y-3">
+                <div className="flex items-center justify-between">
+                  <h2 className="font-display text-sm font-bold text-[#20211F]">
+                    Campus Battles — This or That ({funZoneBattles.length})
+                  </h2>
+                  <span className="text-[11px] text-[#77766F]">
+                    All submitted & active battles with dates
+                  </span>
+                </div>
+
+                {funZoneBattles.length === 0 ? (
+                  <p className="rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] p-4 text-center text-xs text-[#77766F]">
+                    No Campus Battle submissions yet.
+                  </p>
+                ) : (
+                  <div className="space-y-2.5">
+                    {funZoneBattles.map((b) => (
+                      <div
+                        key={b.id}
+                        className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E7E3DC] p-3.5"
+                      >
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span
+                              className={cn(
+                                'rounded-full px-2.5 py-0.5 text-[10px] font-bold',
+                                b.isActive
+                                  ? 'bg-[#EDF1EE] text-[#526457]'
+                                  : 'bg-amber-50 text-amber-800'
+                              )}
+                            >
+                              {b.isActive ? 'LIVE' : 'PENDING'}
+                            </span>
+                            <span className="rounded bg-[#F5F2EC] px-2 py-0.5 font-mono text-[11px] font-semibold text-[#55544E]">
+                              {formatQueueDate(b.createdAt)}
+                            </span>
+                            <span className="text-[11px] text-[#77766F]">
+                              {b.totalVotes} total votes ({b.leftVotes} vs {b.rightVotes})
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-[#77766F]">{b.title}</p>
+                          <p className="text-xs font-bold text-[#20211F]">
+                            {b.leftLabel} <span className="text-[#77766F] font-normal">vs</span> {b.rightLabel}
+                          </p>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          {!b.isActive && (
+                            <button
+                              type="button"
+                              onClick={() => void handleActivateBattle(b.id)}
+                              className="rounded-lg bg-[#526457] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#425246]"
+                            >
+                              Approve & Set Live
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteBattle(b.id)}
+                            className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100"
+                          >
+                            Delete
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
             </div>
           )}
 

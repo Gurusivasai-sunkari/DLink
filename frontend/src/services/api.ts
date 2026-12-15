@@ -856,6 +856,63 @@ export const apiClient = {
     return request<{ logs: AuditLog[] }>('/api/admin/audit-logs');
   },
 
+  // Fun Zone Queue (Super Admin / Admin)
+  getFunZoneQueue() {
+    return request<{
+      qotds: Array<{
+        id: string;
+        prompt: string;
+        isActive: boolean;
+        responseCount: number;
+        createdAt: string;
+      }>;
+      battles: Array<{
+        id: string;
+        title: string;
+        leftLabel: string;
+        rightLabel: string;
+        isActive: boolean;
+        leftVotes: number;
+        rightVotes: number;
+        totalVotes: number;
+        createdAt: string;
+      }>;
+    }>('/api/admin/fun-zone/queue');
+  },
+  activateFunZoneQotd(questionId: string) {
+    return request<{
+      question: { id: string; prompt: string; isActive: boolean; createdAt: string };
+    }>(`/api/admin/fun-zone/qotd/${encodeURIComponent(questionId)}/activate`, {
+      method: 'POST',
+    });
+  },
+  deleteFunZoneQotd(questionId: string) {
+    return request<{ ok: boolean }>(
+      `/api/admin/fun-zone/qotd/${encodeURIComponent(questionId)}`,
+      { method: 'DELETE' }
+    );
+  },
+  activateFunZoneBattle(battleId: string) {
+    return request<{
+      battle: {
+        id: string;
+        title: string;
+        leftLabel: string;
+        rightLabel: string;
+        isActive: boolean;
+        createdAt: string;
+      };
+    }>(`/api/admin/fun-zone/battles/${encodeURIComponent(battleId)}/activate`, {
+      method: 'POST',
+    });
+  },
+  deleteFunZoneBattle(battleId: string) {
+    return request<{ ok: boolean }>(
+      `/api/admin/fun-zone/battles/${encodeURIComponent(battleId)}`,
+      { method: 'DELETE' }
+    );
+  },
+
   // Media
   requestPresignedUpload(payload: {
     fileName: string;
