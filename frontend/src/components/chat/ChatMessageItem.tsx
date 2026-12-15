@@ -3,6 +3,7 @@ import { motion, useReducedMotion } from 'framer-motion';
 import { CornerDownLeft, FileText, Flag, MoreVertical } from 'lucide-react';
 import type { CommunityMessage } from '../../types';
 import { PrivateMediaImage } from '../PrivateMediaImage';
+import { UserAvatar } from '../UserAvatar';
 import { cn } from '../../utils/cn';
 
 const QUICK_EMOJIS = ['👍', '🔥', '❤️', '😂'];
@@ -50,16 +51,20 @@ const ChatMessageItemInner: React.FC<ChatMessageItemProps> = ({
       {/* Left avatar for incoming messages; spacer when grouped */}
       {!isMine &&
         (showSenderHeader ? (
-          <span
-            className={cn(
-              'mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[11px] font-bold ring-1 ring-black/[0.06]',
-              msg.isAnonymous || !msg.author
-                ? 'bg-[#18181B] text-[#E4E4E7]'
-                : msg.author.avatarColor
-            )}
-          >
-            {msg.isAnonymous || !msg.author ? '?' : msg.author.initials}
-          </span>
+          msg.isAnonymous || !msg.author ? (
+            <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#18181B] text-[#E4E4E7] text-[11px] font-bold ring-1 ring-black/[0.06]">
+              ?
+            </span>
+          ) : (
+            <UserAvatar
+              avatarId={msg.author.avatarId}
+              initials={msg.author.initials}
+              avatarColor={msg.author.avatarColor}
+              alt={msg.author.displayName}
+              size="xs"
+              className="mt-0.5 h-8 w-8 ring-1 ring-black/[0.06]"
+            />
+          )
         ) : (
           <span className="w-8 shrink-0" aria-hidden="true" />
         ))}

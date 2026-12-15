@@ -201,6 +201,7 @@ export interface CommunityMessageAuthor {
   displayName: string;
   initials: string;
   avatarColor: string;
+  avatarId?: string | null;
 }
 
 export interface CommunityMessage {

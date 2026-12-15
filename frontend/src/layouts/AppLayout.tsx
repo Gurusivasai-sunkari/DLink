@@ -15,6 +15,7 @@ import type { NavSection, UserProfile } from '../types';
 import { DLinkLogo } from '../components/DLinkLogo';
 import GooeySearch from '../components/ui/GooeySearch';
 import { GlassProfileMenu } from '../components/ui/GlassProfileMenu';
+import { UserAvatar } from '../components/UserAvatar';
 import { isPureAdminRole, isSuperAdminRole } from '../features/auth/roleAccess';
 import { useKeyboardOpen } from '../hooks/useKeyboardOpen';
 import { useScrollNavVisibility } from '../hooks/useScrollNavVisibility';
@@ -361,14 +362,13 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
                     : 'border-slate-200 bg-white hover:border-indigo-200'
                 )}
               >
-                <span
-                  className={cn(
-                    'flex h-9 w-9 sm:h-8 sm:w-8 items-center justify-center rounded-full font-display text-xs font-bold leading-none',
-                    user.avatarColor
-                  )}
-                >
-                  {user.initials}
-                </span>
+                <UserAvatar
+                  avatarId={user.avatarId}
+                  initials={user.initials}
+                  avatarColor={user.avatarColor}
+                  size="sm"
+                  className="h-9 w-9 sm:h-8 sm:w-8"
+                />
                 <span className="hidden sm:inline max-w-[110px] truncate text-xs font-semibold text-[#0F172A]">
                   {user.displayName.split(' ')[0]}
                 </span>

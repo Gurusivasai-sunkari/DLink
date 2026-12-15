@@ -1,6 +1,7 @@
 import React from 'react';
 import { ChevronDown, Eye, ShieldCheck, VenetianMask } from 'lucide-react';
 import type { PublicAuthor } from '../../types';
+import { UserAvatar } from '../../components/UserAvatar';
 import { cn } from '../../utils/cn';
 
 interface AuthorIdentityProps {
@@ -57,13 +58,15 @@ export const AuthorIdentity: React.FC<AuthorIdentityProps> = ({
       <button
         type="button"
         onClick={() => onAuthorClick?.(author)}
-        className={cn(
-          'flex shrink-0 items-center justify-center rounded-full font-display font-bold transition hover:opacity-90',
-          author.avatarColor,
-          compact ? 'h-7 w-7 text-[11px]' : 'h-9 w-9 text-xs'
-        )}
+        className="shrink-0 rounded-full transition hover:opacity-90 cursor-pointer"
       >
-        {author.initials}
+        <UserAvatar
+          avatarId={author.avatarId}
+          initials={author.initials}
+          avatarColor={author.avatarColor}
+          alt={author.name}
+          size={compact ? 'xs' : 'sm'}
+        />
       </button>
       <div className="min-w-0">
         <div className="flex flex-wrap items-center gap-1.5">
