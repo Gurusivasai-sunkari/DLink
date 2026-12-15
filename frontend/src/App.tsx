@@ -40,6 +40,7 @@ import {
   canAccessSection,
   getPathForSection,
   isAdminRole,
+  parseCommunityLocationState,
   parsePostIdFromLocation,
   parseProfileUserIdFromLocation,
   parseSectionFromLocation,
@@ -72,6 +73,8 @@ import { CreatePostModal } from './components/CreatePostModal';
 import { ReportModal } from './components/ReportModal';
 import { ShareSheetModal } from './components/ShareSheetModal';
 import { ToastBanner, type ToastMessage } from './components/Toast';
+import { TopLoadingBar } from './components/ui/TopLoadingBar';
+import { loadingProgress } from './utils/loadingProgress';
 import { type FeedFilter } from './pages/HomePage';
 import { sharePost, type SharePayload } from './utils/share';
 
@@ -265,7 +268,14 @@ function toggleCommentLikeRecursive(
 
 export function App() {
   const demoEnabled = isDemoModeEnabled();
-  const [demoActive, setDemoActive] = useState(false);
+  const [demoActive, setDemoActive] = useState(() => {
+    if (!demoEnabled) return false;
+    try {
+      return window.sessionStorage.getItem('dlink_demo_active') === 'true';
+    } catch {
+      return false;
+    }
+  });
   const [shareSheetPayload, setShareSheetPayload] = useState<SharePayload | null>(null);
   const [activePostId, setActivePostId] = useState<string | null>(() =>
     parsePostIdFromLocation()
@@ -348,6 +358,131 @@ export function App() {
     'dlink_v1_messages',
     []
   );
+  const [unreadByCommunity, setUnreadByCommunity] = useState<Record<string, number>>({});
+  const initialCommunityState = parseCommunityLocationState();
+  const [communitiesSegment, setCommunitiesSegment] = useState<'communities' | 'chats'>(() => {
+    if (initialCommunityState.chatId) return 'chats';
+    if (initialCommunityState.segment) return initialCommunityState.segment;
+    try {
+      return window.sessionStorage.getItem('dlink_communities_segment') === 'chats'
+        ? 'chats'
+        : 'communities';
+    } catch {
+      return 'communities';
+    }
+  });
+  const [activeCommunityDetailId, setActiveCommunityDetailId] = useState<string | null>(
+    () => initialCommunityState.detailId
+  );
+  const activeDetailIdRef = useRef<string | null>(initialCommunityState.detailId);
+  const [activeCommunityChatId, setActiveCommunityChatId] = useState<string | null>(
+    () => initialCommunityState.chatId
+  );
+  const activeChatIdRef = useRef<string | null>(initialCommunityState.chatId);
+
+  const buildCommunitiesUrl = useCallback(
+    (opts: { chatId?: string | null; detailId?: string | null; segment?: 'communities' | 'chats' }) => {
+      const params = new URLSearchParams();
+      if (opts.chatId) {
+        params.set('chat', opts.chatId);
+      } else if (opts.detailId) {
+        params.set('community', opts.detailId);
+      } else if (opts.segment === 'chats') {
+        params.set('tab', 'chats');
+      }
+      const qs = params.toString();
+      return qs ? `/communities?${qs}` : '/communities';
+    },
+    []
+  );
+
+  const handleCommunitiesSegmentChange = useCallback(
+    (nextSegment: 'communities' | 'chats') => {
+      setCommunitiesSegment(nextSegment);
+      try {
+        window.sessionStorage.setItem('dlink_communities_segment', nextSegment);
+      } catch {
+        // ignore storage errors
+      }
+      if (!activeChatIdRef.current && !activeDetailIdRef.current && activeSectionRef.current === 'communities') {
+        const nextUrl = buildCommunitiesUrl({ segment: nextSegment });
+        window.history.replaceState({ section: 'communities', segment: nextSegment }, '', nextUrl);
+      }
+    },
+    [buildCommunitiesUrl]
+  );
+
+  const handleCommunityDetailChange = useCallback(
+    (communityId: string | null) => {
+      const prevId = activeDetailIdRef.current;
+      if (communityId) {
+        activeDetailIdRef.current = communityId;
+        setActiveCommunityDetailId(communityId);
+        const nextUrl = buildCommunitiesUrl({ detailId: communityId });
+        const nextState = { section: 'communities', detailId: communityId };
+        if (!prevId) {
+          window.history.pushState(nextState, '', nextUrl);
+        } else if (prevId !== communityId) {
+          window.history.replaceState(nextState, '', nextUrl);
+        }
+        return;
+      }
+      if (!prevId) return;
+      activeDetailIdRef.current = null;
+      setActiveCommunityDetailId(null);
+      const currentState = window.history.state as { detailId?: string | null } | null;
+      if (currentState?.detailId) {
+        window.history.back();
+      } else {
+        window.history.replaceState(
+          { section: 'communities', segment: communitiesSegment },
+          '',
+          buildCommunitiesUrl({ segment: communitiesSegment })
+        );
+      }
+    },
+    [buildCommunitiesUrl, communitiesSegment]
+  );
+
+  const handleCommunityChatChange = useCallback(
+    (communityId: string | null) => {
+      const prevId = activeChatIdRef.current;
+      if (communityId) {
+        activeChatIdRef.current = communityId;
+        setActiveCommunityChatId(communityId);
+        setCommunitiesSegment('chats');
+        try {
+          window.sessionStorage.setItem('dlink_communities_segment', 'chats');
+        } catch {
+          // ignore storage errors
+        }
+        const nextUrl = buildCommunitiesUrl({ chatId: communityId });
+        const nextState = { section: 'communities', chatId: communityId, segment: 'chats' };
+        if (!prevId) {
+          window.history.pushState(nextState, '', nextUrl);
+        } else if (prevId !== communityId) {
+          window.history.replaceState(nextState, '', nextUrl);
+        }
+        return;
+      }
+
+      if (!prevId) return;
+      activeChatIdRef.current = null;
+      setActiveCommunityChatId(null);
+      const currentState = window.history.state as { chatId?: string | null } | null;
+      if (currentState?.chatId) {
+        window.history.back();
+      } else {
+        window.history.replaceState(
+          { section: 'communities', segment: 'chats' },
+          '',
+          buildCommunitiesUrl({ segment: 'chats' })
+        );
+      }
+    },
+    [buildCommunitiesUrl]
+  );
+  const seenRealtimeIdsRef = useRef<Set<string>>(new Set());
   const [keywords, setKeywords] = useLocalStorage<ModerationKeyword[]>(
     'dlink_v1_keywords',
     []
@@ -401,6 +536,7 @@ export function App() {
   const [backendError, setBackendError] = useState<string | null>(null);
   const [postsPage, setPostsPage] = useState(1);
   const [feedFilter, setFeedFilter] = useState<FeedFilter>('for_you');
+  const [activeTagFilter, setActiveTagFilter] = useState<string | null>(null);
   const [hasMorePosts, setHasMorePosts] = useState(false);
   const [loadingMorePosts, setLoadingMorePosts] = useState(false);
 
@@ -531,10 +667,21 @@ export function App() {
   const connectRealtime = (token: string) => {
     realtimeClient.connect(token, {
       onMessage: (payload) => {
+        if (seenRealtimeIdsRef.current.has(payload.id)) return;
+        seenRealtimeIdsRef.current.add(payload.id);
         setCommunityMessages((prev) => {
           if (prev.some((m) => m.id === payload.id)) return prev;
           return [...prev, mapBackendMessage(payload)];
         });
+        if (
+          activeChatIdRef.current !== payload.communityId &&
+          payload.author?.id !== user.id
+        ) {
+          setUnreadByCommunity((prev) => ({
+            ...prev,
+            [payload.communityId]: (prev[payload.communityId] ?? 0) + 1,
+          }));
+        }
       },
       onError: (msg) => setBackendError(msg),
     });
@@ -583,6 +730,12 @@ export function App() {
     setBackendLoading(false);
     setCheckingSession(false);
     setLoginFormKey((k) => k + 1);
+    setDemoActive(false);
+    try {
+      window.sessionStorage.removeItem('dlink_demo_active');
+    } catch {
+      // ignore storage errors
+    }
   };
 
   // Re-registered each render so the handler never holds stale state.
@@ -600,8 +753,14 @@ export function App() {
     if (!hasBackendAuth() || loadingMorePosts || !hasMorePosts) return;
     const nextPage = postsPage + 1;
     setLoadingMorePosts(true);
+    const done = loadingProgress.start();
     try {
-      const res = await apiClient.listPosts({ page: nextPage, limit: 20, filter: feedFilter });
+      const res = await apiClient.listPosts({
+        page: nextPage,
+        limit: 20,
+        filter: feedFilter,
+        tag: activeTagFilter ?? undefined,
+      });
       const mapped = res.posts.map((p) => mapBackendPost(p, user.id));
       setPosts((prev) => {
         const existing = new Set(prev.map((p) => p.id));
@@ -613,24 +772,58 @@ export function App() {
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to load more posts', 'warning');
     } finally {
+      done();
       setLoadingMorePosts(false);
     }
-  }, [feedFilter, hasMorePosts, loadingMorePosts, postsPage, user.id]);
+  }, [activeTagFilter, feedFilter, hasMorePosts, loadingMorePosts, postsPage, user.id]);
 
   const handleFeedFilterChange = useCallback(
     async (nextFilter: FeedFilter) => {
       setFeedFilter(nextFilter);
       if (!hasBackendAuth()) return;
+      const done = loadingProgress.start();
       try {
-        const res = await apiClient.listPosts({ page: 1, limit: 20, filter: nextFilter });
+        const res = await apiClient.listPosts({
+          page: 1,
+          limit: 20,
+          filter: nextFilter,
+          tag: activeTagFilter ?? undefined,
+        });
         setPosts(res.posts.map((p) => mapBackendPost(p, user.id)));
         setPostsPage(1);
         setHasMorePosts(res.posts.length === 20);
       } catch (err) {
         showToast(err instanceof Error ? err.message : 'Failed to refresh feed', 'warning');
+      } finally {
+        done();
       }
     },
-    [user.id]
+    [activeTagFilter, user.id]
+  );
+
+  const handleTagFilterChange = useCallback(
+    async (nextTag: string | null) => {
+      const normalized = nextTag ? nextTag.replace(/^#/, '').trim() : null;
+      setActiveTagFilter(normalized);
+      if (!hasBackendAuth()) return;
+      const done = loadingProgress.start();
+      try {
+        const res = await apiClient.listPosts({
+          page: 1,
+          limit: 20,
+          filter: feedFilter,
+          tag: normalized ?? undefined,
+        });
+        setPosts(res.posts.map((p) => mapBackendPost(p, user.id)));
+        setPostsPage(1);
+        setHasMorePosts(res.posts.length === 20);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Failed to filter by hashtag', 'warning');
+      } finally {
+        done();
+      }
+    },
+    [feedFilter, user.id]
   );
 
   useEffect(() => {
@@ -642,35 +835,117 @@ export function App() {
     }
 
     let cancelled = false;
+    let retryTimer: number | null = null;
     const epoch = sessionEpoch.current;
-    apiClient
-      .getMe()
-      .then((res) => {
-        if (cancelled || epoch !== sessionEpoch.current) return;
-        startSession(token, mapBackendUser(res.user));
-        const requested = parseSectionFromLocation();
-        setActiveSection(
-          canAccessSection(requested, roleRef.current) ? requested : 'access-denied'
-        );
-        setCheckingSession(false);
-      })
-      .catch((err) => {
-        if (cancelled) return;
-        if (err instanceof ApiError && err.status === 401) {
-          endSession();
-          clearAllUserState();
-          navigate('home', undefined, true);
-          return;
+    const applyRestoredRoute = () => {
+      const requested = parseSectionFromLocation();
+      const locCommunity = parseCommunityLocationState();
+      const stateChatId =
+        window.history.state && typeof window.history.state === 'object'
+          ? (window.history.state as { chatId?: string | null }).chatId ?? null
+          : null;
+      const stateDetailId =
+        window.history.state && typeof window.history.state === 'object'
+          ? (window.history.state as { detailId?: string | null }).detailId ?? null
+          : null;
+      const nextChatId =
+        requested === 'communities' ? locCommunity.chatId ?? stateChatId : null;
+      const nextDetailId =
+        requested === 'communities' && !nextChatId
+          ? locCommunity.detailId ?? stateDetailId
+          : null;
+
+      activeChatIdRef.current = nextChatId;
+      setActiveCommunityChatId(nextChatId);
+      activeDetailIdRef.current = nextDetailId;
+      setActiveCommunityDetailId(nextDetailId);
+      if (requested === 'communities') {
+        if (nextChatId || locCommunity.segment === 'chats') {
+          setCommunitiesSegment('chats');
+        } else if (locCommunity.segment === 'communities') {
+          setCommunitiesSegment('communities');
         }
-        // Preserve saved token on transient network/server errors; allow user to continue or retry.
-        setBackendError(
-          err instanceof Error ? err.message : 'Unable to verify session with backend.'
-        );
-        setCheckingSession(false);
-      });
+      }
+      if (requested === 'post-detail') {
+        const pid = parsePostIdFromLocation();
+        if (pid) setActivePostId(pid);
+      }
+      if (requested === 'profile') {
+        const uid = parseProfileUserIdFromLocation();
+        if (uid) {
+          setViewingStudent((prev) =>
+            prev?.id === uid
+              ? prev
+              : {
+                  id: uid,
+                  name: 'Student',
+                  handle: '',
+                  avatarColor: 'bg-[#3F4E42] text-white',
+                  initials: 'ST',
+                  department: '',
+                  year: '',
+                }
+          );
+        }
+      }
+      const nextSection = canAccessSection(requested, roleRef.current)
+        ? requested
+        : 'access-denied';
+      activeSectionRef.current = nextSection;
+      setActiveSection(nextSection);
+      setCheckingSession(false);
+    };
+
+    const validateSession = (attempt: number) => {
+      apiClient
+        .getMe()
+        .then((res) => {
+          if (cancelled || epoch !== sessionEpoch.current) return;
+          startSession(token, mapBackendUser(res.user));
+          applyRestoredRoute();
+        })
+        .catch((err) => {
+          if (cancelled || epoch !== sessionEpoch.current) return;
+          const status = err instanceof ApiError ? err.status : 0;
+          if (status === 401) {
+            endSession();
+            clearAllUserState();
+            return;
+          }
+          if (status === 403) {
+            const requested = parseSectionFromLocation();
+            const fallbackSection =
+              requested === 'terms' || requested === 'privacy'
+                ? requested
+                : 'access-denied';
+            activeSectionRef.current = fallbackSection;
+            setActiveSection(fallbackSection);
+            setCheckingSession(false);
+            return;
+          }
+          if (attempt === 0) {
+            retryTimer = window.setTimeout(() => validateSession(1), 1200);
+            return;
+          }
+          // Transient 5xx / network failure: preserve the session token instead of logging out.
+          setBackendError(
+            err instanceof Error
+              ? err.message
+              : 'Temporarily unable to reach DLink backend.'
+          );
+          if (storedUser.id !== 'guest') {
+            applyRestoredRoute();
+          } else {
+            setCheckingSession(false);
+          }
+        });
+    };
+
+    validateSession(0);
 
     return () => {
       cancelled = true;
+      if (retryTimer !== null) window.clearTimeout(retryTimer);
       realtimeClient.disconnect();
     };
   }, [hydrateFromBackend]);
@@ -690,6 +965,9 @@ export function App() {
         : 'access-denied';
 
       const prevSection = activeSectionRef.current;
+      if (targetSection !== prevSection) {
+        loadingProgress.pulse(200);
+      }
       activeSectionRef.current = targetSection;
       setActiveSection(targetSection);
       setSubTabHint(targetSection === 'access-denied' ? undefined : subTab);
@@ -737,13 +1015,18 @@ export function App() {
   );
 
   const handleBackFromPostDetail = useCallback(() => {
+    const state = window.history.state as { fromSection?: string } | null;
+    if (state?.fromSection) {
+      window.history.back();
+      return;
+    }
     const targetSection = previousFeedSectionRef.current || 'home';
     const savedY = feedScrollYRef.current;
     activeSectionRef.current = targetSection;
     setActiveSection(targetSection);
     const targetPath = getPathForSection(targetSection);
     if (window.location.pathname !== targetPath) {
-      window.history.pushState(null, '', targetPath);
+      window.history.replaceState(null, '', targetPath);
     }
     requestAnimationFrame(() => {
       requestAnimationFrame(() => {
@@ -825,6 +1108,32 @@ export function App() {
       const wasViewingPublicProfile =
         activeSectionRef.current === 'profile' && Boolean(profileOriginRef.current);
       const requested = parseSectionFromLocation();
+      const locCommunity = parseCommunityLocationState();
+      const stateChatId =
+        window.history.state && typeof window.history.state === 'object'
+          ? (window.history.state as { chatId?: string | null }).chatId ?? null
+          : null;
+      const stateDetailId =
+        window.history.state && typeof window.history.state === 'object'
+          ? (window.history.state as { detailId?: string | null }).detailId ?? null
+          : null;
+      const nextChatId =
+        requested === 'communities' ? locCommunity.chatId ?? stateChatId : null;
+      const nextDetailId =
+        requested === 'communities' && !nextChatId
+          ? locCommunity.detailId ?? stateDetailId
+          : null;
+      activeChatIdRef.current = nextChatId;
+      setActiveCommunityChatId(nextChatId);
+      activeDetailIdRef.current = nextDetailId;
+      setActiveCommunityDetailId(nextDetailId);
+      if (requested === 'communities') {
+        if (nextChatId || locCommunity.segment === 'chats') {
+          setCommunitiesSegment('chats');
+        } else if (locCommunity.segment === 'communities') {
+          setCommunitiesSegment('communities');
+        }
+      }
       if (requested === 'post-detail') {
         const pid = parsePostIdFromLocation();
         if (pid) setActivePostId(pid);
@@ -1020,7 +1329,7 @@ export function App() {
         .deletePost(postId)
         .then(() => {
           setPosts((prev) => prev.filter((p) => p.id !== postId));
-          showToast('Post deleted', 'info');
+          showToast('Deleted', 'info');
         })
         .catch((err) => {
           showToast(err instanceof Error ? err.message : 'Failed to delete post', 'warning');
@@ -1028,7 +1337,7 @@ export function App() {
       return;
     }
     setPosts((prev) => prev.filter((p) => p.id !== postId));
-    showToast('Post deleted (demo mode)', 'info');
+    showToast('Deleted', 'info');
   };
 
   const handleToggleArchivePost = (postId: string) => {
@@ -1109,7 +1418,7 @@ export function App() {
           setPosts((prev) =>
             prev.map((p) => (p.id === postId ? { ...p, bookmarked: res.bookmarked } : p))
           );
-          showToast(res.bookmarked ? 'Saved to bookmarks' : 'Removed from bookmarks', 'info');
+          showToast(res.bookmarked ? 'Saved' : 'Removed', 'info');
         })
         .catch((err) => {
           showToast(err instanceof Error ? err.message : 'Bookmark update failed', 'warning');
@@ -1120,7 +1429,7 @@ export function App() {
       prev.map((p) => {
         if (p.id !== postId) return p;
         const nextSaved = !p.bookmarked;
-        showToast(nextSaved ? 'Saved to bookmarks (demo)' : 'Removed from bookmarks (demo)', 'info');
+        showToast(nextSaved ? 'Saved' : 'Removed', 'info');
         return { ...p, bookmarked: nextSaved };
       })
     );
@@ -1150,7 +1459,7 @@ export function App() {
           setPosts((prev) =>
             prev.map((p) => (p.id === postId ? { ...p, poll: res.poll } : p))
           );
-          showToast('Vote recorded!');
+          showToast('Voted');
         })
         .catch((err) => showToast(err instanceof Error ? err.message : 'Poll vote failed', 'warning'));
       return;
@@ -1174,7 +1483,7 @@ export function App() {
         };
       })
     );
-    showToast('Vote recorded (demo mode)!');
+    showToast('Voted');
   };
 
   const handleAddComment = (postId: string, content: string, isAnonymous: boolean) => {
@@ -1395,39 +1704,45 @@ export function App() {
     }
   };
 
-  const handlePublishPost = (newPost: CommunityPost) => {
+  const handlePublishPost = async (newPost: CommunityPost): Promise<void> => {
     if (hasBackendAuth()) {
-      apiClient
-        .createPost({
+      try {
+        const res = await apiClient.createPost({
           communityId: newPost.communityId,
           category: newPost.category,
           isAnonymous: newPost.isAnonymous,
+          isSharedToCampus: newPost.isSharedToCampus,
+          confessionTargetName: newPost.confessionTargetName,
           title: newPost.title,
           content: newPost.content,
           imageUrls: newPost.imageUrls ?? (newPost.imageUrl ? [newPost.imageUrl] : []),
           tags: newPost.tags,
           pollJson: newPost.poll ? (newPost.poll as unknown as Record<string, unknown>) : null,
-        })
-        .then((res) => {
-          setPosts((prev) => [
-            {
-              ...newPost,
-              id: res.post.id,
-              isOwnPost: true,
-              moderationStatus: (res.post.moderationStatus.toLowerCase()) as ModerationStatus,
-            },
-            ...prev,
-          ]);
-          showToast(
-            res.heldForReview
-              ? 'Content matched restricted terms and was held for Admin Review.'
-              : newPost.isAnonymous
-                ? 'Published anonymously — identity hidden from students'
-                : 'Published to DLink!',
-            res.heldForReview ? 'warning' : 'success'
-          );
-        })
-        .catch((err) => showToast(err instanceof Error ? err.message : 'Failed to publish post', 'warning'));
+        });
+        const createdPost: CommunityPost = {
+          ...newPost,
+          id: res.post.id,
+          isOwnPost: true,
+          isSharedToCampus: res.post.isSharedToCampus ?? newPost.isSharedToCampus,
+          confessionTargetName: res.post.confessionTargetName ?? newPost.confessionTargetName,
+          tags: res.post.tags ?? newPost.tags,
+          moderationStatus: (res.post.moderationStatus.toLowerCase()) as ModerationStatus,
+        };
+        // Only add to global Home feed state if it is a global post or explicitly shared to Campus Feed
+        if (!createdPost.communityId || createdPost.isSharedToCampus) {
+          setPosts((prev) => [createdPost, ...prev]);
+        }
+        showToast(
+          res.heldForReview
+            ? 'Content matched restricted terms and was held for Admin Review.'
+            : 'Published',
+          res.heldForReview ? 'warning' : 'success'
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Failed to publish post';
+        showToast(msg, 'warning');
+        throw err;
+      }
       return;
     }
 
@@ -1449,11 +1764,7 @@ export function App() {
         'warning'
       );
     } else {
-      showToast(
-        newPost.isAnonymous
-          ? 'Published anonymously — identity hidden from students'
-          : 'Published to DLink!'
-      );
+      showToast('Published');
     }
   };
 
@@ -1497,13 +1808,13 @@ export function App() {
         .reportPost(post.id, reason)
         .then((res) => {
           setReports((prev) => [mapBackendReport(res.report), ...prev]);
-          showToast('Report submitted to Campus Moderation Queue', 'warning');
+          showToast('Reported', 'warning');
         })
         .catch((err) => showToast(err instanceof Error ? err.message : 'Report failed', 'warning'));
       return;
     }
 
-    showToast('Report submitted to Campus Moderation Queue', 'warning');
+    showToast('Reported', 'warning');
   };
 
   const handleBlockAuthor = (author: PublicAuthor) => {
@@ -1549,8 +1860,8 @@ export function App() {
           );
           showToast(
             res.membershipStatus === 'PENDING'
-              ? `Join request sent for ${targetComm.name}`
-              : `Joined ${targetComm.name}`,
+              ? 'Request sent'
+              : 'Joined',
             'info'
           );
           if (res.joined) {
@@ -1572,7 +1883,7 @@ export function App() {
           showToast(err instanceof Error ? err.message : 'Unable to join community', 'warning');
         });
     } else {
-      showToast(`Joined ${targetComm.name}`, 'info');
+      showToast('Joined', 'info');
     }
   };
 
@@ -1595,7 +1906,7 @@ export function App() {
       )
     );
     realtimeClient.leaveCommunity(communityId);
-    showToast(`Left ${targetComm.name}`, 'info');
+    showToast('Left', 'info');
   };
 
   const handleToggleJoinCommunity = (communityId: string) => {
@@ -1815,7 +2126,11 @@ export function App() {
   };
 
   if (checkingSession) {
-    return <p className="p-6 text-center text-sm text-slate-600">Checking your session...</p>;
+    return (
+      <div className="min-h-screen bg-[#F5F2EC]">
+        <TopLoadingBar isLoading />
+      </div>
+    );
   }
 
   if (activeSection === 'terms') {
@@ -1973,7 +2288,7 @@ export function App() {
       authStorage.setSession(res.token);
       const mapped = mapBackendUser(res.user);
       startSession(res.token, mapped);
-      showToast(`Signed in as ${mapped.displayName}`);
+      showToast('Logged in');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Google Sign-In failed', 'warning');
     }
@@ -1990,6 +2305,11 @@ export function App() {
           demoEnabled={demoEnabled}
           onEnterDemo={() => {
             setDemoActive(true);
+            try {
+              window.sessionStorage.setItem('dlink_demo_active', 'true');
+            } catch {
+              // ignore storage errors
+            }
             setSessionRole('student');
             setStoredUser({ ...CURRENT_USER, role: 'student', onboardingCompleted: true });
             setPosts(INITIAL_POSTS);
@@ -2004,7 +2324,7 @@ export function App() {
             setNotifications(INITIAL_NOTIFICATIONS);
             setReports(INITIAL_REPORTS);
             navigate('home', undefined, true);
-            showToast('Local development preview active — mock data only', 'info');
+            showToast('Dev preview', 'info');
           }}
         />
         <ToastBanner toast={toast} onDismiss={() => setToast(null)} />
@@ -2169,9 +2489,17 @@ export function App() {
   }
 
   return (
-    <AppLayout
+    <>
+      <TopLoadingBar isLoading={checkingSession || backendLoading} />
+      <AppLayout
       activeSection={activeSection}
-      onNavigate={(sec) => navigate(sec)}
+      onNavigate={(sec) => {
+        if (sec !== 'communities') {
+          activeChatIdRef.current = null;
+          setActiveCommunityChatId(null);
+        }
+        navigate(sec);
+      }}
       user={user}
       unreadNotifications={unreadNotifications}
       savedCount={savedCount}
@@ -2181,6 +2509,7 @@ export function App() {
       isDemoMode={demoActive && !hasBackendAuth()}
       adminMode={adminMode}
       onToggleAdminMode={() => setAdminMode((v) => !v)}
+      hideChrome={activeSection === 'communities' && Boolean(activeCommunityChatId)}
       onGoogleSignIn={handleGoogleSignIn}
       onSignOut={() => {
         if (hasBackendAuth()) {
@@ -2190,9 +2519,14 @@ export function App() {
         endSession();
         clearAllUserState();
         navigate('home', undefined, true);
-        showToast(demoActive ? 'Exited development preview' : 'Signed out', 'info');
+        showToast('Logged out', 'info');
       }}
     >
+      {backendError && (
+        <div className="mb-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+          Backend sync notice: {backendError}
+        </div>
+      )}
       <Suspense fallback={<PageFallback />}>
       {activeSection === 'home' && (
         <HomePage
@@ -2204,7 +2538,14 @@ export function App() {
           hasMore={hasMorePosts}
           isLoadingMore={loadingMorePosts}
           onLoadMore={loadMorePosts}
+          activeFilter={feedFilter}
           onFilterChange={handleFeedFilterChange}
+          activeTag={activeTagFilter}
+          onTagClick={(tag) => {
+            navigate('home');
+            handleTagFilterChange(tag);
+          }}
+          onClearTag={() => handleTagFilterChange(null)}
           onOpenComposer={openComposer}
           onAdminModeratePost={handleAdminModeratePost}
           onToggleLike={handleToggleLike}
@@ -2232,6 +2573,32 @@ export function App() {
             posts={visiblePosts}
             communities={communities}
             messages={communityMessages}
+            isLoading={backendLoading}
+            loadError={backendError}
+            unreadByCommunity={unreadByCommunity}
+            activeChatId={activeCommunityChatId}
+            activeDetailId={activeCommunityDetailId}
+            activeSegment={communitiesSegment}
+            onMarkChatRead={(communityId) => {
+              setUnreadByCommunity((prev) => {
+                if (!prev[communityId]) return prev;
+                const next = { ...prev };
+                delete next[communityId];
+                return next;
+              });
+            }}
+            onActiveChatChange={handleCommunityChatChange}
+            onActiveDetailChange={handleCommunityDetailChange}
+            onActiveSegmentChange={handleCommunitiesSegmentChange}
+            onLoadCommunityMessages={async (communityId) => {
+              if (!hasBackendAuth()) return;
+              const res = await apiClient.listCommunityMessages(communityId);
+              const mapped = res.messages.map(mapBackendMessage);
+              setCommunityMessages((prev) => {
+                const others = prev.filter((m) => m.communityId !== communityId);
+                return [...others, ...mapped];
+              });
+            }}
             onToggleJoinCommunity={handleToggleJoinCommunity}
             onJoinCommunity={handleJoinCommunity}
             onLeaveCommunity={handleLeaveCommunity}
@@ -3101,6 +3468,7 @@ export function App() {
 
       <ToastBanner toast={toast} onDismiss={() => setToast(null)} />
     </AppLayout>
+    </>
   );
 }
 

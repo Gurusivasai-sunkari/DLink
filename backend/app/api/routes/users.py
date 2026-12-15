@@ -619,7 +619,7 @@ def get_public_student_profile(
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    from app.api.routes.posts import _post_load_options, _serialize_post
+    from app.api.routes.posts import _apply_global_visibility_filter, _post_load_options, _serialize_post
 
     target = db.query(User).filter(User.id == user_id).first()
     if target is None or target.isSuspended:
@@ -640,21 +640,7 @@ def get_public_student_profile(
             Post.moderationStatus == ModerationStatus.PUBLISHED,
         )
     )
-    if auth.role not in {UserRole.ADMIN, UserRole.SUPER_ADMIN, UserRole.MODERATOR}:
-        joined_sub = select(CommunityMember.communityId).where(
-            CommunityMember.userId == auth.user_id,
-            CommunityMember.status == "JOINED",
-        )
-        public_comm_sub = select(Community.id).where(
-            Community.visibility == "PUBLIC",
-            Community.isActive.is_(True),
-            Community.isArchived.is_(False),
-        )
-        q = q.filter(
-            (Post.communityId.is_(None))
-            | (Post.communityId.in_(joined_sub))
-            | (Post.communityId.in_(public_comm_sub))
-        )
+    q = _apply_global_visibility_filter(q, auth)
 
     rows = (
         q.options(*_post_load_options())

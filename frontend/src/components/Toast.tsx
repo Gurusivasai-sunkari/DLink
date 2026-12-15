@@ -22,11 +22,11 @@ export const ToastBanner: React.FC<{
         : CheckCircle2;
 
   return (
-    <div className="pointer-events-none fixed bottom-24 left-4 right-28 md:bottom-6 md:left-1/2 md:right-auto md:-translate-x-1/2 md:w-full md:max-w-sm z-50 animate-fade-up">
+    <div className="pointer-events-none fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] left-1/2 -translate-x-1/2 w-max max-w-[calc(100vw-2rem)] md:bottom-6 md:max-w-sm z-50 animate-fade-up">
       <div
         onClick={onDismiss}
         className={cn(
-          'pointer-events-auto flex items-center gap-2.5 rounded-xl border px-4 py-3 text-sm font-medium shadow-lg cursor-pointer bg-white',
+          'pointer-events-auto flex items-center gap-2 rounded-full md:rounded-xl border px-3.5 py-2 md:px-4 md:py-2.5 text-xs md:text-sm font-medium shadow-md md:shadow-lg cursor-pointer bg-white/95 backdrop-blur-sm',
           toast.tone === 'warning'
             ? 'border-[#E9D7CE] text-[#8E593E]'
             : 'border-[#D5DFD7] text-[#20211F]'
@@ -34,11 +34,11 @@ export const ToastBanner: React.FC<{
       >
         <Icon
           className={cn(
-            'h-4 w-4 shrink-0',
+            'h-3.5 w-3.5 md:h-4 md:w-4 shrink-0',
             toast.tone === 'warning' ? 'text-[#A56F52]' : 'text-[#526457]'
           )}
         />
-        <span>{toast.text}</span>
+        <span className="truncate leading-snug">{toast.text}</span>
       </div>
     </div>
   );

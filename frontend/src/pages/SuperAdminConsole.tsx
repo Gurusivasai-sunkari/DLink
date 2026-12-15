@@ -4,6 +4,7 @@ import {
   BookX,
   ClipboardList,
   FileWarning,
+  Hash,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -24,6 +25,7 @@ import type {
   GovernanceOverview,
   ModerationKeyword,
   ModerationReport,
+  OfficialHashtag,
   PinkSlip,
   StaffAccount,
   UserAppeal,
@@ -43,6 +45,7 @@ type ConsoleModule =
   | 'reports'
   | 'staff'
   | 'dictionary'
+  | 'hashtags'
   | 'pink-slips'
   | 'appeals'
   | 'name-requests'
@@ -84,6 +87,7 @@ const NAV_ITEMS: { id: ConsoleModule; label: string; icon: React.ComponentType<{
   { id: 'reports', label: 'Reports & Escalations', icon: FileWarning },
   { id: 'staff', label: 'Admin & Mod Management', icon: UserCog },
   { id: 'dictionary', label: 'Restricted Dictionary', icon: BookX },
+  { id: 'hashtags', label: 'Official Hashtags', icon: Hash },
   { id: 'pink-slips', label: 'Pink Slips & Suspensions', icon: AlertTriangle },
   { id: 'appeals', label: 'Appeals', icon: Scale },
   { id: 'name-requests', label: 'Display Name Requests', icon: UserCheck },
@@ -181,21 +185,29 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
   // Audit filter
   const [auditFilter, setAuditFilter] = useState('');
 
+  // Official hashtags
+  const [hashtagsList, setHashtagsList] = useState<OfficialHashtag[]>([]);
+  const [newHashtagName, setNewHashtagName] = useState('');
+  const [editingHashtagId, setEditingHashtagId] = useState<string | null>(null);
+  const [editingHashtagName, setEditingHashtagName] = useState('');
+
   const loadGovernanceData = useCallback(async () => {
     if (!isBackendConfigured() || !authStorage.getToken()) return;
     try {
-      const [ov, st, ps, dn, gs] = await Promise.all([
+      const [ov, st, ps, dn, gs, ht] = await Promise.all([
         apiClient.getGovernanceOverview(),
         apiClient.listStaffAccounts(),
         apiClient.listPinkSlips(),
         apiClient.listAdminDisplayNameRequests(),
         apiClient.getGovernanceSettings(),
+        apiClient.listAdminHashtags(),
       ]);
       setOverview(ov);
       setStaffAccounts(st.staff);
       setPinkSlips(ps.pinkSlips);
       setNameRequests(dn.requests);
       setGovSettings(gs.settings);
+      setHashtagsList(ht.hashtags);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load governance data.');
     }
@@ -1026,6 +1038,238 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
                   ))}
                 </section>
               )}
+            </div>
+          )}
+
+          {/* 4B. OFFICIAL HASHTAGS MANAGEMENT */}
+          {activeModule === 'hashtags' && (
+            <div className="space-y-5">
+              <div>
+                <h1 className="font-display text-lg font-bold text-[#20211F]">Official Campus Hashtags</h1>
+                <p className="text-xs text-[#77766F]">
+                  Create, rename, activate, deactivate, or archive official hashtags. Active official hashtags appear as suggestions in the post composer.
+                </p>
+              </div>
+
+              <section className="rounded-2xl border border-[#E7E3DC] bg-white p-4">
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    const cleaned = newHashtagName.trim().replace(/^#/, '');
+                    if (!cleaned) return;
+                    setErrorMsg(null);
+                    try {
+                      const res = await apiClient.createOfficialHashtag(cleaned);
+                      setHashtagsList((prev) => {
+                        const without = prev.filter((h) => h.id !== res.hashtag.id);
+                        return [res.hashtag, ...without];
+                      });
+                      setNewHashtagName('');
+                      setFeedback(`Official hashtag #${res.hashtag.displayName} saved.`);
+                    } catch (err) {
+                      setErrorMsg(err instanceof Error ? err.message : 'Failed to create official hashtag.');
+                    }
+                  }}
+                  className="flex flex-wrap items-center gap-2"
+                >
+                  <input
+                    type="text"
+                    maxLength={60}
+                    value={newHashtagName}
+                    onChange={(e) => setNewHashtagName(e.target.value)}
+                    placeholder="e.g. Placements or CampusLife"
+                    className="flex-1 min-w-[200px] rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3.5 py-2 text-xs text-[#20211F] focus:border-[#20211F] focus:bg-white focus:outline-none"
+                    required
+                  />
+                  <button
+                    type="submit"
+                    className="rounded-xl bg-[#20211F] px-4 py-2 text-xs font-semibold text-white hover:bg-[#333532]"
+                  >
+                    Create Official Hashtag
+                  </button>
+                </form>
+              </section>
+
+              <section className="rounded-2xl border border-[#E7E3DC] bg-white p-4 space-y-2.5">
+                {hashtagsList.length === 0 ? (
+                  <p className="py-6 text-center text-xs text-[#77766F]">
+                    No hashtags recorded yet.
+                  </p>
+                ) : (
+                  hashtagsList.map((tag) => {
+                    const isEditing = editingHashtagId === tag.id;
+                    return (
+                      <div
+                        key={tag.id}
+                        className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E7E3DC] bg-[#F5F2EC]/50 px-3.5 py-2.5 text-xs"
+                      >
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          {isEditing ? (
+                            <form
+                              onSubmit={async (e) => {
+                                e.preventDefault();
+                                const cleaned = editingHashtagName.trim().replace(/^#/, '');
+                                if (!cleaned) return;
+                                try {
+                                  const res = await apiClient.updateOfficialHashtag(tag.id, {
+                                    displayName: cleaned,
+                                  });
+                                  setHashtagsList((prev) =>
+                                    prev.map((h) => (h.id === tag.id ? res.hashtag : h))
+                                  );
+                                  setEditingHashtagId(null);
+                                  setFeedback(`Updated hashtag to #${res.hashtag.displayName}.`);
+                                } catch (err) {
+                                  setErrorMsg(
+                                    err instanceof Error ? err.message : 'Failed to rename hashtag.'
+                                  );
+                                }
+                              }}
+                              className="flex items-center gap-2"
+                            >
+                              <input
+                                type="text"
+                                maxLength={60}
+                                value={editingHashtagName}
+                                onChange={(e) => setEditingHashtagName(e.target.value)}
+                                className="rounded-lg border border-[#E7E3DC] bg-white px-2.5 py-1 text-xs"
+                                required
+                              />
+                              <button
+                                type="submit"
+                                className="rounded-lg bg-[#20211F] px-2.5 py-1 text-[11px] font-semibold text-white"
+                              >
+                                Save
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setEditingHashtagId(null)}
+                                className="rounded-lg border border-[#E7E3DC] bg-white px-2.5 py-1 text-[11px]"
+                              >
+                                Cancel
+                              </button>
+                            </form>
+                          ) : (
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-bold text-[#20211F]">#{tag.displayName}</span>
+                              <span className="text-[11px] text-[#77766F]">slug: {tag.slug}</span>
+                              <span
+                                className={cn(
+                                  'rounded-full px-2 py-0.5 text-[10px] font-semibold',
+                                  tag.isOfficial
+                                    ? 'bg-[#EEF2FF] text-[#4338CA]'
+                                    : 'bg-slate-100 text-slate-600'
+                                )}
+                              >
+                                {tag.isOfficial ? 'Official' : 'Custom'}
+                              </span>
+                              <span
+                                className={cn(
+                                  'rounded-full px-2 py-0.5 text-[10px] font-semibold',
+                                  tag.status === 'ACTIVE'
+                                    ? 'bg-emerald-50 text-emerald-700'
+                                    : tag.status === 'INACTIVE'
+                                      ? 'bg-amber-50 text-amber-700'
+                                      : 'bg-slate-100 text-slate-600'
+                                )}
+                              >
+                                {tag.status}
+                              </span>
+                              <span className="text-[11px] text-[#55544E]">
+                                {tag.usageCount ?? 0} posts
+                              </span>
+                            </div>
+                          )}
+                        </div>
+
+                        {!isEditing && (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingHashtagId(tag.id);
+                                setEditingHashtagName(tag.displayName);
+                              }}
+                              className="rounded-lg border border-[#E7E3DC] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#20211F] hover:bg-slate-50"
+                            >
+                              Edit Name
+                            </button>
+                            {tag.status !== 'ACTIVE' && (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  try {
+                                    const res = await apiClient.updateOfficialHashtag(tag.id, {
+                                      status: 'ACTIVE',
+                                    });
+                                    setHashtagsList((prev) =>
+                                      prev.map((h) => (h.id === tag.id ? res.hashtag : h))
+                                    );
+                                    setFeedback(`Activated #${res.hashtag.displayName}.`);
+                                  } catch (err) {
+                                    setErrorMsg(
+                                      err instanceof Error ? err.message : 'Failed to activate hashtag.'
+                                    );
+                                  }
+                                }}
+                                className="rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-700"
+                              >
+                                Activate
+                              </button>
+                            )}
+                            {tag.status === 'ACTIVE' && (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  try {
+                                    const res = await apiClient.updateOfficialHashtag(tag.id, {
+                                      status: 'INACTIVE',
+                                    });
+                                    setHashtagsList((prev) =>
+                                      prev.map((h) => (h.id === tag.id ? res.hashtag : h))
+                                    );
+                                    setFeedback(`Deactivated #${res.hashtag.displayName}.`);
+                                  } catch (err) {
+                                    setErrorMsg(
+                                      err instanceof Error ? err.message : 'Failed to deactivate hashtag.'
+                                    );
+                                  }
+                                }}
+                                className="rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-800 hover:bg-amber-100"
+                              >
+                                Deactivate
+                              </button>
+                            )}
+                            {tag.status !== 'ARCHIVED' && (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  try {
+                                    const res = await apiClient.updateOfficialHashtag(tag.id, {
+                                      status: 'ARCHIVED',
+                                    });
+                                    setHashtagsList((prev) =>
+                                      prev.map((h) => (h.id === tag.id ? res.hashtag : h))
+                                    );
+                                    setFeedback(`Archived #${res.hashtag.displayName}.`);
+                                  } catch (err) {
+                                    setErrorMsg(
+                                      err instanceof Error ? err.message : 'Failed to archive hashtag.'
+                                    );
+                                  }
+                                }}
+                                className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-50"
+                              >
+                                Archive
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })
+                )}
+              </section>
             </div>
           )}
 

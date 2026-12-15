@@ -1,5 +1,5 @@
 import React from 'react';
-import { ChevronDown, Eye, EyeOff, ShieldCheck, VenetianMask } from 'lucide-react';
+import { ChevronDown, Eye, ShieldCheck, VenetianMask } from 'lucide-react';
 import type { PublicAuthor } from '../../types';
 import { cn } from '../../utils/cn';
 
@@ -35,16 +35,18 @@ export const AuthorIdentity: React.FC<AuthorIdentityProps> = ({
           <VenetianMask className={compact ? 'h-3.5 w-3.5' : 'h-4 w-4'} />
         </div>
         <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-sm font-semibold tracking-tight text-[#20211F]">
-              Anonymous Student
+          <div className="flex items-center gap-1.5">
+            <span className="truncate whitespace-nowrap text-sm font-semibold tracking-tight text-[#20211F]">
+              Anonymous S...
             </span>
-            <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-[#55544E] border border-slate-200/80">
-              <EyeOff className="h-2.5 w-2.5 text-[#526457]" />
-              Hidden
-            </span>
+            <ShieldCheck
+              className="h-3.5 w-3.5 shrink-0 text-[#52525B]"
+              aria-label="Campus verified"
+            />
           </div>
-          <p className="text-xs text-[#77766F]">Campus Verified • {timestamp}</p>
+          <p className="truncate whitespace-nowrap text-[12px] text-[#71717A]">
+            {timestamp}
+          </p>
         </div>
       </div>
     );

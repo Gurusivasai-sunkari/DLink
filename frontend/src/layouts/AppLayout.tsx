@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
 import {
   Bell,
@@ -16,6 +16,8 @@ import { DLinkLogo } from '../components/DLinkLogo';
 import GooeySearch from '../components/ui/GooeySearch';
 import { GlassProfileMenu } from '../components/ui/GlassProfileMenu';
 import { isPureAdminRole, isSuperAdminRole } from '../features/auth/roleAccess';
+import { useKeyboardOpen } from '../hooks/useKeyboardOpen';
+import { useScrollNavVisibility } from '../hooks/useScrollNavVisibility';
 import { cn } from '../utils/cn';
 
 interface PrimaryNavItem {
@@ -49,6 +51,7 @@ interface AppLayoutProps {
   onSignOut?: () => void;
   adminMode?: boolean;
   onToggleAdminMode?: () => void;
+  hideChrome?: boolean;
   children: React.ReactNode;
 }
 
@@ -101,6 +104,13 @@ function computeFunZoneUnseenCount(isDemoMode: boolean): number {
   }
 }
 
+const ScrollNavVisibilityContext = createContext<boolean>(true);
+
+/** Reads the shared AppLayout scroll-aware navigation visibility without adding a second scroll listener. */
+export function useSharedNavVisible(): boolean {
+  return useContext(ScrollNavVisibilityContext);
+}
+
 export const AppLayout: React.FC<AppLayoutProps> = ({
   activeSection,
   onNavigate,
@@ -115,6 +125,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
   onSignOut,
   adminMode = false,
   onToggleAdminMode,
+  hideChrome = false,
   children,
 }) => {
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
@@ -124,6 +135,11 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
   );
   const [funZoneUnseen, setFunZoneUnseen] = useState(() =>
     computeFunZoneUnseenCount(isDemoMode)
+  );
+  const isKeyboardOpen = useKeyboardOpen();
+  const isNavVisible = useScrollNavVisibility(
+    hideChrome || isKeyboardOpen,
+    activeSection
   );
 
   useEffect(() => {
@@ -188,10 +204,23 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
           ? 'Fun Zone'
           : null;
 
+  if (hideChrome) {
+    return (
+      <div className="min-h-screen overflow-x-clip bg-[#F8FAFC] text-[#0F172A]">
+        {children}
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen flex flex-col overflow-x-clip bg-[radial-gradient(circle_at_10%_8%,#F5F3FF_0%,transparent_45%),radial-gradient(circle_at_90%_14%,#FFF8F3_0%,transparent_45%),#F8FAFC] text-[#0F172A]">
       {/* Sticky Frosted Glass Top Header */}
-      <header className="sticky top-0 z-30 border-b border-slate-100 bg-white/85 backdrop-blur-md">
+      <header
+        className={cn(
+          'sticky top-0 z-30 border-b border-slate-100 bg-white/85 backdrop-blur-md will-change-transform transition-transform duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none',
+          isNavVisible ? 'translate-y-0' : '-translate-y-full pointer-events-none'
+        )}
+      >
         <div className="relative mx-auto flex h-14 max-w-5xl items-center justify-between gap-2 px-3 sm:px-4">
           {/* Left: Circular 'D' logo (mobile) / DLinkLogo (md+) + Contextual GooeySearch */}
           <div className="z-10 flex min-w-0 items-center gap-2">
@@ -475,14 +504,23 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
 
         {/* Central Feed / Workspace */}
         <main className="min-w-0 flex-1 max-w-2xl mx-auto lg:mx-0">
-          {children}
+          <ScrollNavVisibilityContext.Provider value={isNavVisible}>
+            {children}
+          </ScrollNavVisibilityContext.Provider>
         </main>
       </div>
 
       {/* Mobile-First Floating White Bottom Navigation */}
       <nav
         aria-label="Mobile Bottom Navigation"
-        className="fixed bottom-0 inset-x-0 z-30 border-t border-slate-100 bg-white/95 backdrop-blur-md shadow-[0_-4px_20px_-4px_rgba(99,102,241,0.08)] lg:hidden"
+        className={cn(
+          'fixed bottom-0 inset-x-0 z-30 border-t border-slate-100 bg-white/95 backdrop-blur-md shadow-[0_-4px_20px_-4px_rgba(99,102,241,0.08)] lg:hidden will-change-transform transition-transform duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none',
+          isKeyboardOpen
+            ? 'hidden'
+            : isNavVisible
+              ? 'translate-y-0'
+              : 'translate-y-full pointer-events-none'
+        )}
       >
         <div className="mx-auto grid max-w-md grid-cols-4 h-16 px-1">
           {PRIMARY_NAV.map((item) => {

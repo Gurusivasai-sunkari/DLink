@@ -12,8 +12,15 @@ if (import.meta.env.PROD && !import.meta.env.VITE_API_URL?.trim()) {
   throw new Error('VITE_API_URL is required in production.');
 }
 
-const AUTH_TOKEN_KEY = 'dlink_token';
-const LEGACY_AUTH_TOKEN_KEY = 'dlink_auth_token';
+const AUTH_TOKEN_KEY = 'dlink_auth_token';
+const LEGACY_AUTH_TOKEN_KEY = 'dlink_token';
+
+// Remove any editable role left by earlier versions; role is always fetched from the server.
+try {
+  window.localStorage.removeItem('dlink_auth_role');
+} catch {
+  // Ignore storage errors
+}
 
 export function isDemoModeEnabled(): boolean {
   return Boolean(import.meta.env.DEV && import.meta.env.VITE_ENABLE_DEMO_MODE === 'true');
@@ -25,19 +32,21 @@ export function isLocalDevHost(): boolean {
   return host === 'localhost' || host === '127.0.0.1';
 }
 
-// Persist JWT across page reloads and tabs using localStorage.
+// Persist bearer token across browser restarts until expiration or explicit logout.
 export const authStorage = {
   getToken(): string | null {
     try {
-      const token = window.localStorage.getItem(AUTH_TOKEN_KEY);
+      const token =
+        window.localStorage.getItem(AUTH_TOKEN_KEY) ??
+        window.sessionStorage.getItem(AUTH_TOKEN_KEY);
       if (token) return token;
 
-      // Migrate any token stored under the legacy sessionStorage key.
       const legacy =
-        window.localStorage.getItem(LEGACY_AUTH_TOKEN_KEY) ||
+        window.localStorage.getItem(LEGACY_AUTH_TOKEN_KEY) ??
         window.sessionStorage.getItem(LEGACY_AUTH_TOKEN_KEY);
       if (legacy) {
         window.localStorage.setItem(AUTH_TOKEN_KEY, legacy);
+        window.sessionStorage.setItem(AUTH_TOKEN_KEY, legacy);
         window.localStorage.removeItem(LEGACY_AUTH_TOKEN_KEY);
         window.sessionStorage.removeItem(LEGACY_AUTH_TOKEN_KEY);
         return legacy;
@@ -50,6 +59,7 @@ export const authStorage = {
   setSession(token: string) {
     try {
       window.localStorage.setItem(AUTH_TOKEN_KEY, token);
+      window.sessionStorage.setItem(AUTH_TOKEN_KEY, token);
       window.localStorage.removeItem(LEGACY_AUTH_TOKEN_KEY);
       window.sessionStorage.removeItem(LEGACY_AUTH_TOKEN_KEY);
     } catch {

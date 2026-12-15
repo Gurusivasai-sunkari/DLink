@@ -304,7 +304,7 @@ def test_full_student_anonymous_and_admin_e2e_workflows(e2e_db, monkeypatch: pyt
     anon = client.post(
         "/api/posts",
         headers=s_headers,
-        json={"category": "Confession", "content": "Anonymous post with e2ebanned term", "isAnonymous": True},
+        json={"category": "Confession", "confessionTargetName": "Campus Peer", "content": "Anonymous post with e2ebanned term", "isAnonymous": True},
     )
     assert anon.status_code == 201
     anon_id = anon.json()["post"]["id"]

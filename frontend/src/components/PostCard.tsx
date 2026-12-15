@@ -167,9 +167,9 @@ const CommentNode: React.FC<CommentNodeProps> = ({
               isReplyingHere
                 ? null
                 : {
-                    parentCommentId: comment.id,
-                    replyToAuthor: commentAuthorLabel,
-                  }
+                  parentCommentId: comment.id,
+                  replyToAuthor: commentAuthorLabel,
+                }
             )
           }
           className="inline-flex items-center gap-1 py-0.5 hover:text-[#526457] transition"
@@ -193,9 +193,8 @@ const CommentNode: React.FC<CommentNodeProps> = ({
             <span>
               {repliesExpanded
                 ? 'Hide replies'
-                : `View ${visibleReplies.length} ${
-                    visibleReplies.length === 1 ? 'reply' : 'replies'
-                  }`}
+                : `View ${visibleReplies.length} ${visibleReplies.length === 1 ? 'reply' : 'replies'
+                }`}
             </span>
             <ChevronDown
               className={cn(
@@ -326,6 +325,7 @@ interface PostCardProps {
   onReportPost: (post: CommunityPost) => void;
   onBlockAuthor?: (author: PublicAuthor) => void;
   onAuthorClick?: (author: PublicAuthor) => void;
+  onTagClick?: (tag: string) => void;
   onOpenDetail?: (postId: string) => void;
   isFeedPreview?: boolean;
   defaultCommentsOpen?: boolean;
@@ -352,6 +352,7 @@ export const PostCard: React.FC<PostCardProps> = ({
   onReportPost,
   onBlockAuthor,
   onAuthorClick,
+  onTagClick,
   onOpenDetail,
   isFeedPreview = false,
   defaultCommentsOpen = false,
@@ -618,6 +619,13 @@ export const PostCard: React.FC<PostCardProps> = ({
                 onClick={canOpenDetail ? () => onOpenDetail!(post.id) : undefined}
                 className={canOpenDetail ? 'cursor-pointer space-y-2' : 'space-y-2'}
               >
+                {post.category === 'confession' && post.confessionTargetName && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="inline-flex items-center rounded-full border border-[#E7E3DC] bg-white px-2.5 py-0.5 text-[11px] font-medium text-[#55544E]">
+                      About: {post.confessionTargetName}
+                    </span>
+                  </div>
+                )}
                 {post.title && (
                   <h3 className="font-display text-[15px] sm:text-base font-bold leading-snug text-[#20211F]">
                     {post.title}
@@ -750,14 +758,26 @@ export const PostCard: React.FC<PostCardProps> = ({
           {/* Tags */}
           {post.tags.length > 0 && (
             <div className="flex flex-wrap gap-1.5 pt-0.5">
-              {post.tags.map((tag) => (
-                <span
-                  key={tag}
-                  className="rounded-md bg-[#EDE8DF] px-2 py-0.5 text-[11px] font-medium text-[#55544E]"
-                >
-                  #{tag.replace(/^#/, '')}
-                </span>
-              ))}
+              {post.tags.map((tag) => {
+                const cleanLabel = tag.replace(/^#/, '');
+                return onTagClick ? (
+                  <button
+                    key={tag}
+                    type="button"
+                    onClick={() => onTagClick(cleanLabel)}
+                    className="rounded-md bg-[#EDE8DF] px-2 py-0.5 text-[11px] font-medium text-[#55544E] transition hover:bg-[#E2DBD0] hover:text-[#20211F] cursor-pointer"
+                  >
+                    #{cleanLabel}
+                  </button>
+                ) : (
+                  <span
+                    key={tag}
+                    className="rounded-md bg-[#EDE8DF] px-2 py-0.5 text-[11px] font-medium text-[#55544E]"
+                  >
+                    #{cleanLabel}
+                  </span>
+                );
+              })}
             </div>
           )}
         </div>

@@ -130,6 +130,8 @@ export function mapBackendPost(raw: any, currentUserId?: string): CommunityPost 
     moderationStatus: ((raw.moderationStatus || 'PUBLISHED').toLowerCase()) as ModerationStatus,
     reportedBy: [],
     isAnnouncement: Boolean(raw.isAnnouncement),
+    isSharedToCampus: Boolean(raw.isSharedToCampus),
+    confessionTargetName: raw.confessionTargetName || undefined,
   };
 }
 
@@ -170,6 +172,7 @@ export function mapBackendMessage(raw: any): CommunityMessage {
     moderationStatus: ((raw.moderationStatus || 'PUBLISHED').toLowerCase()) as ModerationStatus,
     reportedBy: [],
     timestamp: formatTimeLabel(raw.createdAt),
+    createdAtMs: raw.createdAt ? Date.parse(raw.createdAt) || Date.now() : Date.now(),
   };
 }
 

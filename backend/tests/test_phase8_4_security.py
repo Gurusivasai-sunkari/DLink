@@ -176,7 +176,7 @@ def test_anonymous_identity_and_pii_never_exposed_in_student_apis(p84_db):
     post_res = client.post(
         "/api/posts",
         headers=h_author,
-        json={"category": "confession", "isAnonymous": True, "content": "Anonymous confession text"},
+        json={"category": "confession", "confessionTargetName": "Library Peer", "isAnonymous": True, "content": "Anonymous confession text"},
     )
     assert post_res.status_code == 201
     post_id = post_res.json()["post"]["id"]

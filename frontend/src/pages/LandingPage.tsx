@@ -36,13 +36,13 @@ export const LandingPage: React.FC<LandingPageProps> = ({
 
   const { scrollYProgress: stackingProgress } = useScroll({
     target: stackingSectionRef,
-    offset: ['start 85%', 'end 20%'],
+    offset: ['start 85%', 'end 25%'],
   });
 
   const pageBackground = useTransform(
     stackingProgress,
-    [0, 0.04, 0.09, 0.86, 0.94, 1],
-    ['#0A0A0A', '#18181B', '#E4E4E7', '#E4E4E7', '#18181B', '#0A0A0A']
+    [0, 0.06, 0.14, 0.86, 0.94, 1],
+    ['#0A0A0A', '#27272A', '#F4F4F5', '#F4F4F5', '#27272A', '#0A0A0A']
   );
 
   const openAuthModal = (mode: 'get-started' | 'sign-in') => {
@@ -68,16 +68,27 @@ export const LandingPage: React.FC<LandingPageProps> = ({
     }
   };
 
+  React.useEffect(() => {
+    const prevHtmlBg = document.documentElement.style.backgroundColor;
+    const prevBodyBg = document.body.style.backgroundColor;
+    document.documentElement.style.backgroundColor = '#0A0A0A';
+    document.body.style.backgroundColor = '#0A0A0A';
+    return () => {
+      document.documentElement.style.backgroundColor = prevHtmlBg;
+      document.body.style.backgroundColor = prevBodyBg;
+    };
+  }, []);
+
   return (
-    <div className="min-h-screen text-[#FFFFFF] flex flex-col relative overflow-x-clip bg-transparent">
+    <div className="min-h-[100dvh] bg-transparent text-[#FFFFFF] flex flex-col relative overflow-x-clip">
       <motion.div
         aria-hidden="true"
-        className="fixed inset-0 -z-10 pointer-events-none"
+        className="fixed inset-0 z-0 pointer-events-none"
         style={{ backgroundColor: pageBackground }}
       />
       <CustomCursor />
       {/* Top-Left Brand Pill (Pinned to True Top-Left Corner) */}
-      <div className="fixed top-5 left-6 z-50 inline-flex items-center gap-2.5 rounded-full border border-white/[0.18] bg-[#0A0A0A]/80 px-3.5 py-1.5 backdrop-blur-md shadow-[0_8px_24px_-8px_rgba(0,0,0,0.45)]">
+      <div className="fixed top-5 left-6 z-50 inline-flex items-center gap-2.5 rounded-full border border-white/15 bg-[#18181B]/85 px-3.5 py-1.5 backdrop-blur-md shadow-[0_8px_24px_-8px_rgba(0,0,0,0.45)]">
         <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-white/[0.1] border border-white/[0.18]">
           <svg
             width="13"
@@ -105,15 +116,15 @@ export const LandingPage: React.FC<LandingPageProps> = ({
       <button
         type="button"
         onClick={() => handleEntryAction('sign-in')}
-        className="fixed top-5 right-6 z-50 inline-flex items-center gap-1.5 rounded-full border border-white/[0.18] bg-[#0A0A0A]/80 px-4 py-2 text-xs font-medium text-white backdrop-blur-md shadow-[0_8px_24px_-8px_rgba(0,0,0,0.45)] transition hover:border-white/35 hover:bg-[#141417]/90 cursor-pointer"
+        className="fixed top-5 right-6 z-50 inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-[#18181B]/85 px-4 py-2 text-xs font-medium text-white backdrop-blur-md shadow-[0_8px_24px_-8px_rgba(0,0,0,0.45)] transition hover:border-white/35 hover:bg-[#18181B] cursor-pointer"
       >
         <LogIn className="h-3.5 w-3.5 text-[#D4D4D8]" />
         Sign In
       </button>
 
       {/* Full-Viewport Centered Hero Section */}
-      <main className="flex-1">
-        <section className="relative z-20 pointer-events-auto min-h-screen flex flex-col justify-between pt-28 pb-12 px-4 sm:px-6 text-center">
+      <main className="relative z-10 flex-1 bg-transparent">
+        <section className="relative z-20 pointer-events-auto min-h-[100dvh] flex flex-col justify-between pt-28 pb-12 px-4 sm:px-6 text-center">
           {/* Subtle Monochrome Radial Depth */}
           <div
             aria-hidden="true"
@@ -183,7 +194,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         {/* Dedicated Second Section — Our Features + 8-Card WebGL2 DustCarousel */}
         <section
           id="features"
-          className="w-full bg-transparent flex flex-col items-center justify-center pt-16 pb-0 px-4 overflow-hidden"
+          className="min-h-[100dvh] w-full bg-transparent flex flex-col items-center justify-center pt-16 pb-0 px-4 overflow-hidden"
         >
           <p className="text-xs font-semibold uppercase tracking-[0.2em] text-[#8E8E93] mb-3 text-center">
             OUR FEATURES
@@ -228,7 +239,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         />
       </main>
 
-      <footer className="border-t border-white/10 bg-[#0B0B0D] px-4 py-6 text-center text-xs text-[#A1A1AA] space-y-1.5">
+      <footer className="relative z-10 border-t border-white/10 bg-[#0B0B0D] px-4 py-6 text-center text-xs text-[#A1A1AA] space-y-1.5">
         <p>
           By continuing, you agree to our{' '}
           <a

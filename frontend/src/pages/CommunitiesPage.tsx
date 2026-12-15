@@ -1,15 +1,11 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import {
   ArrowLeft,
-  CornerDownLeft,
-  FileText,
-  Flag,
-  ImagePlus,
+  Compass,
   Megaphone,
-  MoreVertical,
-  Paperclip,
+  MessageCircle,
   Plus,
-  Send,
   Users,
 } from 'lucide-react';
 import type {
@@ -25,19 +21,20 @@ import type {
 import { isAdminRole } from '../features/auth/roleAccess';
 import { PostCard } from '../components/PostCard';
 import { apiClient, isBackendConfigured } from '../services/api';
-import { PrivateMediaImage } from '../components/PrivateMediaImage';
+import { mapBackendPost } from '../services/mappers';
 import { authStorage } from '../features/auth/mockAuth';
-import { IdentitySelectorPill } from '../features/anonymous-system/IdentityBadge';
 import BouncingDotTabs from '../components/ui/BouncingDotTabs';
 import CommunityGlideToolbar from '../components/ui/CommunityGlideToolbar';
 import { GooeyLeaveConfirm } from '../components/ui/GooeyLeaveConfirm';
+import { CommunityChatView } from '../components/chat/CommunityChatView';
+import { CommunityAvatar } from '../components/chat/CommunityAvatar';
 import { cn } from '../utils/cn';
 
-type DirectoryFilter = 'joined' | Community['category'];
-type DetailTab = 'posts' | 'announcements' | 'chat' | 'about' | 'members';
+type MainSegment = 'communities' | 'chats';
+type DirectoryFilter = 'department' | 'hostel' | 'club' | 'interest';
+type DetailTab = 'posts' | 'announcements' | 'about' | 'members';
 
-const DIRECTORY_PILLS: { id: DirectoryFilter; label: string }[] = [
-  { id: 'joined', label: 'Joined' },
+const EXPLORE_PILLS: { id: DirectoryFilter; label: string }[] = [
   { id: 'department', label: 'Departments' },
   { id: 'hostel', label: 'Hostels' },
   { id: 'club', label: 'Clubs' },
@@ -51,14 +48,23 @@ const CATEGORY_TAG_LABEL: Record<Community['category'], string> = {
   interest: 'Interest',
 };
 
-const QUICK_EMOJIS = ['👍', '🔥', '❤️', '😂'];
-
 interface CommunitiesPageProps {
   user: UserProfile;
   searchQuery?: string;
   posts: CommunityPost[];
   communities: Community[];
   messages: CommunityMessage[];
+  isLoading?: boolean;
+  loadError?: string | null;
+  unreadByCommunity?: Record<string, number>;
+  activeChatId?: string | null;
+  activeDetailId?: string | null;
+  activeSegment?: MainSegment;
+  onMarkChatRead?: (communityId: string) => void;
+  onActiveChatChange?: (communityId: string | null) => void;
+  onActiveDetailChange?: (communityId: string | null) => void;
+  onActiveSegmentChange?: (segment: MainSegment) => void;
+  onLoadCommunityMessages?: (communityId: string) => Promise<void>;
   onToggleJoinCommunity: (communityId: string) => void;
   onJoinCommunity?: (communityId: string) => void;
   onLeaveCommunity?: (communityId: string) => Promise<void> | void;
@@ -109,6 +115,17 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
   posts,
   communities,
   messages,
+  isLoading = false,
+  loadError = null,
+  unreadByCommunity = {},
+  activeChatId: controlledChatId,
+  activeDetailId: controlledDetailId,
+  activeSegment: controlledSegment,
+  onMarkChatRead,
+  onActiveChatChange,
+  onActiveDetailChange,
+  onActiveSegmentChange,
+  onLoadCommunityMessages,
   onToggleJoinCommunity,
   onJoinCommunity,
   onLeaveCommunity,
@@ -132,41 +149,108 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
   onBlockAuthor,
   onAuthorClick,
 }) => {
-  const [dirFilter, setDirFilter] = useState<DirectoryFilter>('joined');
-  const [activeCommunityId, setActiveCommunityId] = useState<string | null>(null);
+  const [internalSegment, setInternalSegment] = useState<MainSegment>(() => {
+    if (controlledSegment) return controlledSegment;
+    try {
+      const saved = sessionStorage.getItem('dlink_communities_segment');
+      return saved === 'chats' ? 'chats' : 'communities';
+    } catch {
+      return 'communities';
+    }
+  });
+  const segment = controlledSegment ?? internalSegment;
+  const setSegment = useCallback(
+    (next: MainSegment) => {
+      setInternalSegment(next);
+      onActiveSegmentChange?.(next);
+      try {
+        sessionStorage.setItem('dlink_communities_segment', next);
+      } catch {
+        // ignore storage errors
+      }
+    },
+    [onActiveSegmentChange]
+  );
+  const [showExplore, setShowExplore] = useState(false);
+  const [exploreCategory, setExploreCategory] = useState<DirectoryFilter>('department');
+
+  const [internalDetailId, setInternalDetailId] = useState<string | null>(null);
+  const activeCommunityId =
+    controlledDetailId !== undefined ? controlledDetailId : internalDetailId;
+  const setActiveCommunityId = useCallback(
+    (nextId: string | null) => {
+      if (controlledDetailId === undefined) {
+        setInternalDetailId(nextId);
+      }
+      onActiveDetailChange?.(nextId);
+    },
+    [controlledDetailId, onActiveDetailChange]
+  );
+  const [internalChatId, setInternalChatId] = useState<string | null>(null);
+  const activeChatId =
+    controlledChatId !== undefined ? controlledChatId : internalChatId;
+  const savedScrollYRef = useRef<number>(0);
+  const prevChatIdRef = useRef<string | null>(null);
+  const loadedChatIdsRef = useRef<Set<string>>(new Set());
+  const loadedDetailIdRef = useRef<string | null>(null);
   const [detailTab, setDetailTab] = useState<DetailTab>('posts');
   const [detailData, setDetailData] = useState<Community | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
 
-  // Group chat composer state
-  const [chatText, setChatText] = useState('');
-  const [chatAnon, setChatAnon] = useState(user.defaultAnonymous);
-  const [replyTarget, setReplyTarget] = useState<CommunityMessage['replyTo'] | undefined>(
-    undefined
-  );
-  const [attachedFile, setAttachedFile] = useState('');
-  const [attachedImage, setAttachedImage] = useState('');
-  const [chatUploadError, setChatUploadError] = useState<string | null>(null);
-  const [openMenuMsgId, setOpenMenuMsgId] = useState<string | null>(null);
+  const [loadingChatId, setLoadingChatId] = useState<string | null>(null);
+  const [chatLoadError, setChatLoadError] = useState<string | null>(null);
+  const prefersReducedMotion = useReducedMotion();
 
   const isStaff = isAdminRole(user.role);
 
-  const baseActiveCommunity = activeCommunityId
-    ? communities.find((c) => c.id === activeCommunityId) ?? null
-    : null;
-  const activeCommunity =
-    detailData && baseActiveCommunity && detailData.id === baseActiveCommunity.id
-      ? { ...baseActiveCommunity, ...detailData }
-      : baseActiveCommunity;
+  const setActiveChat = useCallback(
+    (nextId: string | null) => {
+      if (controlledChatId === undefined) {
+        setInternalChatId(nextId);
+      }
+      onActiveChatChange?.(nextId);
+    },
+    [controlledChatId, onActiveChatChange]
+  );
 
-  const openCommunityDetail = (comm: Community) => {
-    setActiveCommunityId(comm.id);
-    setDetailTab('posts');
-    setDetailError(null);
-    setDetailData(null);
+  useEffect(() => {
+    if (prevChatIdRef.current && !activeChatId) {
+      const targetY = savedScrollYRef.current;
+      requestAnimationFrame(() => {
+        window.scrollTo({ top: targetY, behavior: 'auto' });
+      });
+    }
+    prevChatIdRef.current = activeChatId;
+  }, [activeChatId]);
+
+  // Ensure messages load on refresh/deep-link when activeChatId is restored
+  useEffect(() => {
+    if (!activeChatId || !onLoadCommunityMessages) return;
+    if (loadedChatIdsRef.current.has(activeChatId)) return;
+    loadedChatIdsRef.current.add(activeChatId);
+    onMarkChatRead?.(activeChatId);
+    setLoadingChatId(activeChatId);
+    Promise.resolve(onLoadCommunityMessages(activeChatId))
+      .catch((err) => {
+        setChatLoadError(
+          err instanceof Error ? err.message : 'Unable to load chat messages.'
+        );
+      })
+      .finally(() => setLoadingChatId(null));
+  }, [activeChatId, onLoadCommunityMessages, onMarkChatRead]);
+
+  // Ensure community details load on refresh/deep-link when activeCommunityId is restored
+  useEffect(() => {
+    if (!activeCommunityId) {
+      loadedDetailIdRef.current = null;
+      return;
+    }
+    if (loadedDetailIdRef.current === activeCommunityId) return;
+    loadedDetailIdRef.current = activeCommunityId;
     if (isBackendConfigured() && authStorage.getToken()) {
+      setDetailError(null);
       apiClient
-        .getCommunity(comm.id)
+        .getCommunity(activeCommunityId)
         .then((res) => setDetailData(res.community))
         .catch((err) => {
           setDetailError(
@@ -174,7 +258,71 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
           );
         });
     }
-  };
+  }, [activeCommunityId]);
+
+  const joinedCommunities = useMemo(
+    () =>
+      communities
+        .filter((c) => c.isJoined)
+        .sort((a, b) => a.name.localeCompare(b.name)),
+    [communities]
+  );
+
+  const totalUnread = useMemo(
+    () =>
+      joinedCommunities.reduce(
+        (sum, c) => sum + (unreadByCommunity[c.id] ?? 0),
+        0
+      ),
+    [joinedCommunities, unreadByCommunity]
+  );
+
+  const openCommunityDetail = useCallback(
+    (comm: Community) => {
+      if (activeChatId) {
+        setActiveChat(null);
+      }
+      setActiveCommunityId(comm.id);
+      setDetailTab('posts');
+      setDetailError(null);
+      setDetailData(null);
+      if (isBackendConfigured() && authStorage.getToken()) {
+        apiClient
+          .getCommunity(comm.id)
+          .then((res) => setDetailData(res.community))
+          .catch((err) => {
+            setDetailError(
+              err instanceof Error ? err.message : 'Unable to load community details.'
+            );
+          });
+      }
+    },
+    [activeChatId, setActiveChat]
+  );
+
+  const openDedicatedChat = useCallback(
+    (communityId: string) => {
+      if (!activeChatId) {
+        savedScrollYRef.current = window.scrollY;
+      }
+      setActiveCommunityId(null);
+      setActiveChat(communityId);
+      setSegment('chats');
+      setChatLoadError(null);
+      onMarkChatRead?.(communityId);
+      if (onLoadCommunityMessages) {
+        setLoadingChatId(communityId);
+        Promise.resolve(onLoadCommunityMessages(communityId))
+          .catch((err) => {
+            setChatLoadError(
+              err instanceof Error ? err.message : 'Unable to load chat messages.'
+            );
+          })
+          .finally(() => setLoadingChatId(null));
+      }
+    },
+    [activeChatId, onLoadCommunityMessages, onMarkChatRead, setActiveChat]
+  );
 
   const handleJoinAction = (comm: Community) => {
     if (comm.membershipStatus === 'PENDING' || comm.isJoined) return;
@@ -185,89 +333,84 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
     }
   };
 
-  const filteredDirectory = communities
-    .filter((c) => {
-      if (dirFilter === 'joined') return c.isJoined;
-      return c.category === dirFilter;
-    })
-    .filter((c) => {
-      const q = searchQuery.trim().toLowerCase();
-      if (!q) return true;
-      return (
-        c.name.toLowerCase().includes(q) ||
-        c.description.toLowerCase().includes(q) ||
-        c.category.toLowerCase().includes(q) ||
-        CATEGORY_TAG_LABEL[c.category].toLowerCase().includes(q)
-      );
-    })
-    .sort((a, b) => {
-      if (dirFilter === 'joined') return a.name.localeCompare(b.name);
-      if (b.memberCount !== a.memberCount) return b.memberCount - a.memberCount;
-      return a.name.localeCompare(b.name);
-    });
+  // Dedicated Chat View
+  const activeChatCommunity = activeChatId
+    ? communities.find((c) => c.id === activeChatId) ?? null
+    : null;
 
-  // Dedicated Community Page View
+  if (activeChatCommunity) {
+    const visibleAllMessages = messages.filter((m) => {
+      if (isStaff) return m.moderationStatus !== 'removed';
+      return m.moderationStatus === 'published' && m.reportedBy.length < 2;
+    });
+    const chatMessages = visibleAllMessages.filter(
+      (m) => m.communityId === activeChatCommunity.id
+    );
+
+    return (
+      <CommunityChatView
+        community={activeChatCommunity}
+        joinedCommunities={joinedCommunities}
+        messages={chatMessages}
+        allMessages={visibleAllMessages}
+        unreadByCommunity={unreadByCommunity}
+        loadingMessages={loadingChatId === activeChatCommunity.id}
+        loadError={chatLoadError}
+        user={user}
+        isStaff={isStaff}
+        onBack={() => setActiveChat(null)}
+        onSwitchCommunity={(nextId) => openDedicatedChat(nextId)}
+        onToggleJoinCommunity={onToggleJoinCommunity}
+        onSendMessage={onSendCommunityMessage}
+        onReactMessage={onReactCommunityMessage}
+        onReportMessage={onReportCommunityMessage}
+        onDeleteMessage={onDeleteCommunityMessage}
+      />
+    );
+  }
+
+  // Dedicated Community Details View (Posts, Announcements, About, Members — NO embedded chat)
+  const baseActiveCommunity = activeCommunityId
+    ? communities.find((c) => c.id === activeCommunityId) ?? null
+    : null;
+  const activeCommunity =
+    detailData && baseActiveCommunity && detailData.id === baseActiveCommunity.id
+      ? { ...baseActiveCommunity, ...detailData }
+      : baseActiveCommunity;
+
   if (activeCommunity) {
-    const communityPosts = posts
-      .filter((p) => p.communityId === activeCommunity.id)
+    const hasBackend = isBackendConfigured() && Boolean(authStorage.getToken());
+    const backendDetailPosts: CommunityPost[] =
+      hasBackend && detailData && detailData.id === activeCommunity.id
+        ? [
+            ...(((detailData as any).posts ?? []) as any[]),
+            ...(((detailData as any).announcements ?? []) as any[]),
+          ].map((raw) => mapBackendPost(raw, user.id))
+        : [];
+
+    const fallbackLocalPosts = posts.filter((p) => p.communityId === activeCommunity.id);
+    const mergedById = new Map<string, CommunityPost>();
+    for (const p of hasBackend ? backendDetailPosts : fallbackLocalPosts) {
+      mergedById.set(p.id, p);
+    }
+    if (hasBackend) {
+      for (const p of fallbackLocalPosts) {
+        if (!mergedById.has(p.id)) mergedById.set(p.id, p);
+      }
+    }
+
+    const allCommunityPosts = Array.from(mergedById.values())
+      .filter((p) => !p.isArchived)
       .filter((p) =>
         isStaff ? p.moderationStatus !== 'removed' : p.moderationStatus === 'published'
       )
       .sort((a, b) => b.createdAtMs - a.createdAtMs);
 
-    const announcementPosts = communityPosts.filter((p) => p.isAnnouncement);
-
-    const communityMessages = messages.filter((m) => {
-      if (m.communityId !== activeCommunity.id) return false;
-      if (isStaff) return m.moderationStatus !== 'removed';
-      return m.moderationStatus === 'published' && m.reportedBy.length < 2;
-    });
-
-    const handleChatImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-      const file = e.target.files?.[0];
-      e.target.value = '';
-      if (!file) return;
-      setChatUploadError(null);
-      if (isBackendConfigured() && authStorage.getToken()) {
-        try {
-          const res = await apiClient.uploadFileDirectToR2(file, 'chat_attachment');
-          setAttachedImage(res.media.accessUrl || res.media.publicUrl || '');
-        } catch (err) {
-          setChatUploadError(
-            err instanceof Error
-              ? err.message
-              : 'Image upload failed. Please wait a moment and try again.'
-          );
-        }
-        return;
-      }
-      const reader = new FileReader();
-      reader.onload = () => {
-        if (typeof reader.result === 'string') setAttachedImage(reader.result);
-      };
-      reader.readAsDataURL(file);
-    };
-
-    const handleSendChat = (e: React.FormEvent) => {
-      e.preventDefault();
-      if (!chatText.trim() && !attachedFile && !attachedImage) return;
-      onSendCommunityMessage(
-        activeCommunity.id,
-        chatText.trim() || (attachedFile ? `Shared ${attachedFile}` : 'Shared an image'),
-        chatAnon,
-        replyTarget,
-        attachedFile || undefined,
-        attachedImage || undefined
-      );
-      setChatText('');
-      setReplyTarget(undefined);
-      setAttachedFile('');
-      setAttachedImage('');
-    };
+    const communityPosts = allCommunityPosts.filter((p) => !p.isAnnouncement);
+    const announcementPosts = allCommunityPosts.filter((p) => p.isAnnouncement);
 
     return (
       <div className="space-y-4">
-        {/* Community Cover & Identity */}
         <section className="overflow-hidden rounded-2xl border border-[#E7E3DC] bg-white shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
           <div
             className={cn(
@@ -275,19 +418,36 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
               activeCommunity.coverGradient || 'from-[#526457] to-[#3B82F6]'
             )}
           >
-            <button
-              type="button"
-              onClick={() => {
-                setActiveCommunityId(null);
-                setOpenMenuMsgId(null);
-              }}
-              className="absolute top-4 left-4 z-20 flex h-[38px] w-[38px] items-center justify-center rounded-full bg-white/95 text-[#20211F] shadow-xs hover:bg-white transition cursor-pointer"
-              aria-label="Back to Communities"
-            >
-              <ArrowLeft className="h-4 w-4" />
-            </button>
+            <div className="absolute top-4 left-4 z-20 flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setActiveCommunityId(null)}
+                className="flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-full bg-white/95 text-[#20211F] shadow-xs hover:bg-white transition cursor-pointer"
+                aria-label="Back to Communities"
+              >
+                <ArrowLeft className="h-4 w-4" />
+              </button>
 
-            <div className="absolute top-3.5 right-4 z-20 flex items-center justify-end">
+              {activeCommunity.isJoined && (
+                <button
+                  type="button"
+                  onClick={() => openDedicatedChat(activeCommunity.id)}
+                  aria-label="Open community chat"
+                  className="inline-flex h-[38px] shrink-0 items-center gap-1.5 rounded-full bg-white/95 px-3 text-xs font-semibold text-[#18181B] shadow-xs hover:bg-white transition cursor-pointer whitespace-nowrap"
+                >
+                  <MessageCircle className="h-3.5 w-3.5 shrink-0 text-[#3F4E42]" />
+                  <span>Open Chat</span>
+                  {(unreadByCommunity[activeCommunity.id] ?? 0) > 0 && (
+                    <span className="rounded-full bg-[#3F4E42] px-1.5 py-0.5 text-[10px] font-bold leading-none text-white">
+                      {unreadByCommunity[activeCommunity.id]}
+                    </span>
+                  )}
+                </button>
+              )}
+            </div>
+
+            <div className="absolute top-4 right-4 z-20 flex items-center gap-2">
+
               {activeCommunity.isJoined ? (
                 <GooeyLeaveConfirm
                   communityName={activeCommunity.name}
@@ -348,7 +508,6 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
               </div>
             )}
 
-            {/* Community Tabs */}
             <div className="mt-4 border-t border-slate-100 pt-3">
               <CommunityGlideToolbar
                 activeId={detailTab}
@@ -360,7 +519,6 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
                     label: `Announcements (${announcementPosts.length})`,
                     badge: announcementPosts.length > 0,
                   },
-                  { id: 'chat', label: `Chat (${communityMessages.length})` },
                   { id: 'about', label: 'About' },
                   { id: 'members', label: `Members (${activeCommunity.memberCount})` },
                 ]}
@@ -369,7 +527,6 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
           </div>
         </section>
 
-        {/* Posts Tab */}
         {detailTab === 'posts' && (
           <div className="space-y-3.5">
             <button
@@ -398,7 +555,7 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
                   No posts in {activeCommunity.name} yet.
                 </p>
                 <p className="mt-1 text-xs text-[#77766F]">
-                  Start a discussion or jump into Group Chat!
+                  Start a discussion or open Chats to message members.
                 </p>
               </div>
             ) : (
@@ -430,7 +587,6 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
           </div>
         )}
 
-        {/* Announcements Tab */}
         {detailTab === 'announcements' && (
           <div className="space-y-3">
             {announcementPosts.length === 0 ? (
@@ -466,314 +622,6 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
           </div>
         )}
 
-        {/* Group Chat Tab */}
-        {detailTab === 'chat' && (
-          <div className="rounded-2xl border border-[#E7E3DC] bg-white overflow-hidden flex flex-col">
-            <div className="border-b border-slate-100 bg-[#F5F2EC] px-4 py-2.5 flex items-center justify-between text-[11px] text-[#77766F]">
-              <span>Group Channel • Public & anonymous peers</span>
-              <span className="font-semibold text-[#526457]">Live Group Chat</span>
-            </div>
-
-            <div className="space-y-3 p-4 max-h-[55vh] overflow-y-auto">
-              {communityMessages.length === 0 ? (
-                <p className="py-10 text-center text-xs text-[#77766F]">
-                  No messages yet. Say hello to {activeCommunity.name}!
-                </p>
-              ) : (
-                communityMessages.map((msg) => {
-                  const isMine = msg.author?.id === user.id && !msg.isAnonymous;
-                  const alreadyReported = msg.reportedBy.includes(user.id);
-
-                  return (
-                    <div
-                      key={msg.id}
-                      className={cn(
-                        'flex gap-2.5',
-                        isMine ? 'flex-row-reverse' : 'flex-row'
-                      )}
-                    >
-                      <span
-                        className={cn(
-                          'flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[11px] font-bold mt-0.5',
-                          msg.isAnonymous || !msg.author
-                            ? 'bg-slate-900 text-blue-100'
-                            : msg.author.avatarColor
-                        )}
-                      >
-                        {msg.isAnonymous || !msg.author ? '?' : msg.author.initials}
-                      </span>
-
-                      <div
-                        className={cn(
-                          'max-w-[82%] rounded-2xl border p-3 space-y-2',
-                          isMine
-                            ? 'border-blue-200/80 bg-[#EDF1EE]'
-                            : 'border-[#E7E3DC] bg-[#F5F2EC]'
-                        )}
-                      >
-                        <div className="flex items-center justify-between gap-3">
-                          <div className="flex items-center gap-1.5 min-w-0">
-                            <span className="truncate text-xs font-semibold text-[#20211F]">
-                              {msg.isAnonymous || !msg.author
-                                ? 'Anonymous Student'
-                                : msg.author.displayName}
-                            </span>
-                            <span className="text-[10px] text-[#77766F] shrink-0">
-                              {msg.timestamp}
-                            </span>
-                          </div>
-
-                          <div className="flex items-center gap-0.5 relative shrink-0">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setReplyTarget({
-                                  id: msg.id,
-                                  authorLabel:
-                                    msg.isAnonymous || !msg.author
-                                      ? 'Anonymous Student'
-                                      : msg.author.displayName,
-                                  text: msg.text.slice(0, 70),
-                                })
-                              }
-                              className="rounded-lg p-1 text-[#77766F] hover:bg-white hover:text-[#526457] transition"
-                              aria-label="Reply to message"
-                            >
-                              <CornerDownLeft className="h-3.5 w-3.5" />
-                            </button>
-
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setOpenMenuMsgId(openMenuMsgId === msg.id ? null : msg.id)
-                              }
-                              className="rounded-lg p-1 text-[#77766F] hover:bg-white hover:text-[#20211F] transition"
-                              aria-label="Message options"
-                            >
-                              <MoreVertical className="h-3.5 w-3.5" />
-                            </button>
-
-                            {openMenuMsgId === msg.id && (
-                              <div
-                                className="absolute right-0 top-7 w-44 rounded-xl border border-[#E7E3DC] bg-white p-1 shadow-lg z-20"
-                                onMouseLeave={() => setOpenMenuMsgId(null)}
-                              >
-                                <button
-                                  type="button"
-                                  disabled={alreadyReported}
-                                  onClick={() => {
-                                    setOpenMenuMsgId(null);
-                                    onReportCommunityMessage(msg);
-                                  }}
-                                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-rose-600 hover:bg-rose-50 disabled:opacity-50"
-                                >
-                                  <Flag className="h-3.5 w-3.5" />
-                                  {alreadyReported ? 'Reported' : 'Report Message'}
-                                </button>
-                                {isStaff && onDeleteCommunityMessage && (
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setOpenMenuMsgId(null);
-                                      onDeleteCommunityMessage(msg.id);
-                                    }}
-                                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
-                                  >
-                                    Remove (Moderator)
-                                  </button>
-                                )}
-                              </div>
-                            )}
-                          </div>
-                        </div>
-
-                        {msg.replyTo && (
-                          <div className="rounded-xl border-l-2 border-[#526457] bg-white px-2.5 py-1.5 text-[11px] text-[#55544E]">
-                            <span className="font-semibold text-[#20211F]">
-                              {msg.replyTo.authorLabel}:
-                            </span>{' '}
-                            {msg.replyTo.text}
-                          </div>
-                        )}
-
-                        <p className="text-xs sm:text-sm leading-relaxed text-[#20211F]">
-                          {msg.text}
-                        </p>
-
-                        {msg.imageUrl && (
-                          <PrivateMediaImage
-                            src={msg.imageUrl}
-                            alt="Chat attachment"
-                            variant="feed"
-                            className="max-h-48 w-full rounded-xl object-cover border border-[#E7E3DC]"
-                          />
-                        )}
-
-                        {msg.fileName && (
-                          <div className="flex items-center gap-2 rounded-xl border border-[#E7E3DC] bg-white px-3 py-2 text-xs">
-                            <FileText className="h-4 w-4 text-[#526457] shrink-0" />
-                            <span className="truncate font-medium text-[#20211F]">
-                              {msg.fileName}
-                            </span>
-                          </div>
-                        )}
-
-                        <div className="flex flex-wrap gap-1 pt-0.5">
-                          {QUICK_EMOJIS.map((emoji) => {
-                            const count = msg.reactions[emoji] ?? 0;
-                            return (
-                              <button
-                                key={emoji}
-                                type="button"
-                                onClick={() => onReactCommunityMessage(msg.id, emoji)}
-                                className={cn(
-                                  'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] transition',
-                                  count > 0
-                                    ? 'border-blue-200 bg-white font-semibold text-[#526457]'
-                                    : 'border-[#E7E3DC] bg-white/70 text-[#77766F] hover:border-slate-300'
-                                )}
-                              >
-                                <span>{emoji}</span>
-                                {count > 0 && <span>{count}</span>}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })
-              )}
-            </div>
-
-            {!activeCommunity.isJoined ? (
-              <div className="border-t border-[#E7E3DC] bg-[#F5F2EC] p-4 flex flex-col sm:flex-row items-center justify-between gap-3">
-                <p className="text-xs text-[#55544E]">
-                  Join <strong>{activeCommunity.name}</strong> to participate in group chat.
-                </p>
-                <button
-                  type="button"
-                  onClick={() => onToggleJoinCommunity(activeCommunity.id)}
-                  className="shrink-0 rounded-xl bg-[#526457] px-4 py-2 text-xs font-semibold text-white hover:bg-[#435348]"
-                >
-                  Join Community
-                </button>
-              </div>
-            ) : (
-              <form
-                onSubmit={handleSendChat}
-                className="border-t border-[#E7E3DC] bg-white p-3.5 space-y-2.5"
-              >
-              {replyTarget && (
-                <div className="flex items-center justify-between gap-2 rounded-xl border border-blue-200 bg-[#EDF1EE] px-3 py-1.5 text-[11px] text-[#526457]">
-                  <span className="truncate">
-                    Replying to <strong>{replyTarget.authorLabel}</strong>: {replyTarget.text}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setReplyTarget(undefined)}
-                    className="font-semibold hover:underline shrink-0"
-                  >
-                    Cancel
-                  </button>
-                </div>
-              )}
-
-              {chatUploadError && (
-                <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-[11px] text-rose-700">
-                  {chatUploadError}
-                </div>
-              )}
-
-              {(attachedFile || attachedImage) && (
-                <div className="flex flex-wrap gap-2 text-[11px]">
-                  {attachedFile && (
-                    <span className="inline-flex items-center gap-1.5 rounded-full border border-[#E7E3DC] bg-[#F5F2EC] px-2.5 py-1 font-medium">
-                      <Paperclip className="h-3 w-3 text-[#526457]" />
-                      {attachedFile}
-                      <button
-                        type="button"
-                        onClick={() => setAttachedFile('')}
-                        className="text-rose-600 font-bold ml-1"
-                      >
-                        ×
-                      </button>
-                    </span>
-                  )}
-                  {attachedImage && (
-                    <span className="inline-flex items-center gap-1.5 rounded-full border border-[#E7E3DC] bg-[#F5F2EC] px-2.5 py-1 font-medium">
-                      <ImagePlus className="h-3 w-3 text-[#526457]" />
-                      Image attached
-                      <button
-                        type="button"
-                        onClick={() => setAttachedImage('')}
-                        className="text-rose-600 font-bold ml-1"
-                      >
-                        ×
-                      </button>
-                    </span>
-                  )}
-                </div>
-              )}
-
-              <div className="flex items-center gap-2">
-                <input
-                  type="text"
-                  value={chatText}
-                  onChange={(e) => setChatText(e.target.value)}
-                  placeholder={`Message ${activeCommunity.name}...`}
-                  className="flex-1 rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3.5 py-2 text-xs text-[#20211F] placeholder:text-[#77766F] focus:border-[#526457] focus:bg-white focus:outline-none"
-                />
-                <label
-                  className="cursor-pointer rounded-xl border border-[#E7E3DC] p-2 text-[#77766F] hover:bg-slate-50 hover:text-[#526457]"
-                  title="Attach image"
-                >
-                  <ImagePlus className="h-4 w-4" />
-                  <input
-                    type="file"
-                    accept="image/*"
-                    onChange={handleChatImageUpload}
-                    className="hidden"
-                  />
-                </label>
-                <label
-                  className="cursor-pointer rounded-xl border border-[#E7E3DC] p-2 text-[#77766F] hover:bg-slate-50 hover:text-[#526457]"
-                  title="Attach file"
-                >
-                  <Paperclip className="h-4 w-4" />
-                  <input
-                    type="file"
-                    onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      if (f) setAttachedFile(f.name);
-                      e.target.value = '';
-                    }}
-                    className="hidden"
-                  />
-                </label>
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <IdentitySelectorPill
-                  displayName={user.displayName}
-                  isAnonymous={chatAnon}
-                  onChange={setChatAnon}
-                />
-                <button
-                  type="submit"
-                  disabled={!chatText.trim() && !attachedFile && !attachedImage}
-                  className="inline-flex items-center gap-1.5 rounded-full bg-[#526457] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#435348] disabled:opacity-40 transition"
-                >
-                  <Send className="h-3.5 w-3.5" />
-                  Send
-                </button>
-              </div>
-            </form>
-            )}
-          </div>
-        )}
-
-        {/* About Tab */}
         {detailTab === 'about' && (
           <div className="rounded-2xl border border-[#E7E3DC] bg-white p-5 space-y-4">
             {activeCommunity.purpose && (
@@ -826,7 +674,6 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
           </div>
         )}
 
-        {/* Members & Moderators Tab */}
         {detailTab === 'members' && (
           <div className="rounded-2xl border border-[#E7E3DC] bg-white p-5 space-y-3">
             <h2 className="font-display text-sm font-bold text-[#20211F]">
@@ -881,7 +728,69 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
     );
   }
 
-  const renderCommunityCard = (comm: Community) => (
+  // Search filter helper
+  const q = searchQuery.trim().toLowerCase();
+  const matchesQuery = (c: Community) =>
+    !q ||
+    c.name.toLowerCase().includes(q) ||
+    c.description.toLowerCase().includes(q) ||
+    c.category.toLowerCase().includes(q) ||
+    CATEGORY_TAG_LABEL[c.category].toLowerCase().includes(q);
+
+  const visibleJoined = joinedCommunities.filter(matchesQuery);
+  const exploreList = communities
+    .filter((c) => c.category === exploreCategory)
+    .filter(matchesQuery)
+    .sort((a, b) => b.memberCount - a.memberCount || a.name.localeCompare(b.name));
+
+  // Build unified Chats conversation list sorted by latest message
+  const conversations = joinedCommunities
+    .filter(matchesQuery)
+    .map((comm) => {
+      const commMsgs = messages.filter((m) => {
+        if (m.communityId !== comm.id) return false;
+        if (isStaff) return m.moderationStatus !== 'removed';
+        return m.moderationStatus === 'published' && m.reportedBy.length < 2;
+      });
+      const lastMsg = commMsgs[commMsgs.length - 1];
+      const unread = unreadByCommunity[comm.id] ?? 0;
+      return {
+        community: comm,
+        lastMsg,
+        lastTimeMs: lastMsg?.createdAtMs ?? 0,
+        unread,
+      };
+    })
+    .sort((a, b) => {
+      if (b.lastTimeMs !== a.lastTimeMs) return b.lastTimeMs - a.lastTimeMs;
+      return a.community.name.localeCompare(b.community.name);
+    });
+
+  const renderJoinedCard = (comm: Community) => {
+    const unread = unreadByCommunity[comm.id] ?? 0;
+    return (
+      <button
+        key={comm.id}
+        type="button"
+        onClick={() => openCommunityDetail(comm)}
+        className="flex w-full items-center justify-between gap-3 rounded-2xl border border-[#E7E3DC] bg-white px-4 py-3 text-left shadow-[0_1px_2px_rgba(15,23,42,0.03)] transition hover:border-slate-300 cursor-pointer"
+      >
+        <div className="flex min-w-0 flex-1 items-center gap-3">
+          <CommunityAvatar community={comm} size="md" />
+          <h3 className="truncate font-display text-sm sm:text-[15px] font-bold text-[#18181B]">
+            {comm.name}
+          </h3>
+        </div>
+        {unread > 0 && (
+          <span className="shrink-0 rounded-full bg-[#3F4E42] px-2 py-0.5 text-[10px] font-bold text-white">
+            {unread > 99 ? '99+' : unread}
+          </span>
+        )}
+      </button>
+    );
+  };
+
+  const renderExploreCard = (comm: Community) => (
     <div
       key={comm.id}
       onClick={() => openCommunityDetail(comm)}
@@ -907,18 +816,14 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
         </h3>
         <p className="mt-1 text-xs text-[#55544E] line-clamp-2">{comm.description}</p>
       </div>
-
-      <div
-        className="flex shrink-0 items-center"
-        onClick={(e) => e.stopPropagation()}
-      >
+      <div className="flex shrink-0 items-center" onClick={(e) => e.stopPropagation()}>
         {comm.isJoined ? (
           <span className="rounded-full border border-[#D4DDD7] bg-[#EDF1EE] px-3 py-1.5 text-xs font-semibold text-[#3F4E42]">
             Joined
           </span>
         ) : comm.membershipStatus === 'PENDING' ? (
           <span className="rounded-full border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-700">
-            Request Pending
+            Pending
           </span>
         ) : (
           <button
@@ -933,95 +838,258 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
     </div>
   );
 
-  // Community Directory View
   return (
     <div className="space-y-4 overflow-x-hidden">
-      <div className="flex items-center justify-between gap-2 px-4 pt-1 pb-2">
-        <div className="min-w-0 flex-1 overflow-x-auto no-scrollbar">
-          <div className="min-w-[420px]">
-            <BouncingDotTabs
-              labels={DIRECTORY_PILLS.map((p) => p.label)}
-              activeIndex={Math.max(
-                0,
-                DIRECTORY_PILLS.findIndex((p) => p.id === dirFilter)
-              )}
-              onChange={(idx) => {
-                const chosen = DIRECTORY_PILLS[idx];
-                if (chosen) setDirFilter(chosen.id);
-              }}
-              background="transparent"
-              activeColor="#18181B"
-              inactiveColor="#71717A"
-              dotColor="#3F4E42"
-              size={8}
-              arc={32}
-              font={{
-                fontFamily: '"Inter", system-ui, sans-serif',
-                fontWeight: 600,
-                fontSize: 13.5,
-                letterSpacing: '-0.01em',
-                lineHeight: '1.2em',
-              }}
-              advanced={{
-                wordGap: 18,
-                dotGap: 6,
-                dotLead: 4,
-                dotYOffset: 0,
-                rowY: 50,
-                minArc: 14,
-                stretch: 28,
-                takeoffSquash: 15,
-                landSquash: 20,
-              }}
-            />
-          </div>
+      {/* Top Segmented Switcher: Communities | Chats */}
+      <div className="flex items-center justify-between gap-2 px-1">
+        <div
+          role="tablist"
+          aria-label="Communities and Chats"
+          className="relative inline-flex rounded-full border border-black/[0.08] bg-[#F5F3EE] p-1"
+        >
+          {(['communities', 'chats'] as MainSegment[]).map((tab) => {
+            const active = segment === tab;
+            return (
+              <button
+                key={tab}
+                role="tab"
+                type="button"
+                aria-selected={active}
+                onClick={() => {
+                  setSegment(tab);
+                  if (tab === 'chats') setShowExplore(false);
+                }}
+                className={cn(
+                  'relative z-10 inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs sm:text-[13px] font-semibold transition-colors cursor-pointer',
+                  active ? 'text-white' : 'text-[#52525B] hover:text-[#18181B]'
+                )}
+              >
+                {active && (
+                  <motion.span
+                    layoutId="communities-main-segment"
+                    transition={
+                      prefersReducedMotion
+                        ? { duration: 0 }
+                        : { type: 'spring', stiffness: 460, damping: 34 }
+                    }
+                    className="absolute inset-0 -z-10 rounded-full bg-[#3F4E42]"
+                  />
+                )}
+                <span>{tab === 'communities' ? 'Communities' : 'Chats'}</span>
+                {tab === 'chats' && totalUnread > 0 && (
+                  <span
+                    className={cn(
+                      'rounded-full px-1.5 py-0.5 text-[10px] font-bold leading-none',
+                      active
+                        ? 'bg-white/20 text-white'
+                        : 'bg-[#3F4E42] text-white'
+                    )}
+                  >
+                    {totalUnread > 99 ? '99+' : totalUnread}
+                  </span>
+                )}
+              </button>
+            );
+          })}
         </div>
+
+        {segment === 'communities' && (
+          <button
+            type="button"
+            onClick={() => setShowExplore((v) => !v)}
+            className={cn(
+              'inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition cursor-pointer',
+              showExplore
+                ? 'border-[#3F4E42] bg-[#EDF1EE] text-[#3F4E42]'
+                : 'border-black/[0.08] bg-white text-[#52525B] hover:text-[#18181B]'
+            )}
+          >
+            <Compass className="h-3.5 w-3.5" />
+            <span>{showExplore ? 'My Joined' : 'Discover'}</span>
+          </button>
+        )}
       </div>
 
-      {filteredDirectory.length > 0 ? (
-        <section className="space-y-2.5">
-          <h2 className="px-1 text-xs font-bold uppercase tracking-wider text-[#77766F]">
-            {dirFilter === 'joined'
-              ? `Joined (${filteredDirectory.length})`
-              : `${DIRECTORY_PILLS.find((p) => p.id === dirFilter)?.label ?? ''} • Sorted by Members`}
-          </h2>
-          <div className="space-y-2.5">{filteredDirectory.map(renderCommunityCard)}</div>
-        </section>
-      ) : dirFilter === 'joined' ? (
-        <div className="rounded-2xl border border-[#E7E3DC] bg-white p-8 text-center space-y-3">
-          <p className="text-sm font-semibold text-[#20211F]">
-            You haven&apos;t joined any communities yet.
-          </p>
-          <p className="text-xs text-[#77766F]">
-            Explore Departments, Hostels, Clubs, or Interests to connect with your peers.
-          </p>
-          <div className="flex flex-wrap justify-center gap-2 pt-1">
-            <button
-              type="button"
-              onClick={() => setDirFilter('department')}
-              className="rounded-full bg-[#3F4E42] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#324035] transition cursor-pointer"
-            >
-              Explore Departments
-            </button>
-            <button
-              type="button"
-              onClick={() => setDirFilter('club')}
-              className="rounded-full border border-[#E7E3DC] bg-[#F5F2EC] px-4 py-1.5 text-xs font-semibold text-[#20211F] hover:bg-[#EAE5DC] transition cursor-pointer"
-            >
-              Browse Clubs
-            </button>
-          </div>
-        </div>
-      ) : (
-        <div className="rounded-2xl border border-[#E7E3DC] bg-white p-8 text-center">
-          <p className="text-sm font-semibold text-[#20211F]">
-            No communities in this category yet.
-          </p>
-          <p className="mt-1 text-xs text-[#77766F]">
-            Portal administrators create and publish official campus communities.
-          </p>
-        </div>
-      )}
+      <AnimatePresence mode="wait" initial={false}>
+        {segment === 'communities' ? (
+          <motion.div
+            key={showExplore ? 'explore-view' : 'communities-view'}
+            initial={prefersReducedMotion ? { opacity: 1 } : { opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: -4 }}
+            transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+            className="space-y-3"
+          >
+            {showExplore ? (
+              <>
+                <div className="min-w-0 overflow-x-auto no-scrollbar px-2">
+                  <div className="min-w-[340px]">
+                    <BouncingDotTabs
+                      labels={EXPLORE_PILLS.map((p) => p.label)}
+                      activeIndex={Math.max(
+                        0,
+                        EXPLORE_PILLS.findIndex((p) => p.id === exploreCategory)
+                      )}
+                      onChange={(idx) => {
+                        const chosen = EXPLORE_PILLS[idx];
+                        if (chosen) setExploreCategory(chosen.id);
+                      }}
+                      background="transparent"
+                      activeColor="#18181B"
+                      inactiveColor="#71717A"
+                      dotColor="#3F4E42"
+                      size={8}
+                      arc={30}
+                    />
+                  </div>
+                </div>
+                {exploreList.length > 0 ? (
+                  <div className="space-y-2.5">{exploreList.map(renderExploreCard)}</div>
+                ) : (
+                  <div className="rounded-2xl border border-[#E7E3DC] bg-white p-8 text-center">
+                    <p className="text-sm font-semibold text-[#20211F]">
+                      No communities in this category yet.
+                    </p>
+                  </div>
+                )}
+              </>
+            ) : isLoading && joinedCommunities.length === 0 ? (
+              <div className="space-y-2.5" aria-label="Loading communities">
+                <div className="h-20 rounded-2xl border border-[#E7E3DC] bg-white shimmer" />
+                <div className="h-16 rounded-2xl border border-[#E7E3DC] bg-white shimmer" />
+              </div>
+            ) : loadError && joinedCommunities.length === 0 ? null : visibleJoined.length > 0 ? (
+              <section className="space-y-2.5">
+                <h2 className="px-1 text-xs font-bold uppercase tracking-wider text-[#77766F]">
+                  Joined ({visibleJoined.length})
+                </h2>
+                <div className="space-y-2.5">{visibleJoined.map(renderJoinedCard)}</div>
+              </section>
+            ) : joinedCommunities.length === 0 ? (
+              <div className="rounded-2xl border border-[#E7E3DC] bg-[#FAF9F6] p-4 space-y-2">
+                <p className="font-display text-sm font-bold text-[#18181B]">
+                  Find your campus communities
+                </p>
+                <p className="text-xs leading-relaxed text-[#52525B]">
+                  Explore departments, hostels, clubs and interests in Discover. Join the communities that matter to you.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setShowExplore(true)}
+                  className="inline-flex items-center gap-1 pt-0.5 text-xs font-semibold text-[#3F4E42] hover:underline cursor-pointer"
+                >
+                  <span>Explore Discover →</span>
+                </button>
+              </div>
+            ) : (
+              <div className="rounded-2xl border border-[#E7E3DC] bg-white p-6 text-center">
+                <p className="text-xs font-medium text-[#71717A]">
+                  No joined communities match your search.
+                </p>
+              </div>
+            )}
+          </motion.div>
+        ) : (
+          <motion.div
+            key="chats-view"
+            initial={prefersReducedMotion ? { opacity: 1 } : { opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: -4 }}
+            transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+            className="space-y-2.5"
+          >
+            {conversations.length === 0 ? (
+              <div className="rounded-2xl border border-[#E7E3DC] bg-white p-8 text-center space-y-3">
+                <MessageCircle className="mx-auto h-7 w-7 text-[#77766F]" />
+                <p className="text-sm font-semibold text-[#20211F]">
+                  No community chats yet
+                </p>
+                <p className="text-xs text-[#77766F]">
+                  Join a community to start chatting with your campus peers.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSegment('communities');
+                    setShowExplore(true);
+                  }}
+                  className="rounded-full bg-[#3F4E42] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#324035] transition cursor-pointer"
+                >
+                  Discover Communities
+                </button>
+              </div>
+            ) : (
+              conversations.map(({ community, lastMsg, unread }) => {
+                const previewAuthor = lastMsg
+                  ? lastMsg.isAnonymous || !lastMsg.author
+                    ? 'Anonymous'
+                    : lastMsg.author.id === user.id
+                      ? 'You'
+                      : lastMsg.author.displayName
+                  : null;
+                const previewText = lastMsg
+                  ? `${previewAuthor}: ${lastMsg.text}`
+                  : null;
+
+                return (
+                  <button
+                    key={community.id}
+                    type="button"
+                    onClick={() => openDedicatedChat(community.id)}
+                    className="flex w-full items-center gap-3 rounded-2xl border border-[#E7E3DC] bg-white px-4 py-3 text-left shadow-[0_1px_2px_rgba(15,23,42,0.03)] transition hover:border-slate-300 cursor-pointer"
+                  >
+                    <CommunityAvatar
+                      community={community}
+                      size="md"
+                      layoutId={
+                        prefersReducedMotion ? undefined : `chat-avatar-${community.id}`
+                      }
+                    />
+
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <motion.h3
+                          layoutId={
+                            prefersReducedMotion ? undefined : `chat-title-${community.id}`
+                          }
+                          className="truncate font-display text-sm sm:text-[15px] font-bold text-[#18181B]"
+                        >
+                          {community.name}
+                        </motion.h3>
+                        {lastMsg && (
+                          <span className="shrink-0 text-[11px] text-[#71717A]">
+                            {lastMsg.timestamp}
+                          </span>
+                        )}
+                      </div>
+
+                      {(previewText || unread > 0) && (
+                        <div className="mt-0.5 flex items-center justify-between gap-2">
+                          <p
+                            className={cn(
+                              'truncate text-xs',
+                              unread > 0
+                                ? 'font-semibold text-[#18181B]'
+                                : 'text-[#71717A]'
+                            )}
+                          >
+                            {previewText ?? ''}
+                          </p>
+                          {unread > 0 && (
+                            <span className="shrink-0 rounded-full bg-[#3F4E42] px-2 py-0.5 text-[10px] font-bold text-white">
+                              {unread > 99 ? '99+' : unread}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </button>
+                );
+              })
+            )}
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 };

@@ -874,12 +874,12 @@ export const StickyStackingShowcase: React.FC<StickyStackingShowcaseProps> = ({
 
   const { scrollYProgress: sectionProgress } = useScroll({
     target: sectionRef,
-    offset: ['start 85%', 'end 20%'],
+    offset: ['start 85%', 'end 25%'],
   });
 
   const headerTextColor = useTransform(
     sectionProgress,
-    [0, 0.04, 0.09, 0.86, 0.94, 1],
+    [0, 0.06, 0.14, 0.86, 0.94, 1],
     prefersReducedMotion
       ? ['#0A0A0A', '#0A0A0A', '#0A0A0A', '#0A0A0A', '#0A0A0A', '#0A0A0A']
       : ['#FFFFFF', '#A1A1AA', '#0A0A0A', '#0A0A0A', '#A1A1AA', '#FFFFFF']
@@ -887,7 +887,7 @@ export const StickyStackingShowcase: React.FC<StickyStackingShowcaseProps> = ({
 
   const headerSubColor = useTransform(
     sectionProgress,
-    [0, 0.04, 0.09, 0.86, 0.94, 1],
+    [0, 0.06, 0.14, 0.86, 0.94, 1],
     prefersReducedMotion
       ? ['#52525B', '#52525B', '#52525B', '#52525B', '#52525B', '#52525B']
       : ['#A1A1AA', '#71717A', '#52525B', '#52525B', '#71717A', '#A1A1AA']

@@ -182,6 +182,13 @@ def test_post_detail_enforces_404_pending_403_and_community_metadata(p933_db):
     assert client.get(f"/api/posts/{pending_post.id}", headers=_auth_header(author)).status_code == 200
     assert client.get(f"/api/posts/{pending_post.id}", headers=_auth_header(admin)).status_code == 200
 
+    # Community-only post is restricted to joined members / admins (404 for outsider)
+    res_restricted = client.get(f"/api/posts/{comm_post.id}", headers=_auth_header(outsider))
+    assert res_restricted.status_code == 404
+
+    # When explicitly shared to campus in a PUBLIC community, outsider can view it
+    comm_post.isSharedToCampus = True
+    p933_db.commit()
     res = client.get(f"/api/posts/{comm_post.id}", headers=_auth_header(outsider))
     assert res.status_code == 200
     assert res.json()["post"]["communityName"] == "Robotics Club"

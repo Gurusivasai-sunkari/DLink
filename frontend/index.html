@@ -2,7 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, interactive-widget=resizes-content" />
     <title>DLink — Your Campus. Your Community.</title>
     <meta
       name="description"
@@ -17,6 +17,8 @@
     />
   </head>
   <body class="bg-[#F5F2EC] text-[#20211F] antialiased selection:bg-[#526457]/15 selection:text-[#20211F]">
+    <div id="dlink-initial-loader" aria-hidden="true" style="position:fixed;top:0;left:0;right:0;height:2.5px;z-index:100;pointer-events:none;background:linear-gradient(90deg,#3F4E42,#526457,#6366F1);transform-origin:left;animation:dlinkPreload 1.2s cubic-bezier(0.22,1,0.36,1) forwards;"></div>
+    <style>@keyframes dlinkPreload{0%{transform:scaleX(0.08)}60%{transform:scaleX(0.68)}100%{transform:scaleX(0.86)}}</style>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

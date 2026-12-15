@@ -4,7 +4,7 @@
 import { useEffect, useState } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
 
-export type CommunityTabKey = "posts" | "announcements" | "chat" | "about" | "members";
+export type CommunityTabKey = "posts" | "announcements" | "about" | "members";
 
 export interface GlideTabItem {
   id: CommunityTabKey;
@@ -44,9 +44,6 @@ function TabIcon({ id }: { id: CommunityTabKey }) {
           <path d="M16 9.5a4 4 0 0 1 0 5" />
           <path d="M18.8 7a7.5 7.5 0 0 1 0 10" />
         </>
-      )}
-      {id === "chat" && (
-        <path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z" />
       )}
       {id === "about" && (
         <>

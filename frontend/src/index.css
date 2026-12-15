@@ -56,23 +56,20 @@
   }
 }
 
-/* Subtle custom scrollbars for desktop panels */
-::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+/* Hide visible scrollbars globally while keeping native touch/wheel scrolling smooth */
+html,
+body,
+* {
+  scrollbar-width: none; /* Firefox */
+  -ms-overflow-style: none; /* IE / Legacy Edge */
 }
 
-::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-::-webkit-scrollbar-thumb {
-  background: #d4cfc5;
-  border-radius: 9999px;
-}
-
-::-webkit-scrollbar-thumb:hover {
-  background: #b5afa4;
+html::-webkit-scrollbar,
+body::-webkit-scrollbar,
+*::-webkit-scrollbar {
+  display: none; /* Chrome, Safari, Android WebView */
+  width: 0;
+  height: 0;
 }
 
 /* Hide scrollbars on horizontal pill rails while keeping scrollability */
