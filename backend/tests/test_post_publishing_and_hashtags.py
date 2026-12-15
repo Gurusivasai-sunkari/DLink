@@ -431,11 +431,23 @@ def test_avatar_allowlist_chat_author_and_community_identity_permissions(pub_db)
     student, stu_h = _make_user(pub_db, "av_stu", role=UserRole.STUDENT)
     client = TestClient(fastapi_app)
 
-    # 1. All 26 avatar IDs (including new expressive Doodles avatar_25 & avatar_26) are accepted
-    for aid in ("avatar_01", "avatar_10", "avatar_24", "avatar_25", "avatar_26"):
+    # 1. All 40 avatar IDs (including new avatar_27..avatar_40) are accepted, persisted in /auth/me & posts, and unsupported IDs rejected
+    assert client.patch("/api/users/me", headers=stu_h, json={"avatarId": "avatar_99"}).status_code == 400
+    for aid in ("avatar_01", "avatar_10", "avatar_24", "avatar_25", "avatar_27", "avatar_35", "avatar_40", "avatar_26"):
         r = client.patch("/api/users/me", headers=stu_h, json={"avatarId": aid})
         assert r.status_code == 200, r.text
         assert r.json()["user"]["avatarId"] == aid
+    me_res = client.get("/api/auth/me", headers=stu_h)
+    assert me_res.status_code == 200 and me_res.json()["user"]["avatarId"] == "avatar_26"
+
+    p_pub = client.post("/api/posts", headers=stu_h, json={"category": "opinion", "content": "Avatar check post", "isAnonymous": False})
+    p_anon = client.post("/api/posts", headers=stu_h, json={"category": "opinion", "content": "Anon avatar check", "isAnonymous": True})
+    assert p_pub.status_code == 201 and p_anon.status_code == 201
+    feed_posts = client.get("/api/posts", headers=stu_h).json()["posts"]
+    pub_item = next(p for p in feed_posts if p["id"] == p_pub.json()["post"]["id"])
+    anon_item = next(p for p in feed_posts if p["id"] == p_anon.json()["post"]["id"])
+    assert pub_item["author"]["avatarId"] == "avatar_26"
+    assert anon_item["author"] is None
 
     # 2. Students cannot create or update communities
     assert (

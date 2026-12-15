@@ -61,6 +61,7 @@ function mapComment(raw: any): PostComment {
   return {
     id: raw.id,
     isAnonymous: Boolean(raw.isAnonymous),
+    isOwnComment: Boolean(raw.isOwnComment),
     author: raw.isAnonymous ? undefined : mapAuthor(raw.author),
     content: raw.content || '',
     timestamp: formatTimeLabel(raw.createdAt),
@@ -337,6 +338,8 @@ export function mapBackendUser(raw: any): UserProfile {
     handle: raw.handle || '@student',
     initials: makeInitials(raw.displayName || 'SRM'),
     avatarColor: 'bg-sky-100 text-sky-800',
+    avatarId: raw.avatarId ?? null,
+    profileSetupState: raw.profileSetupState ?? null,
     department: raw.department || 'CSE',
     semester: raw.semester || 'Sem 1',
     year: raw.year || '1st Year',

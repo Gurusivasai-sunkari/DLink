@@ -15,6 +15,26 @@ export interface RealtimeMessagePayload {
 class RealtimeService {
   private socket: Socket | null = null;
   private joinedRooms = new Set<string>();
+  private eventListeners = new Map<string, Set<(payload: any) => void>>();
+
+  subscribe<T = any>(event: string, handler: (payload: T) => void): () => void {
+    let set = this.eventListeners.get(event);
+    if (!set) {
+      set = new Set();
+      this.eventListeners.set(event, set);
+    }
+    set.add(handler);
+    if (this.socket) {
+      this.socket.on(event, handler);
+    }
+    return () => {
+      const current = this.eventListeners.get(event);
+      current?.delete(handler);
+      if (this.socket) {
+        this.socket.off(event, handler);
+      }
+    };
+  }
 
   connect(
     token: string,
@@ -66,6 +86,12 @@ class RealtimeService {
 
     sock.on('community:message', (payload: RealtimeMessagePayload) => {
       handlers.onMessage(payload);
+    });
+
+    this.eventListeners.forEach((listeners, event) => {
+      listeners.forEach((fn) => {
+        sock.on(event, fn);
+      });
     });
 
     this.socket = sock;

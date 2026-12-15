@@ -356,6 +356,12 @@ export const apiClient = {
       body: JSON.stringify(payload),
     });
   },
+  deleteComment(postId: string, commentId: string) {
+    return request<{ ok: boolean }>(
+      `/api/posts/${encodeURIComponent(postId)}/comments/${encodeURIComponent(commentId)}`,
+      { method: 'DELETE' }
+    );
+  },
   reactPost(postId: string, type: ReactionType) {
     return request<{ ok: boolean; activeType: string | null }>(`/api/posts/${encodeURIComponent(postId)}/react`, {
       method: 'POST',
@@ -586,6 +592,7 @@ export const apiClient = {
       responses: Array<{
         id: string;
         isAnonymous: boolean;
+        isOwn?: boolean;
         authorLabel: string;
         text: string;
         createdAt: string;
@@ -597,6 +604,12 @@ export const apiClient = {
       method: 'POST',
       body: JSON.stringify({ text, isAnonymous }),
     });
+  },
+  deleteQotdResponse(responseId: string) {
+    return request<{ ok: boolean }>(
+      `/api/fun-zone/qotd/responses/${encodeURIComponent(responseId)}`,
+      { method: 'DELETE' }
+    );
   },
   suggestQotd(payload: { prompt: string; isAnonymous: boolean }) {
     return request<{ question: { id: string; prompt: string; isActive: boolean; createdAt: string } }>(

@@ -8,12 +8,14 @@ import {
   MoreHorizontal,
   Send,
   Sparkles,
+  Trash2,
   VenetianMask,
 } from 'lucide-react';
 import type { PublicAuthor, UserProfile } from '../types';
 import { IdentitySelectorPill } from '../features/anonymous-system/IdentityBadge';
 import { useLocalStorage } from '../hooks/useLocalStorage';
 import { apiClient, isBackendConfigured } from '../services/api';
+import { realtimeClient } from '../services/realtime';
 import { authStorage } from '../features/auth/mockAuth';
 import { cn } from '../utils/cn';
 
@@ -23,6 +25,7 @@ export interface QotdReplyItem {
   id: string;
   authorLabel: string;
   isAnonymous: boolean;
+  isOwn?: boolean;
   author?: PublicAuthor;
   text: string;
   timestamp: string;
@@ -34,6 +37,7 @@ export interface QotdAnswerItem {
   id: string;
   authorLabel: string;
   isAnonymous: boolean;
+  isOwn?: boolean;
   author?: PublicAuthor;
   text: string;
   timestamp: string;
@@ -179,6 +183,7 @@ export const QotdCard: React.FC<QotdCardProps> = ({
               id: r.id,
               authorLabel: r.authorLabel,
               isAnonymous: r.isAnonymous,
+              isOwn: Boolean(r.isOwn),
               text: r.text,
               timestamp: 'Today',
               reactions: { like: 0, fire: 0, laugh: 0 },
@@ -193,6 +198,14 @@ export const QotdCard: React.FC<QotdCardProps> = ({
       cancelled = true;
     };
   }, [hasBackend]);
+
+  useEffect(() => {
+    if (!hasBackend) return;
+    return realtimeClient.subscribe<{ id: string }>('fun_zone:response_deleted', (ev) => {
+      if (!ev?.id) return;
+      setAnswers((prev) => prev.filter((a) => a.id !== ev.id));
+    });
+  }, [hasBackend, setAnswers]);
 
   const handleSubmitAnswer = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -220,6 +233,7 @@ export const QotdCard: React.FC<QotdCardProps> = ({
             id: res.response.id,
             authorLabel: res.response.authorLabel,
             isAnonymous: res.response.isAnonymous,
+            isOwn: true,
             author: localAuthor,
             text: res.response.text,
             timestamp: 'Just now',
@@ -241,6 +255,7 @@ export const QotdCard: React.FC<QotdCardProps> = ({
         id: `q-${Date.now()}`,
         authorLabel: answerAnon ? 'Anonymous Student' : user.displayName,
         isAnonymous: answerAnon,
+        isOwn: true,
         author: localAuthor,
         text: trimmed,
         timestamp: 'Just now',
@@ -335,6 +350,7 @@ export const QotdCard: React.FC<QotdCardProps> = ({
       id: `qr-${Date.now()}`,
       authorLabel: replyAnon ? 'Anonymous Student' : user.displayName,
       isAnonymous: replyAnon,
+      isOwn: true,
       ...(replyAnon
         ? {}
         : {
@@ -362,6 +378,30 @@ export const QotdCard: React.FC<QotdCardProps> = ({
     setOpenRepliesIds((prev) => ({ ...prev, [answerId]: true }));
     setReplyInput('');
     setReplyingToId(null);
+  };
+
+  const handleDeleteAnswer = async (answerId: string) => {
+    const prevAnswers = answers;
+    setOpenMenuId(null);
+    setAnswers((prev) => prev.filter((a) => a.id !== answerId));
+    if (hasBackend) {
+      try {
+        await apiClient.deleteQotdResponse(answerId);
+      } catch {
+        setAnswers(prevAnswers);
+      }
+    }
+  };
+
+  const handleDeleteReply = (answerId: string, replyId: string) => {
+    setOpenMenuId(null);
+    setAnswers((prev) =>
+      prev.map((a) =>
+        a.id === answerId
+          ? { ...a, replies: (a.replies || []).filter((r) => r.id !== replyId) }
+          : a
+      )
+    );
   };
 
   const handleReport = (id: string, snippet: string, isAnonymousTarget: boolean) => {
@@ -554,16 +594,31 @@ export const QotdCard: React.FC<QotdCardProps> = ({
                         </button>
                         {openMenuId === menuKey && (
                           <div className="absolute right-0 top-full mt-1 w-32 rounded-xl border border-[#E7E3DC] bg-white p-1 shadow-lg z-20">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                handleReport(ans.id, ans.text, ans.isAnonymous)
-                              }
-                              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-rose-600 hover:bg-rose-50"
-                            >
-                              <Flag className="h-3.5 w-3.5" />
-                              Report
-                            </button>
+                            {(ans.isOwn ||
+                              ans.author?.id === user.id ||
+                              user.role === 'admin' ||
+                              user.role === 'super_admin') && (
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteAnswer(ans.id)}
+                                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-rose-600 hover:bg-rose-50"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                                Delete
+                              </button>
+                            )}
+                            {!(ans.isOwn || ans.author?.id === user.id) && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleReport(ans.id, ans.text, ans.isAnonymous)
+                                }
+                                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-rose-600 hover:bg-rose-50"
+                              >
+                                <Flag className="h-3.5 w-3.5" />
+                                Report
+                              </button>
+                            )}
                           </div>
                         )}
                       </div>
@@ -710,16 +765,33 @@ export const QotdCard: React.FC<QotdCardProps> = ({
                                   </button>
                                   {openMenuId === repMenuKey && (
                                     <div className="absolute right-0 top-full mt-1 w-32 rounded-xl border border-[#E7E3DC] bg-white p-1 shadow-lg z-20">
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          handleReport(rep.id, rep.text, rep.isAnonymous)
-                                        }
-                                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-rose-600 hover:bg-rose-50"
-                                      >
-                                        <Flag className="h-3.5 w-3.5" />
-                                        Report
-                                      </button>
+                                      {(rep.isOwn ||
+                                        rep.author?.id === user.id ||
+                                        user.role === 'admin' ||
+                                        user.role === 'super_admin') && (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            handleDeleteReply(ans.id, rep.id)
+                                          }
+                                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-rose-600 hover:bg-rose-50"
+                                        >
+                                          <Trash2 className="h-3.5 w-3.5" />
+                                          Delete
+                                        </button>
+                                      )}
+                                      {!(rep.isOwn || rep.author?.id === user.id) && (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            handleReport(rep.id, rep.text, rep.isAnonymous)
+                                          }
+                                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-rose-600 hover:bg-rose-50"
+                                        >
+                                          <Flag className="h-3.5 w-3.5" />
+                                          Report
+                                        </button>
+                                      )}
                                     </div>
                                   )}
                                 </div>

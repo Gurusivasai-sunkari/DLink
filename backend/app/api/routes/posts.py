@@ -2,10 +2,10 @@ from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import urlsplit
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.config import get_settings
@@ -44,6 +44,7 @@ from app.recommendations.ranker import (
 from app.security.jwt import AuthPayload
 from app.security.rbac import get_current_user
 from app.security.sanitize import clean_name, clean_text, require_text, validate_https_url
+from app.integrations.realtime.socketio_server import emit_realtime_event
 from app.services.notifications import emit_report_notifications, notify_staff_on_new_report
 
 router = APIRouter(prefix="/api/posts", tags=["Posts"])
@@ -429,6 +430,7 @@ def _serialize_post(p: Post, current_user_id: str) -> dict[str, Any]:
                 "id": c.id,
                 "postId": c.postId,
                 "isAnonymous": c.isAnonymous,
+                "isOwnComment": c.authorId == current_user_id,
                 "author": None if c.isAnonymous else _public_author(c.author),
                 "content": c.content,
                 "likes": len(c.likes),
@@ -439,6 +441,7 @@ def _serialize_post(p: Post, current_user_id: str) -> dict[str, Any]:
                         "id": r.id,
                         "postId": r.postId,
                         "isAnonymous": r.isAnonymous,
+                        "isOwnComment": r.authorId == current_user_id,
                         "author": None if r.isAnonymous else _public_author(r.author),
                         "content": r.content,
                         "likes": len(r.likes),
@@ -451,6 +454,56 @@ def _serialize_post(p: Post, current_user_id: str) -> dict[str, Any]:
             }
             for c in top_comments
         ],
+    }
+
+
+def _serialize_new_post(
+    p: Post,
+    author: User | None,
+    community_name: str | None,
+) -> dict[str, Any]:
+    """Serialize a freshly created Post without triggering lazy relationship queries."""
+    is_confession = (p.category or "").strip().lower() in {"confession", "confessions"}
+    is_anon = bool(p.isAnonymous or is_confession)
+    poll = None
+    if p.pollJson and isinstance(p.pollJson, dict):
+        raw_options = p.pollJson.get("options") or []
+        poll = {
+            "question": p.pollJson.get("question", ""),
+            "options": [
+                {
+                    "id": str(opt.get("id", "")),
+                    "text": opt.get("text", ""),
+                    "votes": 0,
+                    "percentage": 0,
+                }
+                for opt in raw_options
+            ],
+            "totalVotes": 0,
+            "myVote": None,
+        }
+    return {
+        "id": p.id,
+        "communityId": p.communityId,
+        "communityName": community_name,
+        "category": p.category,
+        "isAnonymous": is_anon,
+        "isAnnouncement": p.isAnnouncement,
+        "isSharedToCampus": bool(p.isSharedToCampus),
+        "confessionTargetName": p.confessionTargetName if is_confession else None,
+        "isArchived": bool(p.isArchived),
+        "moderationStatus": p.moderationStatus.value,
+        "isOwnPost": False,
+        "bookmarked": False,
+        "author": None if is_anon else _public_author(author),
+        "title": p.title,
+        "content": p.content,
+        "imageUrls": p.imageUrls,
+        "tags": p.tags,
+        "poll": poll,
+        "createdAt": p.createdAt.isoformat(),
+        "reactions": [],
+        "comments": [],
     }
 
 
@@ -1044,36 +1097,53 @@ def toggle_bookmark(
     return {"bookmarked": True}
 
 
+def _post_target_rooms(post: Post) -> list[str]:
+    rooms: list[str] = []
+    if post.communityId is None or post.isSharedToCampus:
+        rooms.append("campus:global")
+    if post.communityId:
+        rooms.append(f"community:{post.communityId}")
+    return rooms
+
+
 @router.post("", status_code=status.HTTP_201_CREATED, dependencies=[Depends(content_write_rate_limiter)])
-def create_post(
+async def create_post(
     body: CreatePostRequest,
+    request: Request,
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     # IDOR: a client-supplied communityId must not let anyone post into a community they
     # have not JOINED (PENDING members must be rejected).
     shared_to_campus = False
+    community_name: str | None = None
     if body.communityId:
-        comm = db.query(Community).filter(Community.id == body.communityId).first()
+        row = (
+            db.query(Community, CommunityMember.id)
+            .outerjoin(
+                CommunityMember,
+                and_(
+                    CommunityMember.communityId == Community.id,
+                    CommunityMember.userId == auth.user_id,
+                    CommunityMember.status == "JOINED",
+                ),
+            )
+            .filter(Community.id == body.communityId)
+            .first()
+        )
+        comm = row[0] if row else None
+        member_id = row[1] if row else None
         if comm is None or not comm.isActive or comm.isArchived:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="Community not found.",
             )
-        membership = (
-            db.query(CommunityMember)
-            .filter(
-                CommunityMember.userId == auth.user_id,
-                CommunityMember.communityId == body.communityId,
-                CommunityMember.status == "JOINED",
-            )
-            .first()
-        )
-        if membership is None and not _is_portal_admin(auth.role):
+        if member_id is None and not _is_portal_admin(auth.role):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Join this community before posting in it.",
             )
+        community_name = comm.name
         shared_to_campus = bool(body.isSharedToCampus) and comm.visibility == "PUBLIC"
 
     poll_json = body.pollJson.model_dump() if body.pollJson else None
@@ -1101,10 +1171,17 @@ def create_post(
         moderationEvidence=decision.evidence,
     )
     db.add(post)
-    db.flush()
-    _sync_post_hashtags(db, post, body.tags)
+    if body.tags:
+        db.flush()
+        _sync_post_hashtags(db, post, body.tags)
     db.commit()
-    db.refresh(post)
+    if post.moderationStatus == ModerationStatus.PUBLISHED:
+        author = None if post.isAnonymous else (getattr(request.state, "current_user", None) or db.get(User, auth.user_id))
+        await emit_realtime_event(
+            "post:created",
+            {"post": _serialize_new_post(post, author, community_name)},
+            rooms=_post_target_rooms(post),
+        )
 
     return {
         "post": {
@@ -1154,7 +1231,7 @@ def toggle_archive_post(
 
 
 @router.patch("/{post_id}", dependencies=[Depends(content_write_rate_limiter)])
-def edit_post(
+async def edit_post(
     post_id: str,
     body: EditPostRequest,
     auth: AuthPayload = Depends(get_current_user),
@@ -1179,7 +1256,21 @@ def edit_post(
     existing.moderationStatus = decision.status
     existing.moderationEvidence = decision.evidence
     db.commit()
-    db.refresh(existing)
+
+    rooms = _post_target_rooms(existing)
+    if existing.moderationStatus == ModerationStatus.PUBLISHED:
+        await emit_realtime_event(
+            "post:updated",
+            {
+                "id": existing.id,
+                "title": existing.title,
+                "content": existing.content,
+                "isSharedToCampus": bool(existing.isSharedToCampus),
+            },
+            rooms=rooms,
+        )
+    else:
+        await emit_realtime_event("post:deleted", {"id": existing.id}, rooms=rooms)
 
     return {
         "post": {
@@ -1192,12 +1283,13 @@ def edit_post(
 
 
 @router.delete("/{post_id}")
-def delete_post(
+async def delete_post(
     post_id: str,
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     existing = _get_own_live_post(db, post_id, auth.user_id)
+    target_rooms = _post_target_rooms(existing)
     existing.moderationStatus = ModerationStatus.REMOVED
     cleanup_ids = (
         prepare_media_cleanup(db, existing.imageUrls, exclude_post_id=existing.id)
@@ -1206,11 +1298,12 @@ def delete_post(
     )
     db.commit()
     execute_media_cleanup(db, cleanup_ids)
+    await emit_realtime_event("post:deleted", {"id": post_id}, rooms=target_rooms)
     return {"ok": True}
 
 
 @router.post("/{post_id}/comments", status_code=status.HTTP_201_CREATED, dependencies=[Depends(content_write_rate_limiter)])
-def create_comment(
+async def create_comment(
     post_id: str,
     body: CreateCommentRequest,
     auth: AuthPayload = Depends(get_current_user),
@@ -1250,7 +1343,30 @@ def create_comment(
     )
     db.add(comment)
     db.commit()
-    db.refresh(comment)
+    if comment.moderationStatus == ModerationStatus.PUBLISHED:
+        author_obj = None
+        if not comment.isAnonymous:
+            u = db.query(User).filter(User.id == auth.user_id).first()
+            if u is not None:
+                author_obj = _public_author(u)
+        await emit_realtime_event(
+            "comment:created",
+            {
+                "postId": post.id,
+                "parentId": parent_id,
+                "comment": {
+                    "id": comment.id,
+                    "isAnonymous": comment.isAnonymous,
+                    "author": author_obj,
+                    "content": comment.content,
+                    "createdAt": comment.createdAt.isoformat(),
+                    "likes": 0,
+                    "liked": False,
+                    "replies": [],
+                },
+            },
+            rooms=_post_target_rooms(post),
+        )
 
     return {
         "comment": {
@@ -1262,8 +1378,44 @@ def create_comment(
     }
 
 
+@router.delete("/{post_id}/comments/{comment_id}")
+async def delete_comment(
+    post_id: str,
+    comment_id: str,
+    auth: AuthPayload = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    comment = (
+        db.query(Comment)
+        .filter(Comment.id == comment_id, Comment.postId == post_id)
+        .first()
+    )
+    if comment is None or comment.moderationStatus == ModerationStatus.REMOVED:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Comment not found.")
+
+    post = db.query(Post).filter(Post.id == post_id).first()
+    if post is None or post.moderationStatus == ModerationStatus.REMOVED:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Post not found.")
+
+    is_staff = auth.role in (UserRole.ADMIN, UserRole.SUPER_ADMIN)
+    if comment.authorId != auth.user_id and not is_staff:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You can only delete your own comments or replies.",
+        )
+
+    comment.moderationStatus = ModerationStatus.REMOVED
+    db.commit()
+    await emit_realtime_event(
+        "comment:deleted",
+        {"postId": post.id, "commentId": comment_id},
+        rooms=_post_target_rooms(post),
+    )
+    return {"ok": True}
+
+
 @router.post("/{post_id}/react")
-def react_to_post(
+async def react_to_post(
     post_id: str,
     body: ReactRequest,
     auth: AuthPayload = Depends(get_current_user),
@@ -1276,28 +1428,42 @@ def react_to_post(
         .filter(PostReaction.postId == post.id, PostReaction.userId == auth.user_id)
         .first()
     )
+    result_reacted: str | None = body.type
     if existing and existing.type == body.type:
         db.delete(existing)
         db.commit()
-        return {"reacted": None}
-
-    if existing:
-        existing.type = body.type
+        result_reacted = None
     else:
-        db.add(PostReaction(postId=post.id, userId=auth.user_id, type=body.type))
-    try:
-        db.commit()
-    except IntegrityError:
-        db.rollback()  # concurrent double-tap created the row first
-        existing = (
-            db.query(PostReaction)
-            .filter(PostReaction.postId == post.id, PostReaction.userId == auth.user_id)
-            .first()
-        )
         if existing:
             existing.type = body.type
+        else:
+            db.add(PostReaction(postId=post.id, userId=auth.user_id, type=body.type))
+        try:
             db.commit()
-    return {"reacted": body.type}
+        except IntegrityError:
+            db.rollback()  # concurrent double-tap created the row first
+            existing = (
+                db.query(PostReaction)
+                .filter(PostReaction.postId == post.id, PostReaction.userId == auth.user_id)
+                .first()
+            )
+            if existing:
+                existing.type = body.type
+                db.commit()
+
+    counts_rows = (
+        db.query(PostReaction.type, func.count(PostReaction.id))
+        .filter(PostReaction.postId == post.id)
+        .group_by(PostReaction.type)
+        .all()
+    )
+    counts = {rtype: int(cnt) for rtype, cnt in counts_rows}
+    await emit_realtime_event(
+        "reaction:updated",
+        {"postId": post.id, "reactions": counts, "likes": sum(counts.values())},
+        rooms=_post_target_rooms(post),
+    )
+    return {"reacted": result_reacted}
 
 
 @router.post("/{post_id}/report", status_code=status.HTTP_201_CREATED, dependencies=[Depends(report_rate_limiter)])

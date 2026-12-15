@@ -12,14 +12,15 @@ interface SavedPageProps {
   onToggleBookmark: (postId: string) => void;
   onShare: (postId: string) => void;
   onVotePoll: (postId: string, optionId: string) => void;
-  onAddComment: (postId: string, content: string, isAnonymous: boolean) => void;
+  onAddComment: (postId: string, content: string, isAnonymous: boolean) => void | Promise<boolean>;
   onAddReply: (
     postId: string,
     parentCommentId: string,
     content: string,
     isAnonymous: boolean,
     replyToAuthor?: string
-  ) => void;
+  ) => void | Promise<boolean>;
+  onDeleteComment?: (postId: string, commentId: string) => void;
   onToggleCommentLike: (postId: string, commentId: string) => void;
   onReportPost: (post: CommunityPost) => void;
   onAuthorClick: (author: PublicAuthor) => void;
@@ -37,6 +38,7 @@ export const SavedPage: React.FC<SavedPageProps> = ({
   onVotePoll,
   onAddComment,
   onAddReply,
+  onDeleteComment,
   onToggleCommentLike,
   onReportPost,
   onAuthorClick,
@@ -105,6 +107,7 @@ export const SavedPage: React.FC<SavedPageProps> = ({
                 onVotePoll={onVotePoll}
                 onAddComment={onAddComment}
                 onAddReply={onAddReply}
+                onDeleteComment={onDeleteComment}
                 onToggleCommentLike={onToggleCommentLike}
                 onReportPost={onReportPost}
                 onAuthorClick={onAuthorClick}

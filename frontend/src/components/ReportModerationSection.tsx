@@ -3,6 +3,7 @@ import { AlertTriangle, ChevronLeft, ChevronRight, Search, ShieldAlert, Trash2 }
 import type { Community, ModerationReport } from '../types';
 import { apiClient, isBackendConfigured } from '../services/api';
 import { mapBackendReport } from '../services/mappers';
+import { realtimeClient } from '../services/realtime';
 import { Modal } from './Modal';
 import GlassSelect from './ui/GlassSelect';
 import LabelInput from './ui/LabelInput';
@@ -103,6 +104,38 @@ export const ReportModerationSection: React.FC<ReportModerationSectionProps> = (
   useEffect(() => {
     void loadReports();
   }, [loadReports]);
+
+  useEffect(() => {
+    const unsubUpdated = realtimeClient.subscribe<{ report: any }>(
+      'moderation:report_updated',
+      (ev) => {
+        if (!ev?.report?.id) return;
+        const mapped = mapBackendReport(ev.report);
+        setReports((prev) =>
+          prev.map((r) =>
+            r.id === mapped.id
+              ? {
+                  ...r,
+                  status: mapped.status,
+                  resolutionAction: mapped.resolutionAction,
+                  resolutionReason: mapped.resolutionReason,
+                  resolvedAt: mapped.resolvedAt,
+                }
+              : r
+          )
+        );
+      }
+    );
+    const unsubCreated = realtimeClient.subscribe('admin:report_created', () => {
+      if (page === 1) {
+        void loadReports();
+      }
+    });
+    return () => {
+      unsubUpdated();
+      unsubCreated();
+    };
+  }, [page, loadReports]);
 
   const handleExecuteAction = async (e: React.FormEvent) => {
     e.preventDefault();

@@ -32,14 +32,14 @@ export const AvatarSelector: React.FC<AvatarSelectorProps> = ({
   return (
     <div className="space-y-3">
       {/* Live Selected Preview + Compact Category Filter Pills */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3 min-w-0">
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex items-center gap-2.5 min-w-0">
           <UserAvatar
             avatarId={value}
             initials={initials}
             avatarColor={avatarColor}
-            size="lg"
-            className="h-14 w-14 border-2 border-[#3F4E42] bg-[#FAF9F6] shadow-sm"
+            size="md"
+            className="h-11 w-11 border-2 border-[#3F4E42] bg-[#FAF9F6] shadow-sm"
           />
           <div className="min-w-0">
             <p className="text-xs font-semibold text-[#18181B] truncate">
@@ -73,8 +73,8 @@ export const AvatarSelector: React.FC<AvatarSelectorProps> = ({
         </div>
       </div>
 
-      {/* Compact, Breathable 6-col Mobile / 8-col Desktop Grid */}
-      <div className="grid grid-cols-6 sm:grid-cols-8 gap-2.5 max-h-[168px] overflow-y-auto p-1">
+      {/* Compact, Responsive 7-col Mobile / 9-col Desktop Grid */}
+      <div className="grid grid-cols-7 sm:grid-cols-9 gap-1.5 max-h-[144px] overflow-y-auto p-1">
         {/* Optional Initials Tile */}
         <button
           type="button"

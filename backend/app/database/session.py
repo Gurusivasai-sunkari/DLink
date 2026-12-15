@@ -71,7 +71,12 @@ def get_engine() -> Engine | None:
                 pool_pre_ping=True,
                 future=True,
             )
-        _session_factory = sessionmaker(bind=_engine, autoflush=False, autocommit=False)
+        _session_factory = sessionmaker(
+            bind=_engine,
+            autoflush=False,
+            autocommit=False,
+            expire_on_commit=False,
+        )
         _cached_url = normalized
 
     return _engine

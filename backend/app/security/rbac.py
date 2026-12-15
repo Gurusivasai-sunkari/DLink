@@ -51,6 +51,7 @@ def _decode_and_load_user(
     # Role comes from the database, never from the token.
     live_payload = AuthPayload(user_id=user.id, role=user.role)
     request.state.auth = live_payload
+    request.state.current_user = user
     return live_payload
 
 

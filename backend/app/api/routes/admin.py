@@ -3,22 +3,25 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import func, or_
+from sqlalchemy import case, func, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
 from app.database.session import get_db
-from app.integrations.realtime.socketio_server import revoke_user_sockets
+from app.integrations.realtime.socketio_server import emit_realtime_event, revoke_user_sockets
+from app.moderation.pipeline import invalidate_moderation_keyword_cache
 from app.models import (
     Announcement,
     Appeal,
     AuditLog,
     CampusBattle,
+    CampusBattleVote,
     Comment,
     Community,
     CommunityMember,
     CommunityMessage,
     DailyQuestion,
+    DailyQuestionResponse,
     DisplayNameRequest,
     GovernanceSetting,
     Hashtag,
@@ -594,6 +597,11 @@ async def suspend_student(
     db.commit()
     if body.suspend:
         await revoke_user_sockets(user.id)
+    await emit_realtime_event(
+        "moderation:enforcement_updated",
+        {"userId": user.id, "isSuspended": user.isSuspended, "strikeCount": user.strikeCount},
+        rooms=["role:super_admin"],
+    )
     return {"user": {"id": user.id, "displayName": user.displayName, "isSuspended": user.isSuspended}}
 
 
@@ -756,7 +764,7 @@ def list_reports(
 
 
 @router.post("/reports/{report_id}/moderate")
-def moderate_report_action(
+async def moderate_report_action(
     report_id: str,
     body: ModerateReportActionRequest,
     auth: AuthPayload = Depends(require_roles(*ADMIN_ROLES)),
@@ -873,14 +881,22 @@ def moderate_report_action(
 
     db.commit()
     execute_media_cleanup(db, cleanup_ids)
+    report_payload = {
+        "id": report.id,
+        "status": report.status.value,
+        "resolutionAction": report.resolutionAction,
+        "resolutionReason": report.resolutionReason,
+        "resolvedAt": report.resolvedAt.isoformat() if report.resolvedAt else None,
+    }
+    await emit_realtime_event("moderation:report_updated", {"report": report_payload}, rooms=["role:admin"])
+    if issued_slip is not None:
+        await emit_realtime_event(
+            "moderation:enforcement_updated",
+            {"userId": issued_slip.userId, "strikeCount": issued_slip.slipNumber, "escalatedToSuperAdmin": escalated_to_super_admin},
+            rooms=["role:super_admin"],
+        )
     return {
-        "report": {
-            "id": report.id,
-            "status": report.status.value,
-            "resolutionAction": report.resolutionAction,
-            "resolutionReason": report.resolutionReason,
-            "resolvedAt": report.resolvedAt.isoformat() if report.resolvedAt else None,
-        },
+        "report": report_payload,
         "contentDeleted": content_deleted,
         "pinkSlip": (
             {
@@ -1130,7 +1146,7 @@ def restore_post(
 
 
 @router.delete("/comments/{comment_id}")
-def admin_remove_comment(
+async def admin_remove_comment(
     comment_id: str,
     reason: str = Query(default="Removed by administrator", max_length=400),
     auth: AuthPayload = Depends(require_roles(*ADMIN_ROLES)),
@@ -1150,7 +1166,20 @@ def admin_remove_comment(
             metadataJson={"postId": comment.postId, "reason": clean_reason},
         )
     )
+    post = db.query(Post).filter(Post.id == comment.postId).first()
     db.commit()
+    rooms = ["campus:global"]
+    if post is not None and post.communityId:
+        rooms = (
+            ["campus:global", f"community:{post.communityId}"]
+            if post.isSharedToCampus
+            else [f"community:{post.communityId}"]
+        )
+    await emit_realtime_event(
+        "comment:deleted",
+        {"postId": comment.postId, "commentId": comment_id},
+        rooms=rooms,
+    )
     return {"ok": True}
 
 
@@ -1229,7 +1258,7 @@ def add_keyword(
         )
     )
     db.commit()
-    db.refresh(kw)
+    invalidate_moderation_keyword_cache()
     return {
         "keyword": {
             "id": kw.id,
@@ -1273,7 +1302,7 @@ def update_keyword(
         )
     )
     db.commit()
-    db.refresh(kw)
+    invalidate_moderation_keyword_cache()
     return {
         "keyword": {
             "id": kw.id,
@@ -1310,6 +1339,7 @@ def delete_keyword(
         )
     )
     db.commit()
+    invalidate_moderation_keyword_cache()
     return {"ok": True}
 
 
@@ -1351,6 +1381,7 @@ def bulk_import_keywords(
         )
     )
     db.commit()
+    invalidate_moderation_keyword_cache()
     return {"imported": len(to_insert)}
 
 
@@ -2066,20 +2097,28 @@ def update_governance_settings(
         )
     )
     db.commit()
+    invalidate_moderation_keyword_cache()
     return {"ok": True}
 
 
 @router.get("/fun-zone/queue")
 def list_fun_zone_queue(db: Session = Depends(get_db)):
     qotds = (
-        db.query(DailyQuestion)
-        .options(selectinload(DailyQuestion.responses))
+        db.query(DailyQuestion, func.count(DailyQuestionResponse.id))
+        .outerjoin(DailyQuestionResponse, DailyQuestionResponse.questionId == DailyQuestion.id)
+        .group_by(DailyQuestion.id)
         .order_by(DailyQuestion.createdAt.desc())
         .all()
     )
     battles = (
-        db.query(CampusBattle)
-        .options(selectinload(CampusBattle.votes))
+        db.query(
+            CampusBattle,
+            func.coalesce(func.sum(case((CampusBattleVote.side == "left", 1), else_=0)), 0),
+            func.coalesce(func.sum(case((CampusBattleVote.side == "right", 1), else_=0)), 0),
+            func.count(CampusBattleVote.id),
+        )
+        .outerjoin(CampusBattleVote, CampusBattleVote.battleId == CampusBattle.id)
+        .group_by(CampusBattle.id)
         .order_by(CampusBattle.createdAt.desc())
         .all()
     )
@@ -2089,10 +2128,10 @@ def list_fun_zone_queue(db: Session = Depends(get_db)):
                 "id": q.id,
                 "prompt": q.prompt,
                 "isActive": q.isActive,
-                "responseCount": len(q.responses),
+                "responseCount": int(resp_count or 0),
                 "createdAt": q.createdAt.isoformat(),
             }
-            for q in qotds
+            for q, resp_count in qotds
         ],
         "battles": [
             {
@@ -2101,18 +2140,18 @@ def list_fun_zone_queue(db: Session = Depends(get_db)):
                 "leftLabel": b.leftLabel,
                 "rightLabel": b.rightLabel,
                 "isActive": b.isActive,
-                "leftVotes": sum(1 for v in b.votes if v.side == "left"),
-                "rightVotes": sum(1 for v in b.votes if v.side == "right"),
-                "totalVotes": len(b.votes),
+                "leftVotes": int(left_votes or 0),
+                "rightVotes": int(right_votes or 0),
+                "totalVotes": int(total_votes or 0),
                 "createdAt": b.createdAt.isoformat(),
             }
-            for b in battles
+            for b, left_votes, right_votes, total_votes in battles
         ],
     }
 
 
 @router.post("/fun-zone/qotd/{question_id}/activate")
-def activate_fun_zone_qotd(
+async def activate_fun_zone_qotd(
     question_id: str,
     auth: AuthPayload = Depends(require_roles(*ADMIN_ROLES)),
     db: Session = Depends(get_db),
@@ -2131,19 +2170,22 @@ def activate_fun_zone_qotd(
         )
     )
     db.commit()
-    db.refresh(target)
-    return {
-        "question": {
-            "id": target.id,
-            "prompt": target.prompt,
-            "isActive": target.isActive,
-            "createdAt": target.createdAt.isoformat(),
-        }
+    q_payload = {
+        "id": target.id,
+        "prompt": target.prompt,
+        "isActive": target.isActive,
+        "createdAt": target.createdAt.isoformat(),
     }
+    await emit_realtime_event(
+        "fun_zone:item_updated",
+        {"kind": "qotd", "action": "activated", "id": target.id, "item": q_payload},
+        rooms=["role:admin", "campus:global"],
+    )
+    return {"question": q_payload}
 
 
 @router.delete("/fun-zone/qotd/{question_id}")
-def delete_fun_zone_qotd(
+async def delete_fun_zone_qotd(
     question_id: str,
     auth: AuthPayload = Depends(require_roles(*ADMIN_ROLES)),
     db: Session = Depends(get_db),
@@ -2161,11 +2203,16 @@ def delete_fun_zone_qotd(
         )
     )
     db.commit()
+    await emit_realtime_event(
+        "fun_zone:item_updated",
+        {"kind": "qotd", "action": "deleted", "id": question_id},
+        rooms=["role:admin", "campus:global"],
+    )
     return {"ok": True}
 
 
 @router.post("/fun-zone/battles/{battle_id}/activate")
-def activate_fun_zone_battle(
+async def activate_fun_zone_battle(
     battle_id: str,
     auth: AuthPayload = Depends(require_roles(*ADMIN_ROLES)),
     db: Session = Depends(get_db),
@@ -2183,21 +2230,24 @@ def activate_fun_zone_battle(
         )
     )
     db.commit()
-    db.refresh(target)
-    return {
-        "battle": {
-            "id": target.id,
-            "title": target.title,
-            "leftLabel": target.leftLabel,
-            "rightLabel": target.rightLabel,
-            "isActive": target.isActive,
-            "createdAt": target.createdAt.isoformat(),
-        }
+    b_payload = {
+        "id": target.id,
+        "title": target.title,
+        "leftLabel": target.leftLabel,
+        "rightLabel": target.rightLabel,
+        "isActive": target.isActive,
+        "createdAt": target.createdAt.isoformat(),
     }
+    await emit_realtime_event(
+        "fun_zone:item_updated",
+        {"kind": "battle", "action": "activated", "id": target.id, "item": b_payload},
+        rooms=["role:admin", "campus:global"],
+    )
+    return {"battle": b_payload}
 
 
 @router.delete("/fun-zone/battles/{battle_id}")
-def delete_fun_zone_battle(
+async def delete_fun_zone_battle(
     battle_id: str,
     auth: AuthPayload = Depends(require_roles(*ADMIN_ROLES)),
     db: Session = Depends(get_db),
@@ -2215,6 +2265,11 @@ def delete_fun_zone_battle(
         )
     )
     db.commit()
+    await emit_realtime_event(
+        "fun_zone:item_updated",
+        {"kind": "battle", "action": "deleted", "id": battle_id},
+        rooms=["role:admin", "campus:global"],
+    )
     return {"ok": True}
 
 
@@ -2285,7 +2340,7 @@ def list_admin_hashtags(
 
 
 @router.post("/hashtags", status_code=status.HTTP_201_CREATED)
-def create_official_hashtag(
+async def create_official_hashtag(
     body: CreateOfficialHashtagRequest,
     auth: AuthPayload = Depends(require_roles(*SUPER_ROLES)),
     db: Session = Depends(get_db),
@@ -2324,25 +2379,32 @@ def create_official_hashtag(
             details=f"Created official hashtag #{hashtag.displayName} (slug={hashtag.slug})",
         )
     )
+    usage_count = (
+        0
+        if action == "OFFICIAL_HASHTAG_CREATED"
+        else (db.query(func.count(PostHashtag.id)).filter(PostHashtag.hashtagId == hashtag.id).scalar() or 0)
+    )
     db.commit()
-    db.refresh(hashtag)
-    usage_count = db.query(func.count(PostHashtag.id)).filter(PostHashtag.hashtagId == hashtag.id).scalar() or 0
-    return {
-        "hashtag": {
-            "id": hashtag.id,
-            "slug": hashtag.slug,
-            "displayName": hashtag.displayName,
-            "isOfficial": hashtag.isOfficial,
-            "status": hashtag.status,
-            "usageCount": int(usage_count),
-            "createdAt": hashtag.createdAt.isoformat(),
-            "updatedAt": hashtag.updatedAt.isoformat(),
-        }
+    h_payload = {
+        "id": hashtag.id,
+        "slug": hashtag.slug,
+        "displayName": hashtag.displayName,
+        "isOfficial": hashtag.isOfficial,
+        "status": hashtag.status,
+        "usageCount": int(usage_count),
+        "createdAt": hashtag.createdAt.isoformat(),
+        "updatedAt": hashtag.updatedAt.isoformat(),
     }
+    await emit_realtime_event(
+        "hashtag:updated",
+        {"action": "created", "hashtag": h_payload},
+        rooms=["role:admin", "campus:global"],
+    )
+    return {"hashtag": h_payload}
 
 
 @router.patch("/hashtags/{hashtag_id}")
-def update_official_hashtag(
+async def update_official_hashtag(
     hashtag_id: str,
     body: UpdateOfficialHashtagRequest,
     auth: AuthPayload = Depends(require_roles(*SUPER_ROLES)),
@@ -2379,18 +2441,21 @@ def update_official_hashtag(
             details=f"Updated hashtag #{hashtag.displayName}: {', '.join(changes) or 'no-op'}",
         )
     )
-    db.commit()
-    db.refresh(hashtag)
     usage_count = db.query(func.count(PostHashtag.id)).filter(PostHashtag.hashtagId == hashtag.id).scalar() or 0
-    return {
-        "hashtag": {
-            "id": hashtag.id,
-            "slug": hashtag.slug,
-            "displayName": hashtag.displayName,
-            "isOfficial": hashtag.isOfficial,
-            "status": hashtag.status,
-            "usageCount": int(usage_count),
-            "createdAt": hashtag.createdAt.isoformat(),
-            "updatedAt": hashtag.updatedAt.isoformat(),
-        }
+    db.commit()
+    h_payload = {
+        "id": hashtag.id,
+        "slug": hashtag.slug,
+        "displayName": hashtag.displayName,
+        "isOfficial": hashtag.isOfficial,
+        "status": hashtag.status,
+        "usageCount": int(usage_count),
+        "createdAt": hashtag.createdAt.isoformat(),
+        "updatedAt": hashtag.updatedAt.isoformat(),
     }
+    await emit_realtime_event(
+        "hashtag:updated",
+        {"action": "updated", "hashtag": h_payload},
+        rooms=["role:admin", "campus:global"],
+    )
+    return {"hashtag": h_payload}

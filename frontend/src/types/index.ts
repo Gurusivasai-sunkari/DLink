@@ -67,6 +67,7 @@ export interface PublicAuthor {
 export interface PostComment {
   id: string;
   isAnonymous: boolean;
+  isOwnComment?: boolean;
   /** Only populated for authorized admin moderation; omitted for students on anonymous content */
   realAuthorId?: string;
   author?: PublicAuthor;

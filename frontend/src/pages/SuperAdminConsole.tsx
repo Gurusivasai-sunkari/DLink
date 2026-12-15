@@ -41,6 +41,7 @@ import { Modal } from '../components/Modal';
 import { CommunityManagerSection } from '../components/CommunityManagerSection';
 import { ReportModerationSection } from '../components/ReportModerationSection';
 import { StudentEnforcementSection } from '../components/StudentEnforcementSection';
+import { realtimeClient } from '../services/realtime';
 import GlassSelect from '../components/ui/GlassSelect';
 import LabelInput from '../components/ui/LabelInput';
 import { cn } from '../utils/cn';
@@ -144,6 +145,34 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
   const [governanceLoading, setGovernanceLoading] = useState(false);
   const [governanceFailures, setGovernanceFailures] = useState<string[]>([]);
   const governanceReqRef = useRef(0);
+  const [busyIds, setBusyIds] = useState<Set<string>>(() => new Set());
+  const [creatingHashtag, setCreatingHashtag] = useState(false);
+
+  const setItemBusy = useCallback((id: string, busy: boolean) => {
+    setBusyIds((prev) => {
+      const next = new Set(prev);
+      if (busy) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!feedback) return;
+    const id = window.setTimeout(() => setFeedback(null), 3000);
+    return () => window.clearTimeout(id);
+  }, [feedback]);
+
+  useEffect(() => {
+    if (!errorMsg) return;
+    const id = window.setTimeout(() => setErrorMsg(null), 5000);
+    return () => window.clearTimeout(id);
+  }, [errorMsg]);
+
+  useEffect(() => {
+    setFeedback(null);
+    setErrorMsg(null);
+  }, [activeModule]);
 
   // Filters
   const [selectedReport, setSelectedReport] = useState<ModerationReport | null>(null);
@@ -287,6 +316,69 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
     void loadFunZoneQueue();
   }, [loadGovernanceData, loadFunZoneQueue]);
 
+  // Real-time cross-portal synchronization for Fun Zone Queue, Hashtags, and Governance
+  useEffect(() => {
+    const unsubs = [
+      realtimeClient.subscribe<{ kind: 'qotd' | 'battle'; item: any }>(
+        'fun_zone:suggestion_created',
+        (ev) => {
+          if (ev.kind === 'qotd' && ev.item) {
+            setFunZoneQotds((prev) =>
+              prev.some((q) => q.id === ev.item.id) ? prev : [ev.item, ...prev]
+            );
+          } else if (ev.kind === 'battle' && ev.item) {
+            setFunZoneBattles((prev) =>
+              prev.some((b) => b.id === ev.item.id) ? prev : [ev.item, ...prev]
+            );
+          }
+        }
+      ),
+      realtimeClient.subscribe<{ kind: 'qotd' | 'battle'; action: 'activated' | 'deleted'; id: string }>(
+        'fun_zone:item_updated',
+        (ev) => {
+          if (ev.kind === 'qotd') {
+            if (ev.action === 'activated') {
+              setFunZoneQotds((prev) => prev.map((q) => ({ ...q, isActive: q.id === ev.id })));
+            } else if (ev.action === 'deleted') {
+              setFunZoneQotds((prev) => prev.filter((q) => q.id !== ev.id));
+            }
+          } else if (ev.kind === 'battle') {
+            if (ev.action === 'activated') {
+              setFunZoneBattles((prev) =>
+                prev.map((b) => (b.id === ev.id ? { ...b, isActive: true } : b))
+              );
+            } else if (ev.action === 'deleted') {
+              setFunZoneBattles((prev) => prev.filter((b) => b.id !== ev.id));
+            }
+          }
+        }
+      ),
+      realtimeClient.subscribe<{ action: 'created' | 'updated'; hashtag: OfficialHashtag }>(
+        'hashtag:updated',
+        (ev) => {
+          if (!ev.hashtag) return;
+          setHashtagsList((prev) => {
+            const exists = prev.some((h) => h.id === ev.hashtag.id);
+            if (exists) return prev.map((h) => (h.id === ev.hashtag.id ? ev.hashtag : h));
+            return [ev.hashtag, ...prev];
+          });
+        }
+      ),
+      realtimeClient.subscribe('admin:report_created', () => {
+        void apiClient.getGovernanceOverview().then(setOverview).catch(() => undefined);
+      }),
+      realtimeClient.subscribe('moderation:report_updated', () => {
+        void apiClient.getGovernanceOverview().then(setOverview).catch(() => undefined);
+      }),
+      realtimeClient.subscribe('moderation:enforcement_updated', () => {
+        void apiClient.getGovernanceOverview().then(setOverview).catch(() => undefined);
+      }),
+    ];
+    return () => {
+      unsubs.forEach((fn) => fn());
+    };
+  }, []);
+
   const formatQueueDate = (iso: string) => {
     try {
       return new Date(iso).toLocaleDateString('en-IN', {
@@ -300,42 +392,60 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
   };
 
   const handleActivateQotd = async (id: string) => {
+    if (busyIds.has(id)) return;
+    setItemBusy(id, true);
     try {
       await apiClient.activateFunZoneQotd(id);
+      setFunZoneQotds((prev) => prev.map((q) => ({ ...q, isActive: q.id === id })));
       setFeedback('Question of the Day is now live in Fun Zone.');
-      await loadFunZoneQueue();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to activate QOTD.');
+    } finally {
+      setItemBusy(id, false);
     }
   };
 
   const handleDeleteQotd = async (id: string) => {
+    if (busyIds.has(id)) return;
+    setItemBusy(id, true);
     try {
       await apiClient.deleteFunZoneQotd(id);
+      setFunZoneQotds((prev) => prev.filter((q) => q.id !== id));
       setFeedback('Deleted QOTD submission.');
-      await loadFunZoneQueue();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to delete QOTD.');
+    } finally {
+      setItemBusy(id, false);
     }
   };
 
   const handleActivateBattle = async (id: string) => {
+    if (busyIds.has(id)) return;
+    setItemBusy(id, true);
     try {
       await apiClient.activateFunZoneBattle(id);
+      setFunZoneBattles((prev) =>
+        prev.map((b) => (b.id === id ? { ...b, isActive: true } : b))
+      );
       setFeedback('Campus Battle is now live in Fun Zone.');
-      await loadFunZoneQueue();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to activate Campus Battle.');
+    } finally {
+      setItemBusy(id, false);
     }
   };
 
   const handleDeleteBattle = async (id: string) => {
+    if (busyIds.has(id)) return;
+    setItemBusy(id, true);
     try {
       await apiClient.deleteFunZoneBattle(id);
+      setFunZoneBattles((prev) => prev.filter((b) => b.id !== id));
       setFeedback('Deleted Campus Battle submission.');
-      await loadFunZoneQueue();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to delete Campus Battle.');
+    } finally {
+      setItemBusy(id, false);
     }
   };
 
@@ -380,7 +490,9 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
     setRoleModalUser(null);
     setRoleReason('');
     setTempPassword('');
-    setTimeout(() => void loadGovernanceData(), 400);
+    setTimeout(() => {
+      void apiClient.listStaffAccounts().then((res) => setStaffAccounts(res.staff)).catch(() => undefined);
+    }, 400);
   };
 
   const handleAssignCommunityMod = async (e: React.FormEvent) => {
@@ -395,7 +507,7 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
       setFeedback('Assigned community moderator.');
       setModAssignUserId('');
       setModAssignCommunityId('');
-      await loadGovernanceData();
+      void apiClient.listStaffAccounts().then((res) => setStaffAccounts(res.staff)).catch(() => undefined);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to assign community moderator.');
     }
@@ -410,18 +522,24 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
     );
     setSuspendTarget(null);
     setSuspendReason('');
-    setTimeout(() => void loadGovernanceData(), 400);
+    setTimeout(() => {
+      void apiClient.getGovernanceOverview().then(setOverview).catch(() => undefined);
+    }, 400);
   };
 
   const handleConfirmReverseSlip = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!reverseSlipTarget || reverseReason.trim().length < 5) return;
+    const targetId = reverseSlipTarget.id;
+    const reason = reverseReason.trim();
     try {
-      await apiClient.reversePinkSlip(reverseSlipTarget.id, reverseReason.trim());
+      await apiClient.reversePinkSlip(targetId, reason);
+      setPinkSlips((prev) =>
+        prev.map((s) => (s.id === targetId ? { ...s, status: 'REVERSED', reversedReason: reason } : s))
+      );
       setFeedback(`Reversed Pink Slip for ${reverseSlipTarget.userName || reverseSlipTarget.userId}.`);
       setReverseSlipTarget(null);
       setReverseReason('');
-      await loadGovernanceData();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to reverse Pink Slip.');
     }
@@ -430,16 +548,17 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
   const handleConfirmNameDecision = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!nameReviewTarget || nameDecisionReason.trim().length < 3) return;
+    const reqId = nameReviewTarget.req.id;
+    const decision = nameReviewTarget.decision;
+    const reason = nameDecisionReason.trim();
     try {
-      await apiClient.reviewDisplayNameRequest(
-        nameReviewTarget.req.id,
-        nameReviewTarget.decision,
-        nameDecisionReason.trim()
+      await apiClient.reviewDisplayNameRequest(reqId, decision, reason);
+      setNameRequests((prev) =>
+        prev.map((r) => (r.id === reqId ? { ...r, status: decision, decisionReason: reason } : r))
       );
-      setFeedback(`Display name request ${nameReviewTarget.decision.toLowerCase()}.`);
+      setFeedback(`Display name request ${decision.toLowerCase()}.`);
       setNameReviewTarget(null);
       setNameDecisionReason('');
-      await loadGovernanceData();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to review request.');
     }
@@ -450,7 +569,6 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
     try {
       await apiClient.updateGovernanceSettings(govSettings);
       setFeedback('Governance settings saved.');
-      await loadGovernanceData();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to save governance settings.');
     }
@@ -567,17 +685,25 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
         {/* Main Content Area */}
         <main className="min-w-0 flex-1 space-y-5">
           {feedback && (
-            <div className="flex items-center justify-between rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-medium text-emerald-900">
+            <div
+              role="status"
+              aria-live="polite"
+              className="flex items-center justify-between rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-medium text-emerald-900"
+            >
               <span>{feedback}</span>
-              <button type="button" onClick={() => setFeedback(null)} className="text-emerald-700">
+              <button type="button" onClick={() => setFeedback(null)} className="text-emerald-700" aria-label="Dismiss notice">
                 <X className="h-3.5 w-3.5" />
               </button>
             </div>
           )}
           {errorMsg && (
-            <div className="flex items-center justify-between rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs font-medium text-rose-900">
+            <div
+              role="alert"
+              aria-live="assertive"
+              className="flex items-center justify-between rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs font-medium text-rose-900"
+            >
               <span>{errorMsg}</span>
-              <button type="button" onClick={() => setErrorMsg(null)} className="text-rose-700">
+              <button type="button" onClick={() => setErrorMsg(null)} className="text-rose-700" aria-label="Dismiss error">
                 <X className="h-3.5 w-3.5" />
               </button>
             </div>
@@ -1262,8 +1388,10 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
                 <form
                   onSubmit={async (e) => {
                     e.preventDefault();
+                    if (creatingHashtag) return;
                     const cleaned = newHashtagName.trim().replace(/^#/, '');
                     if (!cleaned) return;
+                    setCreatingHashtag(true);
                     setErrorMsg(null);
                     try {
                       const res = await apiClient.createOfficialHashtag(cleaned);
@@ -1275,6 +1403,8 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
                       setFeedback(`Official hashtag #${res.hashtag.displayName} saved.`);
                     } catch (err) {
                       setErrorMsg(err instanceof Error ? err.message : 'Failed to create official hashtag.');
+                    } finally {
+                      setCreatingHashtag(false);
                     }
                   }}
                   className="flex flex-wrap items-center gap-2"
@@ -1290,9 +1420,10 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
                   />
                   <button
                     type="submit"
-                    className="rounded-xl bg-[#20211F] px-4 py-2 text-xs font-semibold text-white hover:bg-[#333532]"
+                    disabled={creatingHashtag}
+                    className="rounded-xl bg-[#20211F] px-4 py-2 text-xs font-semibold text-white hover:bg-[#333532] disabled:opacity-50"
                   >
-                    Create Official Hashtag
+                    {creatingHashtag ? 'Creating...' : 'Create Official Hashtag'}
                   </button>
                 </form>
               </section>

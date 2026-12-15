@@ -23,6 +23,7 @@ import { useLocalStorage } from '../../hooks/useLocalStorage';
 import { IdentitySelectorPill } from '../anonymous-system/IdentityBadge';
 import { Modal } from '../../components/Modal';
 import { QotdHeroCard } from '../../components/QotdHeroCard';
+import { realtimeClient } from '../../services/realtime';
 import { ShareSheetModal } from '../../components/ShareSheetModal';
 import GlassSelect from '../../components/ui/GlassSelect';
 import { cn } from '../../utils/cn';
@@ -535,6 +536,8 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
   const [micAnon, setMicAnon] = useState(user.defaultAnonymous);
   const [funZoneError, setFunZoneError] = useState<string | null>(null);
   const [qotdSubmitting, setQotdSubmitting] = useState(false);
+  const [suggestQotdSubmitting, setSuggestQotdSubmitting] = useState(false);
+  const [suggestBattleSubmitting, setSuggestBattleSubmitting] = useState(false);
   const [battleVoting, setBattleVoting] = useState(false);
   const [memeSubmitting, setMemeSubmitting] = useState(false);
   const [shotSubmitting, setShotSubmitting] = useState(false);
@@ -596,6 +599,46 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
     return () => {
       cancelled = true;
     };
+  }, [hasBackend]);
+
+  useEffect(() => {
+    if (!hasBackend) return;
+    return realtimeClient.subscribe<{
+      kind: 'qotd' | 'battle';
+      action: 'activated' | 'deleted';
+      id: string;
+      item?: {
+        id: string;
+        prompt?: string;
+        title?: string;
+        leftLabel?: string;
+        rightLabel?: string;
+        isActive?: boolean;
+      };
+    }>('fun_zone:item_updated', (ev) => {
+      if (ev.kind === 'qotd' && ev.action === 'activated' && ev.item?.prompt) {
+        setQotdPrompt(ev.item.prompt);
+      } else if (ev.kind === 'battle' && ev.action === 'activated' && ev.item) {
+        const b = ev.item;
+        setBattles((prev) => {
+          const exists = prev.some((x) => x.id === b.id);
+          if (exists) return prev;
+          return [
+            {
+              id: b.id,
+              title: b.title || 'Which would you pick?',
+              left: { label: b.leftLabel || 'Option A', votes: 0 },
+              right: { label: b.rightLabel || 'Option B', votes: 0 },
+              voted: '',
+              suggestedBy: 'Campus',
+            },
+            ...prev,
+          ];
+        });
+      } else if (ev.kind === 'battle' && ev.action === 'deleted') {
+        setBattles((prev) => prev.filter((x) => x.id !== ev.id));
+      }
+    });
   }, [hasBackend]);
 
   const activeBattle = battles[0] ?? null;
@@ -890,8 +933,9 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
   const handleSuggestQotd = async (e: React.FormEvent) => {
     e.preventDefault();
     const promptText = suggestQotdText.trim();
-    if (!promptText) return;
+    if (!promptText || suggestQotdSubmitting) return;
     if (isBackendConfigured() && authStorage.getToken()) {
+      setSuggestQotdSubmitting(true);
       try {
         await apiClient.suggestQotd({
           prompt: promptText,
@@ -902,6 +946,8 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
           err instanceof Error ? err.message : 'Unable to submit QOTD suggestion.'
         );
         return;
+      } finally {
+        setSuggestQotdSubmitting(false);
       }
     }
     const suggestedBy = suggestQotdAnon ? 'Anonymous Student' : user.displayName;
@@ -1172,9 +1218,10 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
     e.preventDefault();
     const leftText = suggestBattleLeft.trim();
     const rightText = suggestBattleRight.trim();
-    if (!leftText || !rightText) return;
+    if (!leftText || !rightText || suggestBattleSubmitting) return;
     const titleText = suggestBattleTitle.trim() || 'Which would you pick?';
     if (isBackendConfigured() && authStorage.getToken()) {
+      setSuggestBattleSubmitting(true);
       try {
         await apiClient.suggestBattle({
           title: titleText,
@@ -1187,6 +1234,8 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
           err instanceof Error ? err.message : 'Unable to submit battle suggestion.'
         );
         return;
+      } finally {
+        setSuggestBattleSubmitting(false);
       }
     }
     const suggestedBy = suggestBattleAnon ? 'Anonymous Student' : user.displayName;
@@ -2791,9 +2840,10 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
           <div className="flex justify-end pt-1">
             <button
               type="submit"
-              className="rounded-full bg-gradient-to-r from-[#6366F1] to-[#7C3AED] px-4 py-2 text-xs font-bold text-white shadow-xs hover:opacity-95"
+              disabled={suggestQotdSubmitting || !suggestQotdText.trim()}
+              className="rounded-full bg-gradient-to-r from-[#6366F1] to-[#7C3AED] px-4 py-2 text-xs font-bold text-white shadow-xs hover:opacity-95 disabled:opacity-50"
             >
-              Send for Approval
+              {suggestQotdSubmitting ? 'Sending...' : 'Send for Approval'}
             </button>
           </div>
         </form>
@@ -2885,9 +2935,10 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
           <div className="flex justify-end pt-1">
             <button
               type="submit"
-              className="rounded-full bg-gradient-to-r from-[#6366F1] to-[#7C3AED] px-4 py-2 text-xs font-bold text-white shadow-xs hover:opacity-95"
+              disabled={suggestBattleSubmitting || !suggestBattleLeft.trim() || !suggestBattleRight.trim()}
+              className="rounded-full bg-gradient-to-r from-[#6366F1] to-[#7C3AED] px-4 py-2 text-xs font-bold text-white shadow-xs hover:opacity-95 disabled:opacity-50"
             >
-              Submit Battle Idea
+              {suggestBattleSubmitting ? 'Submitting...' : 'Submit Battle Idea'}
             </button>
           </div>
         </form>

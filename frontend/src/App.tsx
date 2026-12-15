@@ -674,7 +674,210 @@ export function App() {
     }
   }, []);
 
+  const hasSocketConnectedRef = useRef(false);
+
+  useEffect(() => {
+    const unsubs = [
+      realtimeClient.subscribe<{ post: any }>('post:created', (ev) => {
+        if (!isMountedRef.current || !ev?.post?.id) return;
+        const mapped = mapBackendPost(ev.post, user.id);
+        setPosts((prev) => {
+          if (prev.some((p) => p.id === mapped.id)) return prev;
+          return [mapped, ...prev];
+        });
+      }),
+      realtimeClient.subscribe<{ id: string }>('post:deleted', (ev) => {
+        if (!isMountedRef.current || !ev?.id) return;
+        setPosts((prev) => prev.filter((p) => p.id !== ev.id));
+      }),
+      realtimeClient.subscribe<{
+        id: string;
+        title?: string | null;
+        content?: string;
+        isSharedToCampus?: boolean;
+      }>('post:updated', (ev) => {
+        if (!isMountedRef.current || !ev?.id) return;
+        setPosts((prev) =>
+          prev.map((p) =>
+            p.id === ev.id
+              ? {
+                  ...p,
+                  ...(ev.title !== undefined ? { title: ev.title ?? undefined } : {}),
+                  ...(ev.content !== undefined ? { content: ev.content } : {}),
+                  ...(ev.isSharedToCampus !== undefined ? { isSharedToCampus: ev.isSharedToCampus } : {}),
+                }
+              : p
+          )
+        );
+      }),
+      realtimeClient.subscribe<{ postId: string; commentId: string }>('comment:deleted', (ev) => {
+        if (!isMountedRef.current || !ev?.postId || !ev?.commentId) return;
+        const removeComment = (list: PostComment[]): PostComment[] =>
+          list
+            .filter((c) => c.id !== ev.commentId)
+            .map((c) => (c.replies?.length ? { ...c, replies: removeComment(c.replies) } : c));
+        setPosts((prev) =>
+          prev.map((p) =>
+            p.id === ev.postId ? { ...p, comments: removeComment(p.comments || []) } : p
+          )
+        );
+      }),
+      realtimeClient.subscribe<{ postId: string; parentId?: string | null; comment: any }>(
+        'comment:created',
+        (ev) => {
+          if (!isMountedRef.current || !ev?.postId || !ev?.comment?.id) return;
+          const rawC = ev.comment;
+          const mappedComment: PostComment = {
+            id: rawC.id,
+            isAnonymous: Boolean(rawC.isAnonymous),
+            author: rawC.isAnonymous || !rawC.author
+              ? undefined
+              : {
+                  id: rawC.author.id,
+                  name: rawC.author.displayName || 'SRM AP Student',
+                  handle: rawC.author.handle || '@student',
+                  avatarColor: 'bg-sky-100 text-sky-800',
+                  avatarId: rawC.author.avatarId ?? null,
+                  initials: (rawC.author.displayName || 'SR')
+                    .split(/\s+/)
+                    .slice(0, 2)
+                    .map((w: string) => w[0]?.toUpperCase() || '')
+                    .join(''),
+                  department: rawC.author.department || 'CSE',
+                  year: rawC.author.year || 'Student',
+                  verified: true,
+                },
+            content: rawC.content || '',
+            timestamp: 'Just now',
+            likes: Number(rawC.likes ?? 0),
+            moderationStatus: 'published',
+            reportedBy: [],
+            replies: [],
+          };
+          const hasCommentId = (list: PostComment[], targetId: string): boolean =>
+            list.some(
+              (c) => c.id === targetId || (c.replies?.length ? hasCommentId(c.replies, targetId) : false)
+            );
+          const reconcileOptimistic = (
+            list: PostComment[],
+            parentId?: string | null
+          ): { updated: PostComment[]; reconciled: boolean } => {
+            if (!parentId) {
+              let matched = false;
+              const next = list.map((c) => {
+                if (
+                  !matched &&
+                  c.id.startsWith('c-') &&
+                  c.content === mappedComment.content &&
+                  Boolean(c.isAnonymous) === Boolean(mappedComment.isAnonymous)
+                ) {
+                  matched = true;
+                  return {
+                    ...c,
+                    id: mappedComment.id,
+                    author: mappedComment.author ?? c.author,
+                    likes: mappedComment.likes,
+                    isOwnComment: c.isOwnComment ?? true,
+                  };
+                }
+                return c;
+              });
+              return { updated: next, reconciled: matched };
+            }
+            let matched = false;
+            const next = list.map((c) => {
+              if (c.id === parentId) {
+                const replies = c.replies || [];
+                const inner = replies.map((r) => {
+                  if (
+                    !matched &&
+                    r.id.startsWith('r-') &&
+                    r.content === mappedComment.content &&
+                    Boolean(r.isAnonymous) === Boolean(mappedComment.isAnonymous)
+                  ) {
+                    matched = true;
+                    return {
+                      ...r,
+                      id: mappedComment.id,
+                      author: mappedComment.author ?? r.author,
+                      likes: mappedComment.likes,
+                      isOwnComment: r.isOwnComment ?? true,
+                    };
+                  }
+                  return r;
+                });
+                return matched ? { ...c, replies: inner } : c;
+              }
+              if (c.replies?.length) {
+                const sub = reconcileOptimistic(c.replies, parentId);
+                if (sub.reconciled) {
+                  matched = true;
+                  return { ...c, replies: sub.updated };
+                }
+              }
+              return c;
+            });
+            return { updated: next, reconciled: matched };
+          };
+          const insertComment = (list: PostComment[]): PostComment[] => {
+            if (!ev.parentId) {
+              if (list.some((c) => c.id === mappedComment.id)) return list;
+              return [...list, mappedComment];
+            }
+            return list.map((c) => {
+              if (c.id === ev.parentId) {
+                const replies = c.replies || [];
+                if (replies.some((r) => r.id === mappedComment.id)) return c;
+                return { ...c, replies: [...replies, mappedComment] };
+              }
+              if (c.replies?.length) {
+                return { ...c, replies: insertComment(c.replies) };
+              }
+              return c;
+            });
+          };
+          setPosts((prev) =>
+            prev.map((p) => {
+              if (p.id !== ev.postId) return p;
+              const current = p.comments || [];
+              if (hasCommentId(current, mappedComment.id)) return p;
+              const rec = reconcileOptimistic(current, ev.parentId);
+              if (rec.reconciled) {
+                return { ...p, comments: rec.updated };
+              }
+              return { ...p, comments: insertComment(current) };
+            })
+          );
+        }
+      ),
+      realtimeClient.subscribe<{
+        postId: string;
+        reactions: Partial<Record<ReactionType, number>>;
+        likes: number;
+      }>('reaction:updated', (ev) => {
+        if (!isMountedRef.current || !ev?.postId) return;
+        setPosts((prev) =>
+          prev.map((p) =>
+            p.id === ev.postId
+              ? { ...p, reactions: ev.reactions || {}, likes: Number(ev.likes ?? 0) }
+              : p
+          )
+        );
+      }),
+      realtimeClient.subscribe<{ report: any }>('moderation:report_updated', (ev) => {
+        if (!isMountedRef.current || !ev?.report?.id) return;
+        setReports((prev) =>
+          prev.map((r) => (r.id === ev.report.id ? { ...r, ...mapBackendReport(ev.report) } : r))
+        );
+      }),
+    ];
+    return () => {
+      unsubs.forEach((fn) => fn());
+    };
+  }, [user.id]);
+
   const connectRealtime = (token: string) => {
+    hasSocketConnectedRef.current = false;
     realtimeClient.connect(token, {
       onMessage: (payload) => {
         if (!isMountedRef.current) return;
@@ -698,6 +901,18 @@ export function App() {
         if (!isMountedRef.current) return;
         if (connected) {
           setRealtimeError(null);
+          if (hasSocketConnectedRef.current && hasBackendAuth()) {
+            // Silent state reconciliation after a WebSocket reconnect
+            void apiClient
+              .getNotifications()
+              .then((res) => {
+                if (isMountedRef.current) {
+                  setNotifications(res.notifications.map(mapBackendNotification));
+                }
+              })
+              .catch(() => undefined);
+          }
+          hasSocketConnectedRef.current = true;
         }
       },
       onError: (msg) => {
@@ -1572,10 +1787,14 @@ export function App() {
     showToast('Voted');
   };
 
-  const handleAddComment = (postId: string, content: string, isAnonymous: boolean) => {
+  const handleAddComment = async (
+    postId: string,
+    content: string,
+    isAnonymous: boolean
+  ): Promise<boolean> => {
     if (user.isSuspended) {
       showToast('Account suspended from commenting.', 'warning');
-      return;
+      return false;
     }
     const modCheck = checkContentModeration(content, enabledKeywordWords);
     const status: ModerationStatus = modCheck.flagged ? 'pending_review' : 'published';
@@ -1585,6 +1804,7 @@ export function App() {
     const newComment: PostComment = {
       id: tempId,
       isAnonymous,
+      isOwnComment: true,
       realAuthorId: user.id,
       ...(isAnonymous
         ? {}
@@ -1594,6 +1814,7 @@ export function App() {
               name: user.displayName,
               handle: user.handle,
               avatarColor: user.avatarColor,
+              avatarId: user.avatarId ?? null,
               initials: user.initials,
               department: user.department,
               year: user.year,
@@ -1614,43 +1835,43 @@ export function App() {
       )
     );
     if (hasBackendAuth()) {
-      apiClient
-        .addComment(postId, { content, isAnonymous })
-        .then((res) => {
-          setPosts((prev) =>
-            prev.map((p) =>
-              p.id === postId
-                ? {
-                    ...p,
-                    comments: p.comments.map((c) =>
-                      c.id === tempId
-                        ? {
-                            ...c,
-                            id: res.comment.id,
-                            moderationStatus: (res.heldForReview
-                              ? 'pending_review'
-                              : 'published') as ModerationStatus,
-                          }
-                        : c
-                    ),
-                  }
-                : p
-            )
-          );
-          showToast(
-            res.heldForReview
-              ? 'Comment held for moderation review.'
-              : isAnonymous
-                ? 'Anonymous comment added'
-                : 'Comment posted',
-            res.heldForReview ? 'warning' : 'success'
-          );
-        })
-        .catch((err) => {
-          setPosts(prevPosts);
-          showToast(err instanceof Error ? err.message : 'Comment failed', 'warning');
-        });
-      return;
+      try {
+        const res = await apiClient.addComment(postId, { content, isAnonymous });
+        setPosts((prev) =>
+          prev.map((p) => {
+            if (p.id !== postId) return p;
+            const alreadySynced = p.comments.some((c) => c.id === res.comment.id);
+            const nextComments = alreadySynced
+              ? p.comments.filter((c) => c.id !== tempId)
+              : p.comments.map((c) =>
+                  c.id === tempId
+                    ? {
+                        ...c,
+                        id: res.comment.id,
+                        isOwnComment: true,
+                        moderationStatus: (res.heldForReview
+                          ? 'pending_review'
+                          : 'published') as ModerationStatus,
+                      }
+                    : c
+                );
+            return { ...p, comments: nextComments };
+          })
+        );
+        showToast(
+          res.heldForReview
+            ? 'Comment held for moderation review.'
+            : isAnonymous
+              ? 'Anonymous comment added'
+              : 'Comment posted',
+          res.heldForReview ? 'warning' : 'success'
+        );
+        return true;
+      } catch (err) {
+        setPosts(prevPosts);
+        showToast(err instanceof Error ? err.message : 'Comment failed', 'warning');
+        return false;
+      }
     }
     showToast(
       modCheck.flagged
@@ -1660,18 +1881,19 @@ export function App() {
           : 'Comment posted',
       modCheck.flagged ? 'warning' : 'success'
     );
+    return true;
   };
 
-  const handleAddReply = (
+  const handleAddReply = async (
     postId: string,
     parentCommentId: string,
     content: string,
     isAnonymous: boolean,
     replyToAuthor?: string
-  ) => {
+  ): Promise<boolean> => {
     if (user.isSuspended) {
       showToast('Account suspended from replying.', 'warning');
-      return;
+      return false;
     }
     const modCheck = checkContentModeration(content, enabledKeywordWords);
     const status: ModerationStatus = modCheck.flagged ? 'pending_review' : 'published';
@@ -1681,6 +1903,7 @@ export function App() {
     const newReply: PostComment = {
       id: tempReplyId,
       isAnonymous,
+      isOwnComment: true,
       realAuthorId: user.id,
       ...(isAnonymous
         ? {}
@@ -1690,6 +1913,7 @@ export function App() {
               name: user.displayName,
               handle: user.handle,
               avatarColor: user.avatarColor,
+              avatarId: user.avatarId ?? null,
               initials: user.initials,
               department: user.department,
               year: user.year,
@@ -1716,41 +1940,81 @@ export function App() {
       )
     );
     if (hasBackendAuth()) {
-      apiClient
-        .addComment(postId, { content, isAnonymous, parentId: parentCommentId })
-        .then((res) => {
-          setPosts((prev) =>
-            prev.map((p) =>
-              p.id === postId
-                ? {
-                    ...p,
-                    comments: replaceCommentIdRecursive(
-                      p.comments,
-                      tempReplyId,
-                      res.comment.id,
-                      (res.heldForReview
-                        ? 'pending_review'
-                        : 'published') as ModerationStatus
-                    ),
-                  }
-                : p
-            )
-          );
-          showToast(
-            res.heldForReview ? 'Reply held for moderation review.' : 'Reply posted',
-            res.heldForReview ? 'warning' : 'success'
-          );
-        })
-        .catch((err) => {
-          setPosts(prevPosts);
-          showToast(err instanceof Error ? err.message : 'Reply failed', 'warning');
+      try {
+        const res = await apiClient.addComment(postId, {
+          content,
+          isAnonymous,
+          parentId: parentCommentId,
         });
-      return;
+        const hasIdRecursive = (list: PostComment[], targetId: string): boolean =>
+          list.some(
+            (c) => c.id === targetId || (c.replies?.length ? hasIdRecursive(c.replies, targetId) : false)
+          );
+        const removeIdRecursive = (list: PostComment[], targetId: string): PostComment[] =>
+          list
+            .filter((c) => c.id !== targetId)
+            .map((c) =>
+              c.replies?.length ? { ...c, replies: removeIdRecursive(c.replies, targetId) } : c
+            );
+        setPosts((prev) =>
+          prev.map((p) => {
+            if (p.id !== postId) return p;
+            const alreadySynced = hasIdRecursive(p.comments, res.comment.id);
+            const nextComments = alreadySynced
+              ? removeIdRecursive(p.comments, tempReplyId)
+              : replaceCommentIdRecursive(
+                  p.comments,
+                  tempReplyId,
+                  res.comment.id,
+                  (res.heldForReview
+                    ? 'pending_review'
+                    : 'published') as ModerationStatus
+                );
+            return { ...p, comments: nextComments };
+          })
+        );
+        showToast(
+          res.heldForReview ? 'Reply held for moderation review.' : 'Reply posted',
+          res.heldForReview ? 'warning' : 'success'
+        );
+        return true;
+      } catch (err) {
+        setPosts(prevPosts);
+        showToast(err instanceof Error ? err.message : 'Reply failed', 'warning');
+        return false;
+      }
     }
     showToast(
       modCheck.flagged ? 'Reply held for moderation review.' : 'Reply posted',
       modCheck.flagged ? 'warning' : 'success'
     );
+    return true;
+  };
+
+  const handleDeleteComment = async (postId: string, commentId: string) => {
+    const prevPosts = posts;
+    const removeCommentRecursive = (list: PostComment[]): PostComment[] =>
+      list
+        .filter((c) => c.id !== commentId)
+        .map((c) =>
+          c.replies?.length ? { ...c, replies: removeCommentRecursive(c.replies) } : c
+        );
+    setPosts((prev) =>
+      prev.map((p) =>
+        p.id === postId ? { ...p, comments: removeCommentRecursive(p.comments || []) } : p
+      )
+    );
+    if (hasBackendAuth()) {
+      try {
+        await apiClient.deleteComment(postId, commentId);
+        showToast('Reply deleted', 'info');
+      } catch (err) {
+        setPosts(prevPosts);
+        showToast(err instanceof Error ? err.message : 'Could not delete reply', 'warning');
+      }
+      return;
+    }
+    showToast('Reply deleted', 'info');
   };
 
   const handleToggleCommentLike = (postId: string, commentId: string) => {
@@ -2657,6 +2921,7 @@ export function App() {
           onVotePoll={handleVotePoll}
           onAddComment={handleAddComment}
           onAddReply={handleAddReply}
+          onDeleteComment={handleDeleteComment}
           onToggleCommentLike={handleToggleCommentLike}
           onReportPost={setReportTarget}
           onBlockAuthor={handleBlockAuthor}
@@ -2750,6 +3015,7 @@ export function App() {
             onVotePoll={handleVotePoll}
             onAddComment={handleAddComment}
             onAddReply={handleAddReply}
+            onDeleteComment={handleDeleteComment}
             onToggleCommentLike={handleToggleCommentLike}
             onReportPost={setReportTarget}
             onBlockAuthor={handleBlockAuthor}
@@ -3112,6 +3378,7 @@ export function App() {
           onVotePoll={handleVotePoll}
           onAddComment={handleAddComment}
           onAddReply={handleAddReply}
+          onDeleteComment={handleDeleteComment}
           onToggleCommentLike={handleToggleCommentLike}
           onEditPost={handleEditPost}
           onDeletePost={handleDeletePost}
@@ -3134,6 +3401,7 @@ export function App() {
           onVotePoll={handleVotePoll}
           onAddComment={handleAddComment}
           onAddReply={handleAddReply}
+          onDeleteComment={handleDeleteComment}
           onToggleCommentLike={handleToggleCommentLike}
           onReportPost={setReportTarget}
           onAuthorClick={openStudentProfile}
@@ -3169,6 +3437,7 @@ export function App() {
           onVotePoll={handleVotePoll}
           onAddComment={handleAddComment}
           onAddReply={handleAddReply}
+          onDeleteComment={handleDeleteComment}
           onToggleCommentLike={handleToggleCommentLike}
           onReportPost={setReportTarget}
         />

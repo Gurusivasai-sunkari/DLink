@@ -1,6 +1,6 @@
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import func
+from sqlalchemy import and_, func
 from sqlalchemy.orm import Session, selectinload
 
 from app.database.session import get_db
@@ -522,26 +522,30 @@ async def leave_community(
 
 
 def _require_community_access(db: Session, community_id: str, auth: AuthPayload) -> Community:
-    comm = db.query(Community).filter(Community.id == community_id).first()
+    row = (
+        db.query(Community, CommunityMember.id)
+        .outerjoin(
+            CommunityMember,
+            and_(
+                CommunityMember.communityId == Community.id,
+                CommunityMember.userId == auth.user_id,
+                CommunityMember.status == "JOINED",
+            ),
+        )
+        .filter(Community.id == community_id)
+        .first()
+    )
+    comm = row[0] if row else None
+    member_id = row[1] if row else None
     if comm is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Community not found.")
     if (not comm.isActive or comm.isArchived) and not _is_portal_admin(auth.role):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Community is inactive.")
-    if not _is_portal_staff(auth.role):
-        membership = (
-            db.query(CommunityMember)
-            .filter(
-                CommunityMember.communityId == community_id,
-                CommunityMember.userId == auth.user_id,
-                CommunityMember.status == "JOINED",
-            )
-            .first()
+    if not _is_portal_staff(auth.role) and member_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Join this community first.",
         )
-        if membership is None:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Join this community first.",
-            )
     return comm
 
 
@@ -781,6 +785,7 @@ def list_community_messages(
 async def send_community_message(
     community_id: str,
     body: SendMessageRequest,
+    request: Request,
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -800,9 +805,9 @@ async def send_community_message(
     )
     db.add(msg)
     db.commit()
-    db.refresh(msg)
 
     if msg.moderationStatus == ModerationStatus.PUBLISHED:
+        author = None if msg.isAnonymous else (getattr(request.state, "current_user", None) or db.get(User, auth.user_id))
         await sio.emit(
             "community:message",
             {
@@ -810,8 +815,8 @@ async def send_community_message(
                 "communityId": msg.communityId,
                 "isAnonymous": msg.isAnonymous,
                 "author": None
-                if msg.isAnonymous
-                else {"id": msg.author.id, "displayName": msg.author.displayName, "avatarId": msg.author.avatarId},
+                if (msg.isAnonymous or author is None)
+                else {"id": author.id, "displayName": author.displayName, "avatarId": author.avatarId},
                 "text": msg.text,
                 "imageUrl": msg.imageUrl,
                 "fileName": msg.fileName,

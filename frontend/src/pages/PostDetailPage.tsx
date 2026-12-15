@@ -23,14 +23,15 @@ interface PostDetailPageProps {
   onToggleBookmark: (postId: string) => void;
   onShare: (postId: string) => void;
   onVotePoll: (postId: string, optionId: string) => void;
-  onAddComment: (postId: string, content: string, isAnonymous: boolean) => void;
+  onAddComment: (postId: string, content: string, isAnonymous: boolean) => void | Promise<boolean>;
   onAddReply: (
     postId: string,
     parentCommentId: string,
     content: string,
     isAnonymous: boolean,
     replyToAuthor?: string
-  ) => void;
+  ) => void | Promise<boolean>;
+  onDeleteComment?: (postId: string, commentId: string) => void;
   onToggleCommentLike: (postId: string, commentId: string) => void;
   onEditPost?: (postId: string, title: string | undefined, content: string) => void;
   onDeletePost?: (postId: string) => void;
@@ -55,6 +56,7 @@ export const PostDetailPage: React.FC<PostDetailPageProps> = ({
   onVotePoll,
   onAddComment,
   onAddReply,
+  onDeleteComment,
   onToggleCommentLike,
   onEditPost,
   onDeletePost,
@@ -246,6 +248,7 @@ export const PostDetailPage: React.FC<PostDetailPageProps> = ({
             onVotePoll={onVotePoll}
             onAddComment={onAddComment}
             onAddReply={onAddReply}
+            onDeleteComment={onDeleteComment}
             onToggleCommentLike={onToggleCommentLike}
             onEditPost={onEditPost}
             onDeletePost={(id) => {

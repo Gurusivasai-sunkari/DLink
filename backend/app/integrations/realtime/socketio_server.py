@@ -99,6 +99,11 @@ def create_socketio_server() -> socketio.AsyncServer:
             live_role = payload.role.value
         await sio.save_session(sid, {"user_id": payload.user_id, "role": live_role})
         await sio.enter_room(sid, f"user:{payload.user_id}")
+        await sio.enter_room(sid, "campus:global")
+        if live_role in (UserRole.ADMIN.value, UserRole.SUPER_ADMIN.value):
+            await sio.enter_room(sid, "role:admin")
+        if live_role == UserRole.SUPER_ADMIN.value:
+            await sio.enter_room(sid, "role:super_admin")
         return True
 
     @sio.on("community:join")
@@ -131,6 +136,18 @@ def create_socketio_server() -> socketio.AsyncServer:
 
 
 sio = create_socketio_server()
+
+
+async def emit_realtime_event(
+    event: str,
+    payload: dict[str, Any],
+    *,
+    rooms: list[str] | tuple[str, ...],
+) -> None:
+    """Emit a Socket.IO event to one or more authorized rooms after DB commit."""
+    for room in rooms:
+        if room:
+            await sio.emit(event, payload, room=room)
 
 
 async def revoke_user_community_room(user_id: str, community_id: str) -> int:

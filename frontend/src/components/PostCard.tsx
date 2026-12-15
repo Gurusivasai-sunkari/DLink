@@ -79,6 +79,7 @@ interface CommentNodeProps {
   postId: string;
   depth?: number;
   isAdminView: boolean;
+  currentUserId?: string;
   currentUserDisplayName: string;
   expandedIds: Record<string, boolean>;
   onToggleExpand: (commentId: string) => void;
@@ -90,6 +91,8 @@ interface CommentNodeProps {
   onSetReplyAnon: (anon: boolean) => void;
   onReplySubmit: (e: React.FormEvent) => void;
   onToggleCommentLike: (postId: string, commentId: string) => void;
+  onDeleteComment?: (postId: string, commentId: string) => void;
+  onReportComment?: () => void;
   onAuthorClick?: (author: PublicAuthor) => void;
 }
 
@@ -98,6 +101,7 @@ const CommentNode: React.FC<CommentNodeProps> = ({
   postId,
   depth = 0,
   isAdminView,
+  currentUserId,
   currentUserDisplayName,
   expandedIds,
   onToggleExpand,
@@ -109,8 +113,11 @@ const CommentNode: React.FC<CommentNodeProps> = ({
   onSetReplyAnon,
   onReplySubmit,
   onToggleCommentLike,
+  onDeleteComment,
+  onReportComment,
   onAuthorClick,
 }) => {
+  const [menuOpen, setMenuOpen] = useState(false);
   const visibleReplies = (comment.replies ?? []).filter((r) =>
     isAdminView ? r.moderationStatus !== 'removed' : r.moderationStatus === 'published'
   );
@@ -120,6 +127,13 @@ const CommentNode: React.FC<CommentNodeProps> = ({
     comment.isAnonymous || !comment.author ? 'Anonymous Student' : comment.author.name;
 
   const isReplyingHere = replyTarget?.parentCommentId === comment.id;
+  const isOwn = Boolean(
+    comment.isOwnComment ||
+      (currentUserId &&
+        (comment.realAuthorId === currentUserId ||
+          (!comment.isAnonymous && comment.author?.id === currentUserId)))
+  );
+  const canDelete = Boolean(onDeleteComment && (isOwn || isAdminView));
 
   return (
     <div
@@ -128,13 +142,57 @@ const CommentNode: React.FC<CommentNodeProps> = ({
         depth === 0 ? 'bg-[#F5F2EC]' : 'bg-white'
       )}
     >
-      <AuthorIdentity
-        isAnonymous={comment.isAnonymous}
-        author={comment.isAnonymous ? undefined : comment.author}
-        timestamp={comment.timestamp}
-        compact
-        onAuthorClick={comment.isAnonymous ? undefined : onAuthorClick}
-      />
+      <div className="flex items-start justify-between gap-2">
+        <AuthorIdentity
+          isAnonymous={comment.isAnonymous}
+          author={comment.isAnonymous ? undefined : comment.author}
+          timestamp={comment.timestamp}
+          compact
+          onAuthorClick={comment.isAnonymous ? undefined : onAuthorClick}
+        />
+        {(canDelete || (!isOwn && onReportComment)) && (
+          <div className="relative shrink-0">
+            <button
+              type="button"
+              onClick={() => setMenuOpen((prev) => !prev)}
+              className="rounded-lg p-1 text-[#77766F] hover:bg-white/80 hover:text-[#20211F] transition"
+              aria-label="Reply options"
+            >
+              <MoreHorizontal className="h-3.5 w-3.5" />
+            </button>
+            {menuOpen && (
+              <div className="absolute right-0 top-full mt-1 w-32 rounded-xl border border-[#E7E3DC] bg-white p-1 shadow-lg z-20">
+                {canDelete && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onDeleteComment?.(postId, comment.id);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-rose-600 hover:bg-rose-50"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    Delete
+                  </button>
+                )}
+                {!isOwn && onReportComment && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onReportComment();
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-rose-600 hover:bg-rose-50"
+                  >
+                    <Flag className="h-3.5 w-3.5" />
+                    Report
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
       <p className="mt-2 break-words text-xs leading-relaxed text-[#1E293B]">
         {comment.replyToAuthor && (
           <span className="mr-1.5 inline-flex items-center rounded-md bg-[#EDF1EE] px-1.5 py-0.5 text-[10px] font-semibold text-[#526457]">
@@ -253,6 +311,7 @@ const CommentNode: React.FC<CommentNodeProps> = ({
               postId={postId}
               depth={depth + 1}
               isAdminView={isAdminView}
+              currentUserId={currentUserId}
               currentUserDisplayName={currentUserDisplayName}
               expandedIds={expandedIds}
               onToggleExpand={onToggleExpand}
@@ -264,6 +323,8 @@ const CommentNode: React.FC<CommentNodeProps> = ({
               onSetReplyAnon={onSetReplyAnon}
               onReplySubmit={onReplySubmit}
               onToggleCommentLike={onToggleCommentLike}
+              onDeleteComment={onDeleteComment}
+              onReportComment={onReportComment}
               onAuthorClick={onAuthorClick}
             />
           ))}
@@ -313,14 +374,15 @@ interface PostCardProps {
   onToggleBookmark: (postId: string) => void;
   onShare: (postId: string) => void;
   onVotePoll: (postId: string, optionId: string) => void;
-  onAddComment: (postId: string, content: string, isAnonymous: boolean) => void;
+  onAddComment: (postId: string, content: string, isAnonymous: boolean) => void | Promise<boolean>;
   onAddReply: (
     postId: string,
     parentCommentId: string,
     content: string,
     isAnonymous: boolean,
     replyToAuthor?: string
-  ) => void;
+  ) => void | Promise<boolean>;
+  onDeleteComment?: (postId: string, commentId: string) => void;
   onToggleCommentLike: (postId: string, commentId: string) => void;
   onReportPost: (post: CommunityPost) => void;
   onBlockAuthor?: (author: PublicAuthor) => void;
@@ -348,6 +410,7 @@ export const PostCard: React.FC<PostCardProps> = ({
   onVotePoll,
   onAddComment,
   onAddReply,
+  onDeleteComment,
   onToggleCommentLike,
   onReportPost,
   onBlockAuthor,
@@ -412,9 +475,13 @@ export const PostCard: React.FC<PostCardProps> = ({
     e.preventDefault();
     const trimmed = commentText.trim();
     if (!trimmed) return;
-    onAddComment(post.id, trimmed, commentAnon);
     setCommentText('');
     setShowComments(true);
+    void Promise.resolve(onAddComment(post.id, trimmed, commentAnon)).then((ok) => {
+      if (ok === false) {
+        setCommentText(trimmed);
+      }
+    });
   };
 
   const handleToggleExpand = (commentId: string) => {
@@ -426,19 +493,27 @@ export const PostCard: React.FC<PostCardProps> = ({
     if (!replyTarget) return;
     const trimmed = replyText.trim();
     if (!trimmed) return;
-    onAddReply(
-      post.id,
-      replyTarget.parentCommentId,
-      trimmed,
-      replyAnon,
-      replyTarget.replyToAuthor
-    );
+    const savedTarget = replyTarget;
     setExpandedCommentIds((prev) => ({
       ...prev,
-      [replyTarget.parentCommentId]: true,
+      [savedTarget.parentCommentId]: true,
     }));
     setReplyText('');
     setReplyTarget(null);
+    void Promise.resolve(
+      onAddReply(
+        post.id,
+        savedTarget.parentCommentId,
+        trimmed,
+        replyAnon,
+        savedTarget.replyToAuthor
+      )
+    ).then((ok) => {
+      if (ok === false) {
+        setReplyTarget(savedTarget);
+        setReplyText(trimmed);
+      }
+    });
   };
 
   const handleSaveEdit = (e: React.FormEvent) => {
@@ -1028,6 +1103,7 @@ export const PostCard: React.FC<PostCardProps> = ({
                   comment={comment}
                   postId={post.id}
                   isAdminView={isAdminView}
+                  currentUserId={currentUserId}
                   currentUserDisplayName={currentUserDisplayName}
                   expandedIds={expandedCommentIds}
                   onToggleExpand={handleToggleExpand}
@@ -1039,6 +1115,8 @@ export const PostCard: React.FC<PostCardProps> = ({
                   onSetReplyAnon={setReplyAnon}
                   onReplySubmit={handleReplySubmit}
                   onToggleCommentLike={onToggleCommentLike}
+                  onDeleteComment={onDeleteComment}
+                  onReportComment={() => onReportPost(post)}
                   onAuthorClick={onAuthorClick}
                 />
               ))}

@@ -6,6 +6,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
 from app.database.session import get_db
+from app.integrations.realtime.socketio_server import emit_realtime_event
 from app.middleware.rate_limit import content_write_rate_limiter
 from app.models import (
     CampusBattle,
@@ -18,6 +19,7 @@ from app.models import (
     DailyQuestionResponse,
     ModerationStatus,
     User,
+    UserRole,
 )
 from app.moderation.pipeline import moderation_pipeline
 from app.security.jwt import AuthPayload
@@ -195,6 +197,7 @@ def get_qotd(
             {
                 "id": r.id,
                 "isAnonymous": r.isAnonymous,
+                "isOwn": r.authorId == _auth.user_id,
                 "authorLabel": "Anonymous Student"
                 if r.isAnonymous
                 else (r.author.displayName if r.author else "Student"),
@@ -237,6 +240,7 @@ def submit_qotd_response(
         "response": {
             "id": resp.id,
             "isAnonymous": resp.isAnonymous,
+            "isOwn": True,
             "authorLabel": "Anonymous Student" if resp.isAnonymous else resp.author.displayName,
             "text": resp.text,
             "moderationStatus": resp.moderationStatus.value,
@@ -246,8 +250,40 @@ def submit_qotd_response(
     }
 
 
+@router.delete("/qotd/responses/{response_id}")
+async def delete_qotd_response(
+    response_id: str,
+    auth: AuthPayload = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    resp = (
+        db.query(DailyQuestionResponse)
+        .filter(DailyQuestionResponse.id == response_id)
+        .first()
+    )
+    if resp is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Response not found.")
+
+    is_staff = auth.role in (UserRole.ADMIN, UserRole.SUPER_ADMIN)
+    if resp.authorId != auth.user_id and not is_staff:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You can only delete your own response.",
+        )
+
+    question_id = resp.questionId
+    db.delete(resp)
+    db.commit()
+    await emit_realtime_event(
+        "fun_zone:response_deleted",
+        {"id": response_id, "questionId": question_id},
+        rooms=["campus:global", "role:admin"],
+    )
+    return {"ok": True}
+
+
 @router.post("/qotd/suggest", status_code=status.HTTP_201_CREATED, dependencies=[Depends(content_write_rate_limiter)])
-def suggest_qotd(
+async def suggest_qotd(
     body: SuggestQotdRequest,
     _auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -258,13 +294,24 @@ def suggest_qotd(
     )
     db.add(q)
     db.commit()
-    db.refresh(q)
+    item = {
+        "id": q.id,
+        "prompt": q.prompt,
+        "isActive": q.isActive,
+        "responseCount": 0,
+        "createdAt": q.createdAt.isoformat(),
+    }
+    await emit_realtime_event(
+        "fun_zone:suggestion_created",
+        {"kind": "qotd", "item": item},
+        rooms=["role:admin"],
+    )
     return {
         "question": {
             "id": q.id,
             "prompt": q.prompt,
             "isActive": q.isActive,
-            "createdAt": q.createdAt.isoformat(),
+            "createdAt": item["createdAt"],
         }
     }
 
@@ -397,7 +444,7 @@ def list_battles(
 
 
 @router.post("/battles/suggest", status_code=status.HTTP_201_CREATED, dependencies=[Depends(content_write_rate_limiter)])
-def suggest_battle(
+async def suggest_battle(
     body: SuggestBattleRequest,
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -410,8 +457,29 @@ def suggest_battle(
     )
     db.add(b)
     db.commit()
-    db.refresh(b)
-    return {"battle": _serialize_battle(b, auth.user_id)}
+    payload = {
+        "id": b.id,
+        "title": b.title,
+        "leftLabel": b.leftLabel,
+        "rightLabel": b.rightLabel,
+        "isActive": b.isActive,
+        "leftVotes": 0,
+        "rightVotes": 0,
+        "myVote": None,
+        "createdAt": b.createdAt.isoformat(),
+    }
+    await emit_realtime_event(
+        "fun_zone:suggestion_created",
+        {
+            "kind": "battle",
+            "item": {
+                **payload,
+                "totalVotes": 0,
+            },
+        },
+        rooms=["role:admin"],
+    )
+    return {"battle": payload}
 
 
 @router.post("/battles/{battle_id}/vote")
