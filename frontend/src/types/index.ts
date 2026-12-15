@@ -409,7 +409,24 @@ export interface ModerationReport {
   isAnonymousTarget: boolean;
   severity?: 'LOW' | 'MEDIUM' | 'HIGH';
   communityId?: string | null;
+  communityName?: string | null;
   reportedUserId?: string | null;
+  reportedUser?: {
+    id: string;
+    displayName: string;
+    registrationNumber?: string | null;
+    handle?: string | null;
+    activePinkSlipCount: number;
+    isSuspended: boolean;
+    pinkSlips: Array<{
+      id: string;
+      slipNumber: number;
+      reason: string;
+      status: string;
+      reportId?: string | null;
+      createdAt: string;
+    }>;
+  } | null;
   assignedAdminId?: string | null;
   resolvedById?: string | null;
   resolutionAction?: string | null;
@@ -439,12 +456,37 @@ export interface PinkSlip {
   userSuspended?: boolean;
   issuedById: string;
   issuedByName?: string;
-  slipNumber: 1 | 2;
+  slipNumber: 1 | 2 | 3;
   reason: string;
   status: 'ACTIVE' | 'EXPIRED' | 'REVERSED';
   reportId?: string | null;
+  targetType?: string | null;
+  targetId?: string | null;
   reversedReason?: string | null;
+  reversedAt?: string | null;
   createdAt: string;
+}
+
+export interface EnforcementStudent {
+  id: string;
+  displayName: string;
+  registrationNumber?: string | null;
+  handle: string;
+  department: string;
+  role: UserRole;
+  strikeCount: number;
+  isSuspended: boolean;
+  requiresSuperAdminReview: boolean;
+  pinkSlips: PinkSlip[];
+  appeals: Array<{
+    id: string;
+    targetType?: string | null;
+    targetId?: string | null;
+    reason: string;
+    status: string;
+    decisionReason?: string | null;
+    createdAt: string;
+  }>;
 }
 
 export interface PlatformAnnouncement {

@@ -20,7 +20,7 @@ class RealtimeService {
     token: string,
     handlers: {
       onMessage: (msg: RealtimeMessagePayload) => void;
-      onError?: (message: string) => void;
+      onError?: (message: string, meta?: { isAuthError: boolean }) => void;
       onConnectChange?: (connected: boolean) => void;
     }
   ): void {
@@ -31,7 +31,7 @@ class RealtimeService {
 
     const sock = io(baseUrl, {
       auth: { token },
-      transports: ['websocket', 'polling'],
+      transports: ['polling', 'websocket'],
       reconnection: true,
       reconnectionAttempts: 5,
       reconnectionDelay: 1500,
@@ -50,7 +50,18 @@ class RealtimeService {
 
     sock.on('connect_error', (err) => {
       handlers.onConnectChange?.(false);
-      handlers.onError?.(err?.message || 'Realtime connection failed');
+      const msg = err?.message || '';
+      const isAuthError = /rejected|auth|unauthorized|forbidden|401|403/i.test(msg);
+      if (isAuthError) {
+        handlers.onError?.(msg || 'Realtime authentication failed', { isAuthError: true });
+      }
+    });
+
+    sock.io.on('reconnect_failed', () => {
+      handlers.onConnectChange?.(false);
+      handlers.onError?.('Live chat connection is temporarily unavailable.', {
+        isAuthError: false,
+      });
     });
 
     sock.on('community:message', (payload: RealtimeMessagePayload) => {
@@ -76,6 +87,7 @@ class RealtimeService {
 
   disconnect(): void {
     if (this.socket) {
+      this.socket.io.off();
       this.socket.removeAllListeners();
       this.socket.disconnect();
       this.socket = null;

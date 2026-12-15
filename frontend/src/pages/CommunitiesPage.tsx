@@ -487,7 +487,8 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
           </div>
 
           <div className="p-4 sm:p-5">
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <CommunityAvatar community={activeCommunity} size="sm" />
               <span className="rounded-full bg-[#EDF1EE] px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-[#526457]">
                 {CATEGORY_TAG_LABEL[activeCommunity.category]}
               </span>

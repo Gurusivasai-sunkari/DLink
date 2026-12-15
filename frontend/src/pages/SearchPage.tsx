@@ -16,6 +16,7 @@ import type {
 import { STUDENTS } from '../data/mockData';
 import { apiClient, isBackendConfigured } from '../services/api';
 import { authStorage } from '../features/auth/mockAuth';
+import { UserAvatar } from '../components/UserAvatar';
 import { cn } from '../utils/cn';
 
 type SearchTab = 'all' | 'posts' | 'students' | 'groups' | 'doubts' | 'projects';
@@ -117,6 +118,7 @@ export const SearchPage: React.FC<SearchPageProps> = ({
             name: user.displayName,
             handle: user.handle,
             avatarColor: user.avatarColor,
+            avatarId: user.avatarId ?? null,
             initials: user.initials,
             department: user.department,
             year: user.year,
@@ -288,14 +290,13 @@ export const SearchPage: React.FC<SearchPageProps> = ({
                     onClick={() => onViewStudent(s)}
                     className="flex items-center gap-3 rounded-xl border border-[#EFEFF4] bg-[#F5F2EC] p-3 text-left hover:border-[#BAC9BE]"
                   >
-                    <span
-                      className={cn(
-                        'flex h-9 w-9 shrink-0 items-center justify-center rounded-full font-display text-xs font-bold',
-                        s.avatarColor
-                      )}
-                    >
-                      {s.initials}
-                    </span>
+                    <UserAvatar
+                      avatarId={s.avatarId}
+                      initials={s.initials}
+                      avatarColor={s.avatarColor}
+                      alt={s.name}
+                      size="sm"
+                    />
                     <div>
                       <p className="text-xs font-bold text-[#20211F]">{s.name}</p>
                       <p className="text-[11px] text-[#77766F]">

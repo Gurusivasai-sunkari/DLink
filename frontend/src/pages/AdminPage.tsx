@@ -16,7 +16,6 @@ import {
 import type {
   AuditLog,
   Community,
-  CommunityMember,
   CommunityPost,
   ModerationKeyword,
   ModerationReport,
@@ -26,10 +25,10 @@ import type {
   UserRole,
 } from '../types';
 import { isSuperAdminRole } from '../features/auth/roleAccess';
-import { apiClient, isBackendConfigured } from '../services/api';
-import { authStorage } from '../features/auth/mockAuth';
 import { checkContentModeration } from '../utils/moderationEngine';
 import { Modal } from '../components/Modal';
+import { CommunityManagerSection } from '../components/CommunityManagerSection';
+import { ReportModerationSection } from '../components/ReportModerationSection';
 import GlassSelect from '../components/ui/GlassSelect';
 import LabelInput from '../components/ui/LabelInput';
 import { cn } from '../utils/cn';
@@ -78,7 +77,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
   keywords,
   auditLogs,
   appeals,
-  onUpdateReportStatus,
+  onUpdateReportStatus: _onUpdateReportStatus,
   onModeratePost,
   onAddKeyword,
   onToggleKeyword,
@@ -100,109 +99,6 @@ export const AdminPage: React.FC<AdminPageProps> = ({
     | 'audit'
     | 'announcements'
   >('queue');
-
-  // Admin Community Management state
-  const [adminCommunities, setAdminCommunities] = useState<Community[]>(communities);
-  const [commBusy, setCommBusy] = useState(false);
-  const [commFeedback, setCommFeedback] = useState<string | null>(null);
-  const [commError, setCommError] = useState<string | null>(null);
-  const [editingComm, setEditingComm] = useState<Community | null>(null);
-  const [manageMembersComm, setManageMembersComm] = useState<Community | null>(null);
-  const [commMembersList, setCommMembersList] = useState<CommunityMember[]>([]);
-  const [assignUserId, setAssignUserId] = useState('');
-  const [assignRole, setAssignRole] = useState<'COMMUNITY_OWNER' | 'COMMUNITY_MODERATOR' | 'MEMBER'>('COMMUNITY_OWNER');
-
-  // Create Community Form state
-  const [cName, setCName] = useState('');
-  const [cDesc, setCDesc] = useState('');
-  const [cCategory, setCCategory] = useState<Community['category']>('department');
-  const [cVisibility, setCVisibility] = useState<'PUBLIC' | 'PRIVATE'>('PUBLIC');
-  const [cPurpose, setCPurpose] = useState('');
-  const [cRules, setCRules] = useState('Be respectful to all SRM AP peers.\nKeep discussions relevant and constructive.');
-  const [cDept, setCDept] = useState('');
-  const [cHostel, setCHostel] = useState('');
-  const [cClubType, setCClubType] = useState('');
-  const [cInterestTags, setCInterestTags] = useState('');
-  const [cLogoUrl, setCLogoUrl] = useState('');
-  const [cCoverUrl, setCCoverUrl] = useState('');
-
-  const refreshAdminCommunities = async () => {
-    if (isBackendConfigured() && authStorage.getToken()) {
-      try {
-        const res = await apiClient.listCommunities({ includeInactive: true });
-        setAdminCommunities(res.communities);
-        onCommunitiesChanged?.();
-      } catch (err) {
-        setCommError(err instanceof Error ? err.message : 'Failed to load communities.');
-      }
-    }
-  };
-
-  const handleCreateAdminCommunity = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setCommError(null);
-    setCommFeedback(null);
-    const rules = cRules
-      .split('\n')
-      .map((r) => r.trim())
-      .filter(Boolean);
-    if (!cName.trim() || !cDesc.trim() || !cPurpose.trim() || rules.length === 0) {
-      setCommError('Name, description, purpose, and at least one guideline are required.');
-      return;
-    }
-    setCommBusy(true);
-    try {
-      const res = await apiClient.createCommunity({
-        name: cName.trim(),
-        description: cDesc.trim(),
-        category: cCategory,
-        visibility: cVisibility,
-        purpose: cPurpose.trim(),
-        rules,
-        department: cCategory === 'department' ? cDept.trim() || undefined : undefined,
-        hostel: cCategory === 'hostel' ? cHostel.trim() || undefined : undefined,
-        clubType: cCategory === 'club' ? cClubType.trim() || undefined : undefined,
-        interestTags:
-          cCategory === 'interest'
-            ? cInterestTags
-                .split(',')
-                .map((t) => t.trim())
-                .filter(Boolean)
-            : [],
-        logoUrl: cLogoUrl.trim() || undefined,
-        coverUrl: cCoverUrl.trim() || undefined,
-        isActive: true,
-      });
-      setCName('');
-      setCDesc('');
-      setCPurpose('');
-      setCDept('');
-      setCHostel('');
-      setCClubType('');
-      setCInterestTags('');
-      setCLogoUrl('');
-      setCCoverUrl('');
-      setCommFeedback(`Created community "${res.community.name}".`);
-      await refreshAdminCommunities();
-    } catch (err) {
-      setCommError(err instanceof Error ? err.message : 'Unable to create community.');
-    } finally {
-      setCommBusy(false);
-    }
-  };
-
-  const openMemberManager = async (comm: Community) => {
-    setManageMembersComm(comm);
-    setCommMembersList(comm.members ?? []);
-    if (isBackendConfigured() && authStorage.getToken()) {
-      try {
-        const res = await apiClient.listCommunityMembers(comm.id);
-        setCommMembersList(res.members);
-      } catch (err) {
-        setCommError(err instanceof Error ? err.message : 'Unable to load members.');
-      }
-    }
-  };
 
   const isSuperAdmin = isSuperAdminRole(currentUser.role);
 
@@ -310,7 +206,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
       <div className="flex gap-1.5 overflow-x-auto no-scrollbar pb-1">
         {[
           { id: 'queue' as const, label: `Moderation (${pendingReviewPosts.length + pendingCount})`, show: true },
-          { id: 'communities' as const, label: `Communities (${adminCommunities.length || communities.length})`, show: true },
+          { id: 'communities' as const, label: `Communities (${communities.length})`, show: true },
           { id: 'students' as const, label: isSuperAdmin ? `Students & Roles (${students.length})` : `Students & Pink Slips (${students.length})`, show: true },
           { id: 'dictionary' as const, label: `Dictionary (${keywords.length})`, show: isSuperAdmin },
           { id: 'appeals' as const, label: `Appeals (${appeals.length})`, show: true },
@@ -324,9 +220,6 @@ export const AdminPage: React.FC<AdminPageProps> = ({
             type="button"
             onClick={() => {
               setAdminTab(t.id);
-              if (t.id === 'communities') {
-                void refreshAdminCommunities();
-              }
             }}
             className={cn(
               'shrink-0 rounded-full border px-3.5 py-1.5 text-xs font-semibold transition',
@@ -389,67 +282,13 @@ export const AdminPage: React.FC<AdminPageProps> = ({
 
           <div className="space-y-2.5">
             <h2 className="text-xs font-bold uppercase tracking-wider text-[#77766F]">
-              Student Reports ({reports.length})
+              Student Reports & Unified Moderation
             </h2>
-            {reports.map((rep) => (
-              <div
-                key={rep.id}
-                className="rounded-2xl border border-[#E7E3DC] bg-white p-4 space-y-2.5"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-bold text-[#20211F]">
-                      {rep.targetType}
-                    </span>
-                    {rep.isAnonymousTarget && (
-                      <span className="rounded-md bg-[#EDF1EE] px-2 py-0.5 text-[11px] font-semibold text-[#526457]">
-                        Anonymous Target
-                      </span>
-                    )}
-                    <span className="text-[11px] text-[#77766F]">{rep.reportedAt}</span>
-                  </div>
-                  <span
-                    className={cn(
-                      'rounded-full px-2.5 py-0.5 text-[11px] font-bold',
-                      rep.status === 'Pending'
-                        ? 'bg-amber-50 text-amber-700'
-                        : rep.status === 'Resolved'
-                          ? 'bg-emerald-50 text-emerald-700'
-                          : 'bg-slate-100 text-slate-600'
-                    )}
-                  >
-                    {rep.status}
-                  </span>
-                </div>
-                <p className="text-xs font-semibold text-rose-700">Reason: {rep.reason}</p>
-                <p className="rounded-xl bg-[#F5F2EC] border border-[#E7E3DC] p-3 text-xs text-[#1E293B]">
-                  “{rep.targetSnippet}”
-                </p>
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    onClick={() => onUpdateReportStatus(rep.id, 'Resolved')}
-                    className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
-                  >
-                    Remove & Resolve
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onUpdateReportStatus(rep.id, 'Dismissed')}
-                    className="rounded-lg border border-[#E7E3DC] px-3 py-1.5 text-xs font-semibold text-[#55544E] hover:bg-slate-50"
-                  >
-                    Restore / Dismiss
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onUpdateReportStatus(rep.id, 'Escalated' as ModerationReport['status'])}
-                    className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-800 hover:bg-amber-100"
-                  >
-                    Escalate to Super Admin
-                  </button>
-                </div>
-              </div>
-            ))}
+            <ReportModerationSection
+              communities={communities}
+              fallbackReports={reports}
+              isSuperAdmin={isSuperAdmin}
+            />
           </div>
         </div>
       )}
@@ -457,231 +296,11 @@ export const AdminPage: React.FC<AdminPageProps> = ({
       {/* 2. STUDENT MANAGEMENT & ROLE PROMOTION */}
       {/* 1B. ADMIN-MANAGED COMMUNITIES */}
       {adminTab === 'communities' && (
-        <div className="space-y-4">
-          {commError && (
-            <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-700">
-              {commError}
-            </div>
-          )}
-          {commFeedback && (
-            <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-700">
-              {commFeedback}
-            </div>
-          )}
-
-          {/* Create Community Form */}
-          <form
-            onSubmit={handleCreateAdminCommunity}
-            className="rounded-2xl border border-[#E7E3DC] bg-white p-4 sm:p-5 space-y-3"
-          >
-            <h2 className="font-display text-sm font-bold text-[#20211F]">
-              Create Official Community
-            </h2>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
-              <LabelInput
-                size="sm"
-                label="Community Name"
-                value={cName}
-                onChange={setCName}
-                required
-              />
-              <GlassSelect
-                size="md"
-                className="w-full"
-                value={cCategory}
-                onValueChange={(v) => setCCategory(v as Community['category'])}
-                options={[
-                  { value: 'department', label: 'DEPARTMENT' },
-                  { value: 'hostel', label: 'HOSTEL' },
-                  { value: 'club', label: 'CLUB' },
-                  { value: 'interest', label: 'INTEREST' },
-                ]}
-              />
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <GlassSelect
-                size="md"
-                className="w-full"
-                value={cVisibility}
-                onValueChange={(v) => setCVisibility(v as 'PUBLIC' | 'PRIVATE')}
-                options={[
-                  { value: 'PUBLIC', label: 'PUBLIC (Discoverable & Open Join)' },
-                  { value: 'PRIVATE', label: 'PRIVATE (Approved Members Only)' },
-                ]}
-              />
-
-              {cCategory === 'department' && (
-                <GlassSelect
-                  size="md"
-                  className="w-full"
-                  value={cDept}
-                  onValueChange={setCDept}
-                  options={[
-                    { value: '', label: 'Select department (optional)' },
-                    ...Array.from(
-                      new Set(students.map((s) => s.department).filter(Boolean))
-                    ).map((d) => ({ value: d, label: d })),
-                  ]}
-                />
-              )}
-              {cCategory === 'hostel' && (
-                <LabelInput
-                  size="sm"
-                  label="Hostel Name"
-                  value={cHostel}
-                  onChange={setCHostel}
-                />
-              )}
-              {cCategory === 'club' && (
-                <LabelInput
-                  size="sm"
-                  label="Club Type"
-                  value={cClubType}
-                  onChange={setCClubType}
-                />
-              )}
-              {cCategory === 'interest' && (
-                <LabelInput
-                  size="sm"
-                  label="Interest Tags"
-                  value={cInterestTags}
-                  onChange={setCInterestTags}
-                />
-              )}
-            </div>
-
-            <textarea
-              rows={2}
-              value={cDesc}
-              onChange={(e) => setCDesc(e.target.value)}
-              placeholder="Community description (required)"
-              className="w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3 py-2 text-xs resize-none"
-              required
-            />
-            <textarea
-              rows={2}
-              value={cPurpose}
-              onChange={(e) => setCPurpose(e.target.value)}
-              placeholder="Community purpose (required)"
-              className="w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3 py-2 text-xs resize-none"
-              required
-            />
-            <textarea
-              rows={2}
-              value={cRules}
-              onChange={(e) => setCRules(e.target.value)}
-              placeholder="Community guidelines (one per line, required)"
-              className="w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3 py-2 text-xs resize-none"
-              required
-            />
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <input
-                type="url"
-                value={cLogoUrl}
-                onChange={(e) => setCLogoUrl(e.target.value)}
-                placeholder="Logo URL (optional)"
-                className="rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3 py-2 text-xs"
-              />
-              <input
-                type="url"
-                value={cCoverUrl}
-                onChange={(e) => setCCoverUrl(e.target.value)}
-                placeholder="Cover image URL (optional)"
-                className="rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3 py-2 text-xs"
-              />
-            </div>
-
-            <div className="flex justify-end">
-              <button
-                type="submit"
-                disabled={commBusy}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-[#3F4E42] px-4 py-2 text-xs font-semibold text-white hover:bg-[#324035] disabled:opacity-50 cursor-pointer"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                {commBusy ? 'Creating...' : 'Create & Publish Community'}
-              </button>
-            </div>
-          </form>
-
-          {/* Existing Communities List */}
-          <div className="space-y-2.5">
-            {(adminCommunities.length ? adminCommunities : communities).map((c) => (
-              <div
-                key={c.id}
-                className="rounded-2xl border border-[#E7E3DC] bg-white p-4 flex flex-wrap items-center justify-between gap-3"
-              >
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="rounded-full bg-[#EDF1EE] px-2 py-0.5 text-[10px] font-bold uppercase text-[#3F4E42]">
-                      {c.category}
-                    </span>
-                    <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-[#55544E]">
-                      {c.visibility || 'PUBLIC'}
-                    </span>
-                    {c.isArchived ? (
-                      <span className="rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-semibold text-rose-700">
-                        Archived
-                      </span>
-                    ) : c.isActive === false ? (
-                      <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-700">
-                        Inactive
-                      </span>
-                    ) : (
-                      <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">
-                        Active
-                      </span>
-                    )}
-                    <span className="text-[11px] text-[#77766F]">
-                      {c.memberCount} members
-                    </span>
-                  </div>
-                  <p className="mt-1 font-display text-sm font-bold text-[#20211F]">{c.name}</p>
-                  <p className="text-xs text-[#55544E] line-clamp-1">{c.description}</p>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => openMemberManager(c)}
-                    className="rounded-lg border border-[#E7E3DC] px-2.5 py-1.5 text-[11px] font-semibold text-[#20211F] hover:bg-[#F5F2EC] cursor-pointer"
-                  >
-                    Members & Roles
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setEditingComm(c)}
-                    className="rounded-lg border border-[#E7E3DC] px-2.5 py-1.5 text-[11px] font-semibold text-[#20211F] hover:bg-[#F5F2EC] cursor-pointer"
-                  >
-                    Edit
-                  </button>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await apiClient.updateCommunity(c.id, { isActive: !(c.isActive ?? true) });
-                      await refreshAdminCommunities();
-                    }}
-                    className="rounded-lg border border-amber-200 px-2.5 py-1.5 text-[11px] font-semibold text-amber-700 hover:bg-amber-50 cursor-pointer"
-                  >
-                    {c.isActive === false ? 'Activate' : 'Deactivate'}
-                  </button>
-                  {!c.isArchived && (
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        await apiClient.updateCommunity(c.id, { isArchived: true });
-                        await refreshAdminCommunities();
-                      }}
-                      className="rounded-lg border border-rose-200 px-2.5 py-1.5 text-[11px] font-semibold text-rose-700 hover:bg-rose-50 cursor-pointer"
-                    >
-                      Archive
-                    </button>
-                  )}
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
+        <CommunityManagerSection
+          communities={communities}
+          students={students}
+          onCommunitiesChanged={onCommunitiesChanged}
+        />
       )}
 
       {adminTab === 'students' && (
@@ -737,7 +356,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                   >
                     {isSuperAdmin ? 'Manage' : 'Details'}
                   </button>
-                  {isSuperAdmin ? (
+                  {isSuperAdmin && (
                     <button
                       type="button"
                       onClick={() => onToggleSuspendStudent(stu.id)}
@@ -749,23 +368,6 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                       )}
                     >
                       {stu.isSuspended ? 'Unsuspend' : 'Suspend'}
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const reason = window.prompt(`Issue Pink Slip #1 warning to ${stu.displayName} — enter reason:`);
-                        if (!reason || reason.trim().length < 5) return;
-                        try {
-                          await apiClient.issuePinkSlip(stu.id, 1, reason.trim());
-                          window.alert(`Pink Slip #1 issued to ${stu.displayName}.`);
-                        } catch (err) {
-                          window.alert(err instanceof Error ? err.message : 'Unable to issue Pink Slip.');
-                        }
-                      }}
-                      className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-800 hover:bg-amber-100"
-                    >
-                      Issue Pink Slip
                     </button>
                   )}
                 </div>
@@ -1153,204 +755,6 @@ export const AdminPage: React.FC<AdminPageProps> = ({
         )}
       </Modal>
 
-      {/* Edit Community Modal */}
-      <Modal
-        open={Boolean(editingComm)}
-        onClose={() => setEditingComm(null)}
-        title={`Edit ${editingComm?.name ?? 'Community'}`}
-      >
-        {editingComm && (
-          <form
-            onSubmit={async (e) => {
-              e.preventDefault();
-              await apiClient.updateCommunity(editingComm.id, {
-                name: editingComm.name,
-                description: editingComm.description,
-                purpose: editingComm.purpose,
-                visibility: editingComm.visibility || 'PUBLIC',
-              });
-              setEditingComm(null);
-              await refreshAdminCommunities();
-            }}
-            className="space-y-3"
-          >
-            <LabelInput
-              size="sm"
-              label="Community Name"
-              value={editingComm.name}
-              onChange={(val) => setEditingComm({ ...editingComm, name: val })}
-              required
-            />
-            <GlassSelect
-              size="md"
-              className="w-full"
-              value={editingComm.visibility || 'PUBLIC'}
-              onValueChange={(v) =>
-                setEditingComm({
-                  ...editingComm,
-                  visibility: v as 'PUBLIC' | 'PRIVATE',
-                })
-              }
-              options={[
-                { value: 'PUBLIC', label: 'PUBLIC' },
-                { value: 'PRIVATE', label: 'PRIVATE' },
-              ]}
-            />
-            <textarea
-              rows={2}
-              value={editingComm.description}
-              onChange={(e) =>
-                setEditingComm({ ...editingComm, description: e.target.value })
-              }
-              className="w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3 py-2 text-xs resize-none"
-              required
-            />
-            <textarea
-              rows={2}
-              value={editingComm.purpose || ''}
-              onChange={(e) =>
-                setEditingComm({ ...editingComm, purpose: e.target.value })
-              }
-              placeholder="Purpose"
-              className="w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3 py-2 text-xs resize-none"
-            />
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setEditingComm(null)}
-                className="rounded-xl border border-[#E7E3DC] px-4 py-2 text-xs font-semibold"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                className="rounded-xl bg-[#3F4E42] px-4 py-2 text-xs font-semibold text-white"
-              >
-                Save Changes
-              </button>
-            </div>
-          </form>
-        )}
-      </Modal>
-
-      {/* Community Members & Roles Manager Modal */}
-      <Modal
-        open={Boolean(manageMembersComm)}
-        onClose={() => setManageMembersComm(null)}
-        title={`Manage Members — ${manageMembersComm?.name ?? ''}`}
-      >
-        {manageMembersComm && (
-          <div className="space-y-4">
-            <div className="flex flex-wrap gap-2">
-              <GlassSelect
-                size="md"
-                className="flex-1 min-w-[160px]"
-                value={assignUserId}
-                onValueChange={setAssignUserId}
-                options={[
-                  { value: '', label: 'Select user to add/assign role...' },
-                  ...students.map((s) => ({
-                    value: s.id,
-                    label: `${s.displayName} (${s.handle})`,
-                  })),
-                ]}
-              />
-              <GlassSelect
-                size="md"
-                value={assignRole}
-                onValueChange={(v) => setAssignRole(v as any)}
-                options={[
-                  { value: 'COMMUNITY_OWNER', label: 'COMMUNITY_OWNER' },
-                  { value: 'COMMUNITY_MODERATOR', label: 'COMMUNITY_MODERATOR' },
-                  { value: 'MEMBER', label: 'MEMBER' },
-                ]}
-              />
-              <button
-                type="button"
-                disabled={!assignUserId}
-                onClick={async () => {
-                  if (!assignUserId) return;
-                  await apiClient.updateCommunityMember(manageMembersComm.id, assignUserId, {
-                    role: assignRole,
-                    status: 'JOINED',
-                  });
-                  await openMemberManager(manageMembersComm);
-                  await refreshAdminCommunities();
-                }}
-                className="rounded-xl bg-[#3F4E42] px-3 py-2 text-xs font-semibold text-white disabled:opacity-40 cursor-pointer"
-              >
-                Assign
-              </button>
-            </div>
-
-            <div className="space-y-2 max-h-72 overflow-y-auto">
-              {commMembersList.length === 0 ? (
-                <p className="text-xs text-[#77766F]">No members yet.</p>
-              ) : (
-                commMembersList.map((m) => (
-                  <div
-                    key={m.id}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] p-2.5"
-                  >
-                    <div>
-                      <p className="text-xs font-bold text-[#20211F]">
-                        {m.displayName || m.name}
-                      </p>
-                      <p className="text-[11px] text-[#77766F]">
-                        {m.role} • {m.status || 'JOINED'}
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      {m.status === 'PENDING' && (
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            await apiClient.updateCommunityMember(manageMembersComm.id, m.id, {
-                              status: 'JOINED',
-                            });
-                            await openMemberManager(manageMembersComm);
-                            await refreshAdminCommunities();
-                          }}
-                          className="rounded-lg bg-emerald-600 px-2 py-1 text-[10px] font-semibold text-white cursor-pointer"
-                        >
-                          Approve
-                        </button>
-                      )}
-                      <GlassSelect
-                        size="sm"
-                        value={m.role}
-                        onValueChange={async (v) => {
-                          await apiClient.updateCommunityMember(manageMembersComm.id, m.id, {
-                            role: v as any,
-                          });
-                          await openMemberManager(manageMembersComm);
-                          await refreshAdminCommunities();
-                        }}
-                        options={[
-                          { value: 'COMMUNITY_OWNER', label: 'COMMUNITY_OWNER' },
-                          { value: 'COMMUNITY_MODERATOR', label: 'COMMUNITY_MODERATOR' },
-                          { value: 'MEMBER', label: 'MEMBER' },
-                        ]}
-                      />
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          await apiClient.removeCommunityMember(manageMembersComm.id, m.id);
-                          await openMemberManager(manageMembersComm);
-                          await refreshAdminCommunities();
-                        }}
-                        className="rounded-lg border border-rose-200 px-2 py-1 text-[10px] font-semibold text-rose-600 hover:bg-rose-50 cursor-pointer"
-                      >
-                        Remove
-                      </button>
-                    </div>
-                  </div>
-                ))
-              )}
-            </div>
-          </div>
-        )}
-      </Modal>
     </div>
   );
 };

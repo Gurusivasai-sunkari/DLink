@@ -1,0 +1,589 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import { AlertTriangle, ChevronLeft, ChevronRight, Search, ShieldAlert, Trash2 } from 'lucide-react';
+import type { Community, ModerationReport } from '../types';
+import { apiClient, isBackendConfigured } from '../services/api';
+import { mapBackendReport } from '../services/mappers';
+import { Modal } from './Modal';
+import GlassSelect from './ui/GlassSelect';
+import LabelInput from './ui/LabelInput';
+import { cn } from '../utils/cn';
+
+type ModerationActionType = 'DISMISS' | 'DELETE_CONTENT' | 'DELETE_AND_PINK_SLIP' | 'ISSUE_PINK_SLIP';
+
+interface ReportModerationSectionProps {
+  communities: Community[];
+  fallbackReports: ModerationReport[];
+  isSuperAdmin: boolean;
+  onReportUpdated?: () => void;
+  onOverrideReport?: (reportId: string, status: 'REVIEWED' | 'RESOLVED' | 'DISMISSED', reason: string) => void;
+}
+
+const ORDINALS = ['1st', '2nd', '3rd'] as const;
+
+export const ReportModerationSection: React.FC<ReportModerationSectionProps> = ({
+  communities,
+  fallbackReports,
+  isSuperAdmin,
+  onReportUpdated,
+  onOverrideReport,
+}) => {
+  const [reports, setReports] = useState<ModerationReport[]>(fallbackReports);
+  const [total, setTotal] = useState<number>(fallbackReports.length);
+  const [page, setPage] = useState<number>(1);
+  const pageSize = 15;
+
+  const [searchQuery, setSearchQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState('ALL');
+  const [typeFilter, setTypeFilter] = useState('ALL');
+  const [severityFilter, setSeverityFilter] = useState('ALL');
+  const [communityFilter, setCommunityFilter] = useState('ALL');
+  const [pinkSlipFilter, setPinkSlipFilter] = useState('ALL');
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
+
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const [actionModal, setActionModal] = useState<{
+    report: ModerationReport;
+    action: ModerationActionType;
+    title: string;
+    requiresReason: boolean;
+  } | null>(null);
+  const [actionReason, setActionReason] = useState('');
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+
+  const [overrideTarget, setOverrideTarget] = useState<ModerationReport | null>(null);
+  const [overrideStatus, setOverrideStatus] = useState<'REVIEWED' | 'RESOLVED' | 'DISMISSED'>('RESOLVED');
+  const [overrideReason, setOverrideReason] = useState('');
+
+  const loadReports = useCallback(async () => {
+    if (!isBackendConfigured()) {
+      setReports(fallbackReports);
+      setTotal(fallbackReports.length);
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await apiClient.listReports({
+        q: searchQuery.trim() || undefined,
+        status: statusFilter,
+        targetType: typeFilter,
+        severity: severityFilter,
+        communityId: communityFilter,
+        dateFrom: dateFrom || undefined,
+        dateTo: dateTo || undefined,
+        hasPinkSlips:
+          pinkSlipFilter === 'WITH_SLIPS' ? true : pinkSlipFilter === 'NO_SLIPS' ? false : undefined,
+        page,
+        pageSize,
+      });
+      setReports(res.reports.map(mapBackendReport));
+      setTotal(res.total);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load moderation reports.');
+    } finally {
+      setLoading(false);
+    }
+  }, [
+    searchQuery,
+    statusFilter,
+    typeFilter,
+    severityFilter,
+    communityFilter,
+    pinkSlipFilter,
+    dateFrom,
+    dateTo,
+    page,
+    fallbackReports,
+  ]);
+
+  useEffect(() => {
+    void loadReports();
+  }, [loadReports]);
+
+  const handleExecuteAction = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!actionModal) return;
+    const trimmed = actionReason.trim();
+    if (actionModal.requiresReason && trimmed.length < 5) {
+      setActionError('Please enter a documented reason (at least 5 characters).');
+      return;
+    }
+    setSubmitting(true);
+    setActionError(null);
+    try {
+      const res = await apiClient.moderateReport(
+        actionModal.report.id,
+        actionModal.action,
+        trimmed || undefined
+      );
+      setActionModal(null);
+      setActionReason('');
+      await loadReports();
+      onReportUpdated?.();
+      if (res.escalatedToSuperAdmin) {
+        window.alert(
+          'Pink Slip #3 issued. This student has been escalated to Super Admin for suspension review (not auto-suspended).'
+        );
+      }
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Moderation action failed.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+
+  return (
+    <div className="space-y-4">
+      <div className="rounded-2xl border border-[#E7E3DC] bg-white p-4 space-y-3">
+        <div className="flex flex-col sm:flex-row gap-2.5">
+          <div className="relative flex-1">
+            <Search className="w-4 h-4 text-[#77766F] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => {
+                setSearchQuery(e.target.value);
+                setPage(1);
+              }}
+              placeholder="Search by student name, reg no, report ID, or keywords..."
+              className="w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] pl-9 pr-3 py-2 text-xs text-[#20211F] placeholder:text-[#77766F] focus:outline-none focus:border-[#526457]"
+            />
+          </div>
+          <div className="flex gap-2">
+            <input
+              type="date"
+              value={dateFrom}
+              onChange={(e) => {
+                setDateFrom(e.target.value);
+                setPage(1);
+              }}
+              aria-label="Date from"
+              className="rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-2.5 py-2 text-xs text-[#20211F]"
+            />
+            <input
+              type="date"
+              value={dateTo}
+              onChange={(e) => {
+                setDateTo(e.target.value);
+                setPage(1);
+              }}
+              aria-label="Date to"
+              className="rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-2.5 py-2 text-xs text-[#20211F]"
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
+          <GlassSelect
+            size="sm"
+            value={statusFilter}
+            onValueChange={(v) => {
+              setStatusFilter(v);
+              setPage(1);
+            }}
+            options={[
+              { value: 'ALL', label: 'All Statuses' },
+              { value: 'PENDING', label: 'Pending' },
+              { value: 'REVIEWED', label: 'In Review' },
+              { value: 'ESCALATED', label: 'Escalated' },
+              { value: 'RESOLVED', label: 'Resolved' },
+              { value: 'DISMISSED', label: 'Dismissed' },
+            ]}
+          />
+          <GlassSelect
+            size="sm"
+            value={typeFilter}
+            onValueChange={(v) => {
+              setTypeFilter(v);
+              setPage(1);
+            }}
+            options={[
+              { value: 'ALL', label: 'All Content Types' },
+              { value: 'Post', label: 'Post' },
+              { value: 'Comment', label: 'Comment' },
+              { value: 'CommunityMessage', label: 'Community Message' },
+              { value: 'User', label: 'User' },
+            ]}
+          />
+          <GlassSelect
+            size="sm"
+            value={severityFilter}
+            onValueChange={(v) => {
+              setSeverityFilter(v);
+              setPage(1);
+            }}
+            options={[
+              { value: 'ALL', label: 'All Severities' },
+              { value: 'HIGH', label: 'High Severity' },
+              { value: 'MEDIUM', label: 'Medium Severity' },
+              { value: 'LOW', label: 'Low Severity' },
+            ]}
+          />
+          <GlassSelect
+            size="sm"
+            value={communityFilter}
+            onValueChange={(v) => {
+              setCommunityFilter(v);
+              setPage(1);
+            }}
+            options={[
+              { value: 'ALL', label: 'All Communities' },
+              ...communities.map((c) => ({ value: c.id, label: c.name })),
+            ]}
+          />
+          <GlassSelect
+            size="sm"
+            value={pinkSlipFilter}
+            onValueChange={(v) => {
+              setPinkSlipFilter(v);
+              setPage(1);
+            }}
+            options={[
+              { value: 'ALL', label: 'All Violation Histories' },
+              { value: 'WITH_SLIPS', label: 'Has Active Pink Slips' },
+              { value: 'NO_SLIPS', label: 'No Active Pink Slips' },
+            ]}
+          />
+        </div>
+      </div>
+
+      {error && (
+        <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-700">
+          {error}
+        </div>
+      )}
+
+      {loading ? (
+        <div className="rounded-2xl border border-[#E7E3DC] bg-white p-8 text-center text-xs text-[#77766F]">
+          Loading moderation reports...
+        </div>
+      ) : reports.length === 0 ? (
+        <div className="rounded-2xl border border-[#E7E3DC] bg-white p-8 text-center text-xs text-[#77766F]">
+          No reports match your current filters.
+        </div>
+      ) : (
+        <div className="space-y-3">
+          {reports.map((rep) => {
+            const activeSlips = rep.reportedUser?.activePinkSlipCount ?? 0;
+            const nextSlipIndex = Math.min(2, activeSlips);
+            const nextOrdinal = ORDINALS[nextSlipIndex];
+            const atEscalationLimit = activeSlips >= 3;
+
+            return (
+              <div
+                key={rep.id}
+                className="rounded-2xl border border-[#E7E3DC] bg-white p-4 space-y-3"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span className="font-mono text-[11px] text-[#77766F]">#{rep.id.slice(0, 8)}</span>
+                    <span className="rounded bg-[#F5F2EC] px-2 py-0.5 font-semibold text-[#20211F]">
+                      {rep.targetType}
+                    </span>
+                    <span
+                      className={cn(
+                        'rounded px-2 py-0.5 text-[11px] font-semibold',
+                        rep.severity === 'HIGH'
+                          ? 'bg-rose-50 text-rose-700'
+                          : 'bg-amber-50 text-amber-800'
+                      )}
+                    >
+                      {rep.severity || 'MEDIUM'}
+                    </span>
+                    {rep.communityName && (
+                      <span className="rounded bg-[#EDF1EE] px-2 py-0.5 text-[11px] font-medium text-[#526457]">
+                        {rep.communityName}
+                      </span>
+                    )}
+                    <span className="text-[11px] text-[#77766F]">{rep.reportedAt}</span>
+                  </div>
+                  <span
+                    className={cn(
+                      'rounded-full px-2.5 py-0.5 text-[11px] font-bold',
+                      rep.status === 'Pending'
+                        ? 'bg-amber-50 text-amber-700'
+                        : rep.status === 'Resolved'
+                          ? 'bg-emerald-50 text-emerald-700'
+                          : 'bg-slate-100 text-slate-600'
+                    )}
+                  >
+                    {rep.status}
+                  </span>
+                </div>
+
+                {rep.reportedUser && (
+                  <div className="rounded-xl border border-[#E7E3DC] bg-[#FAF9F6] px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div>
+                      <span className="font-bold text-[#20211F]">{rep.reportedUser.displayName}</span>
+                      {rep.reportedUser.registrationNumber && (
+                        <span className="ml-2 font-mono text-[11px] text-[#77766F]">
+                          {rep.reportedUser.registrationNumber}
+                        </span>
+                      )}
+                      {rep.reportedUser.isSuspended && (
+                        <span className="ml-2 rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-bold text-rose-700">
+                          Suspended
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span
+                        className={cn(
+                          'rounded-full px-2.5 py-0.5 text-[11px] font-bold',
+                          atEscalationLimit
+                            ? 'bg-rose-100 text-rose-800'
+                            : activeSlips > 0
+                              ? 'bg-amber-100 text-amber-800'
+                              : 'bg-slate-100 text-slate-700'
+                        )}
+                      >
+                        Active Pink Slips: {activeSlips}/3
+                      </span>
+                    </div>
+                  </div>
+                )}
+
+                {rep.reportedUser && rep.reportedUser.pinkSlips.length > 0 && (
+                  <div className="rounded-xl border border-amber-200/70 bg-amber-50/40 px-3 py-2 space-y-1">
+                    <p className="text-[11px] font-bold text-amber-900">
+                      Previous Violation History ({rep.reportedUser.pinkSlips.length})
+                    </p>
+                    {rep.reportedUser.pinkSlips.slice(0, 3).map((s) => (
+                      <p key={s.id} className="text-[11px] text-[#55544E]">
+                        <span className="font-semibold">
+                          Slip #{s.slipNumber} ({s.status}):
+                        </span>{' '}
+                        {s.reason}
+                      </p>
+                    ))}
+                  </div>
+                )}
+
+                <p className="text-xs font-semibold text-rose-700">Report Reason: {rep.reason}</p>
+                <p className="rounded-xl bg-[#F5F2EC] border border-[#E7E3DC] p-3 text-xs text-[#1E293B]">
+                  “{rep.targetSnippet}”
+                </p>
+
+                {rep.resolutionReason && (
+                  <p className="text-[11px] text-[#55544E]">
+                    Resolution ({rep.resolutionAction || rep.status}): {rep.resolutionReason}
+                  </p>
+                )}
+
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActionReason('');
+                      setActionError(null);
+                      setActionModal({
+                        report: rep,
+                        action: 'DISMISS',
+                        title: 'Dismiss Report & Keep Content',
+                        requiresReason: false,
+                      });
+                    }}
+                    className="rounded-lg border border-[#E7E3DC] px-3 py-1.5 text-xs font-semibold text-[#55544E] hover:bg-slate-50"
+                  >
+                    Dismiss Report
+                  </button>
+
+                  {rep.targetType !== 'User' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActionReason('');
+                        setActionError(null);
+                        setActionModal({
+                          report: rep,
+                          action: 'DELETE_CONTENT',
+                          title: 'Delete Content Only',
+                          requiresReason: false,
+                        });
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      Delete Content
+                    </button>
+                  )}
+
+                  {atEscalationLimit ? (
+                    <span className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-800">
+                      <ShieldAlert className="w-3.5 h-3.5" />
+                      3 Active Slips — Escalated to Super Admin Review
+                    </span>
+                  ) : (
+                    <>
+                      {rep.targetType !== 'User' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActionReason('');
+                            setActionError(null);
+                            setActionModal({
+                              report: rep,
+                              action: 'DELETE_AND_PINK_SLIP',
+                              title: `Delete Content + Issue ${nextOrdinal} Pink Slip`,
+                              requiresReason: true,
+                            });
+                          }}
+                          className="inline-flex items-center gap-1 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-700"
+                        >
+                          <AlertTriangle className="w-3.5 h-3.5" />
+                          Delete Content + Issue {nextOrdinal} Pink Slip
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActionReason('');
+                          setActionError(null);
+                          setActionModal({
+                            report: rep,
+                            action: 'ISSUE_PINK_SLIP',
+                            title: `Issue ${nextOrdinal} Pink Slip (Keep Content)`,
+                            requiresReason: true,
+                          });
+                        }}
+                        className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100"
+                      >
+                        Issue {nextOrdinal} Pink Slip
+                      </button>
+                    </>
+                  )}
+
+                  {isSuperAdmin && onOverrideReport && (rep.status === 'Resolved' || rep.status === 'Dismissed') && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOverrideTarget(rep);
+                        setOverrideStatus('RESOLVED');
+                        setOverrideReason('');
+                      }}
+                      className="rounded-lg border border-[#3F4E42] px-3 py-1.5 text-xs font-semibold text-[#3F4E42] hover:bg-[#EDF1EE]"
+                    >
+                      Override Decision
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {total > pageSize && (
+        <div className="flex items-center justify-between rounded-2xl border border-[#E7E3DC] bg-white px-4 py-2.5 text-xs">
+          <span className="text-[#77766F]">
+            Page {page} of {totalPages} ({total} reports)
+          </span>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={page <= 1}
+              onClick={() => setPage((p) => Math.max(1, p - 1))}
+              className="inline-flex items-center gap-1 rounded-lg border border-[#E7E3DC] px-2.5 py-1 font-semibold disabled:opacity-40"
+            >
+              <ChevronLeft className="w-3.5 h-3.5" />
+              Prev
+            </button>
+            <button
+              type="button"
+              disabled={page >= totalPages}
+              onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+              className="inline-flex items-center gap-1 rounded-lg border border-[#E7E3DC] px-2.5 py-1 font-semibold disabled:opacity-40"
+            >
+              Next
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {actionModal && (
+        <Modal open={true} onClose={() => setActionModal(null)} title={actionModal.title}>
+          <form onSubmit={handleExecuteAction} className="p-5 space-y-4">
+            <p className="text-xs text-[#55544E]">
+              Report #{actionModal.report.id.slice(0, 8)} • {actionModal.report.targetType}
+            </p>
+            <LabelInput
+              label={actionModal.requiresReason ? 'Documented Violation Reason (Required)' : 'Moderator Note (Optional)'}
+              value={actionReason}
+              onChange={setActionReason}
+              background="#F3F1EC"
+              required={actionModal.requiresReason}
+            />
+            {actionError && <p className="text-xs text-rose-600">{actionError}</p>}
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setActionModal(null)}
+                className="rounded-xl border border-[#E7E3DC] px-4 py-2 text-xs font-semibold text-[#55544E]"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={submitting}
+                className="rounded-xl bg-[#3F4E42] px-4 py-2 text-xs font-semibold text-white disabled:opacity-50"
+              >
+                {submitting ? 'Saving...' : 'Confirm Decision'}
+              </button>
+            </div>
+          </form>
+        </Modal>
+      )}
+
+      {overrideTarget && onOverrideReport && (
+        <Modal open={true} onClose={() => setOverrideTarget(null)} title="Override Moderation Decision">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!overrideReason.trim()) return;
+              onOverrideReport(overrideTarget.id, overrideStatus, overrideReason.trim());
+              setOverrideTarget(null);
+            }}
+            className="p-5 space-y-4"
+          >
+            <GlassSelect
+              label="New Report Status"
+              value={overrideStatus}
+              onValueChange={(v) => setOverrideStatus(v as 'REVIEWED' | 'RESOLVED' | 'DISMISSED')}
+              options={[
+                { value: 'RESOLVED', label: 'Resolved' },
+                { value: 'DISMISSED', label: 'Dismissed' },
+                { value: 'REVIEWED', label: 'In Review' },
+              ]}
+            />
+            <LabelInput
+              label="Override Reason"
+              value={overrideReason}
+              onChange={setOverrideReason}
+              background="#F3F1EC"
+              required
+            />
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setOverrideTarget(null)}
+                className="rounded-xl border border-[#E7E3DC] px-4 py-2 text-xs font-semibold text-[#55544E]"
+              >
+                Cancel
+              </button>
+              <button type="submit" className="rounded-xl bg-[#3F4E42] px-4 py-2 text-xs font-semibold text-white">
+                Save Override
+              </button>
+            </div>
+          </form>
+        </Modal>
+      )}
+    </div>
+  );
+};

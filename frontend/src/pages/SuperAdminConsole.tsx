@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BookX,
@@ -17,6 +17,7 @@ import {
   Upload,
   UserCheck,
   UserCog,
+  Users,
   X,
 } from 'lucide-react';
 import type {
@@ -37,6 +38,9 @@ import { apiClient, isBackendConfigured } from '../services/api';
 import { authStorage } from '../features/auth/mockAuth';
 import { checkContentModeration } from '../utils/moderationEngine';
 import { Modal } from '../components/Modal';
+import { CommunityManagerSection } from '../components/CommunityManagerSection';
+import { ReportModerationSection } from '../components/ReportModerationSection';
+import { StudentEnforcementSection } from '../components/StudentEnforcementSection';
 import GlassSelect from '../components/ui/GlassSelect';
 import LabelInput from '../components/ui/LabelInput';
 import { cn } from '../utils/cn';
@@ -44,6 +48,7 @@ import { cn } from '../utils/cn';
 type ConsoleModule =
   | 'overview'
   | 'reports'
+  | 'communities'
   | 'fun-zone'
   | 'staff'
   | 'dictionary'
@@ -81,17 +86,19 @@ interface SuperAdminConsoleProps {
   ) => void;
   onToggleSuspendStudent: (studentId: string, reason?: string) => void;
   onResolveAppeal: (appealId: string, status: 'Approved' | 'Rejected') => void;
+  onCommunitiesChanged?: () => void;
   onSignOut?: () => void;
 }
 
 const NAV_ITEMS: { id: ConsoleModule; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
   { id: 'reports', label: 'Reports & Escalations', icon: FileWarning },
+  { id: 'communities', label: 'Communities', icon: Users },
   { id: 'fun-zone', label: 'Fun Zone Queue', icon: Sparkles },
   { id: 'staff', label: 'Admin & Mod Management', icon: UserCog },
   { id: 'dictionary', label: 'Restricted Dictionary', icon: BookX },
   { id: 'hashtags', label: 'Official Hashtags', icon: Hash },
-  { id: 'pink-slips', label: 'Pink Slips & Suspensions', icon: AlertTriangle },
+  { id: 'pink-slips', label: 'Student Enforcement Records', icon: AlertTriangle },
   { id: 'appeals', label: 'Appeals', icon: Scale },
   { id: 'name-requests', label: 'Display Name Requests', icon: UserCheck },
   { id: 'audit', label: 'Audit Logs', icon: ClipboardList },
@@ -106,7 +113,7 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
   keywords,
   auditLogs,
   appeals,
-  onUpdateReportStatus,
+  onUpdateReportStatus: _onUpdateReportStatus,
   onAddKeyword,
   onToggleKeyword,
   onRemoveKeyword,
@@ -114,6 +121,7 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
   onChangeStudentRole,
   onToggleSuspendStudent,
   onResolveAppeal,
+  onCommunitiesChanged,
   onSignOut,
 }) => {
   const [activeModule, setActiveModule] = useState<ConsoleModule>('overview');
@@ -133,11 +141,11 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
   });
   const [feedback, setFeedback] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [governanceLoading, setGovernanceLoading] = useState(false);
+  const [governanceFailures, setGovernanceFailures] = useState<string[]>([]);
+  const governanceReqRef = useRef(0);
 
   // Filters
-  const [reportStatusFilter, setReportStatusFilter] = useState<string>('ALL');
-  const [reportTypeFilter, setReportTypeFilter] = useState<string>('ALL');
-  const [reportSeverityFilter, setReportSeverityFilter] = useState<string>('ALL');
   const [selectedReport, setSelectedReport] = useState<ModerationReport | null>(null);
   const [overrideReason, setOverrideReason] = useState('');
 
@@ -215,24 +223,49 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
 
   const loadGovernanceData = useCallback(async () => {
     if (!isBackendConfigured() || !authStorage.getToken()) return;
-    try {
-      const [ov, st, ps, dn, gs, ht] = await Promise.all([
-        apiClient.getGovernanceOverview(),
-        apiClient.listStaffAccounts(),
-        apiClient.listPinkSlips(),
-        apiClient.listAdminDisplayNameRequests(),
-        apiClient.getGovernanceSettings(),
-        apiClient.listAdminHashtags(),
-      ]);
-      setOverview(ov);
-      setStaffAccounts(st.staff);
-      setPinkSlips(ps.pinkSlips);
-      setNameRequests(dn.requests);
-      setGovSettings(gs.settings);
-      setHashtagsList(ht.hashtags);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to load governance data.');
-    }
+    const reqId = ++governanceReqRef.current;
+    setGovernanceLoading(true);
+    const results = await Promise.allSettled([
+      apiClient.getGovernanceOverview(),
+      apiClient.listStaffAccounts(),
+      apiClient.listPinkSlips(),
+      apiClient.listAdminDisplayNameRequests(),
+      apiClient.getGovernanceSettings(),
+      apiClient.listAdminHashtags(),
+    ]);
+    if (reqId !== governanceReqRef.current) return;
+
+    const labels = [
+      'Governance Overview',
+      'Staff Accounts',
+      'Pink Slips',
+      'Display Name Requests',
+      'Governance Settings',
+      'Official Hashtags',
+    ];
+    const failed: string[] = [];
+    const [ov, st, ps, dn, gs, ht] = results;
+
+    if (ov.status === 'fulfilled') setOverview(ov.value);
+    else failed.push(`${labels[0]} (${ov.reason instanceof Error ? ov.reason.message : 'failed'})`);
+
+    if (st.status === 'fulfilled') setStaffAccounts(st.value.staff);
+    else failed.push(`${labels[1]} (${st.reason instanceof Error ? st.reason.message : 'failed'})`);
+
+    if (ps.status === 'fulfilled') setPinkSlips(ps.value.pinkSlips);
+    else failed.push(`${labels[2]} (${ps.reason instanceof Error ? ps.reason.message : 'failed'})`);
+
+    if (dn.status === 'fulfilled') setNameRequests(dn.value.requests);
+    else failed.push(`${labels[3]} (${dn.reason instanceof Error ? dn.reason.message : 'failed'})`);
+
+    if (gs.status === 'fulfilled') setGovSettings(gs.value.settings);
+    else failed.push(`${labels[4]} (${gs.reason instanceof Error ? gs.reason.message : 'failed'})`);
+
+    if (ht.status === 'fulfilled') setHashtagsList(ht.value.hashtags);
+    else failed.push(`${labels[5]} (${ht.reason instanceof Error ? ht.reason.message : 'failed'})`);
+
+    setGovernanceFailures(failed);
+    setGovernanceLoading(false);
   }, []);
 
   const loadFunZoneQueue = useCallback(async () => {
@@ -305,13 +338,6 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
       setErrorMsg(err instanceof Error ? err.message : 'Failed to delete Campus Battle.');
     }
   };
-
-  const filteredReports = reports.filter((r) => {
-    if (reportStatusFilter !== 'ALL' && r.status.toUpperCase() !== reportStatusFilter) return false;
-    if (reportTypeFilter !== 'ALL' && r.targetType !== reportTypeFilter) return false;
-    if (reportSeverityFilter !== 'ALL' && (r.severity || 'MEDIUM') !== reportSeverityFilter) return false;
-    return true;
-  });
 
   const filteredKeywords = keywords.filter((k) => {
     const q = kwSearch.trim().toLowerCase();
@@ -556,6 +582,22 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
               </button>
             </div>
           )}
+          {governanceFailures.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-900">
+              <div>
+                <span className="font-semibold">Some governance sections failed to load: </span>
+                <span>{governanceFailures.join(' • ')}</span>
+              </div>
+              <button
+                type="button"
+                disabled={governanceLoading}
+                onClick={() => void loadGovernanceData()}
+                className="rounded-lg border border-amber-300 bg-white px-3 py-1 font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-50"
+              >
+                {governanceLoading ? 'Retrying...' : 'Retry'}
+              </button>
+            </div>
+          )}
 
           {/* 1. OVERVIEW */}
           {activeModule === 'overview' && (
@@ -661,119 +703,18 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
               <div>
                 <h1 className="font-display text-lg font-bold text-[#20211F]">Reports & Escalations</h1>
                 <p className="text-xs text-[#77766F]">
-                  Review pending, escalated, and Admin-resolved reports. Override decisions with audit trail.
+                  Unified moderation queue shared with Admin. Review reports, delete content, issue Pink Slips, or override decisions with audit trail.
                 </p>
               </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 rounded-2xl border border-[#E7E3DC] bg-white p-3.5">
-                <GlassSelect
-                  size="md"
-                  className="w-full"
-                  value={reportStatusFilter}
-                  onValueChange={setReportStatusFilter}
-                  options={[
-                    { value: 'ALL', label: 'All Statuses' },
-                    { value: 'PENDING', label: 'Pending' },
-                    { value: 'REVIEWED', label: 'In Review' },
-                    { value: 'ESCALATED', label: 'Escalated' },
-                    { value: 'RESOLVED', label: 'Resolved' },
-                    { value: 'DISMISSED', label: 'Dismissed' },
-                  ]}
-                />
-                <GlassSelect
-                  size="md"
-                  className="w-full"
-                  value={reportTypeFilter}
-                  onValueChange={setReportTypeFilter}
-                  options={[
-                    { value: 'ALL', label: 'All Types' },
-                    { value: 'Post', label: 'Post' },
-                    { value: 'Comment', label: 'Comment' },
-                    { value: 'CommunityMessage', label: 'Community Message' },
-                    { value: 'User', label: 'User' },
-                  ]}
-                />
-                <GlassSelect
-                  size="md"
-                  className="w-full"
-                  value={reportSeverityFilter}
-                  onValueChange={setReportSeverityFilter}
-                  options={[
-                    { value: 'ALL', label: 'All Severities' },
-                    { value: 'HIGH', label: 'High' },
-                    { value: 'MEDIUM', label: 'Medium' },
-                    { value: 'LOW', label: 'Low' },
-                  ]}
-                />
-              </div>
-
-              <div className="space-y-2.5">
-                {filteredReports.length === 0 ? (
-                  <div className="rounded-2xl border border-[#E7E3DC] bg-white p-8 text-center text-xs text-[#77766F]">
-                    No reports match the selected filters.
-                  </div>
-                ) : (
-                  filteredReports.map((rep) => (
-                    <div
-                      key={rep.id}
-                      className="rounded-2xl border border-[#E7E3DC] bg-white p-4 space-y-2.5"
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex flex-wrap items-center gap-2 text-xs">
-                          <span className="font-mono text-[11px] text-[#77766F]">#{rep.id.slice(0, 8)}</span>
-                          <span className="rounded bg-[#F5F2EC] px-2 py-0.5 font-semibold">{rep.targetType}</span>
-                          <span className="rounded bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
-                            {rep.severity || 'MEDIUM'}
-                          </span>
-                          <span className="text-[11px] text-[#77766F]">{rep.reportedAt}</span>
-                        </div>
-                        <span className="rounded-full bg-[#EDF1EE] px-2.5 py-0.5 text-[11px] font-bold text-[#526457]">
-                          {rep.status}
-                        </span>
-                      </div>
-                      <p className="text-xs font-semibold text-[#20211F]">Reason: {rep.reason}</p>
-                      <p className="rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] p-2.5 text-xs text-[#55544E]">
-                        {rep.targetSnippet}
-                      </p>
-                      {rep.resolutionReason && (
-                        <p className="text-[11px] text-[#77766F]">
-                          Resolution note: {rep.resolutionReason}
-                        </p>
-                      )}
-                      <div className="flex flex-wrap gap-2">
-                        <button
-                          type="button"
-                          onClick={() => onUpdateReportStatus(rep.id, 'Reviewed')}
-                          className="rounded-lg border border-[#E7E3DC] px-3 py-1.5 text-xs font-semibold text-[#20211F] hover:bg-[#F5F2EC]"
-                        >
-                          Mark In Review
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onUpdateReportStatus(rep.id, 'Resolved', 'Resolved by Super Admin')}
-                          className="rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-700"
-                        >
-                          Resolve & Remove
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onUpdateReportStatus(rep.id, 'Dismissed', 'Dismissed by Super Admin')}
-                          className="rounded-lg border border-[#E7E3DC] px-3 py-1.5 text-xs font-semibold text-[#55544E]"
-                        >
-                          Dismiss
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setSelectedReport(rep)}
-                          className="rounded-lg border border-[#526457] px-3 py-1.5 text-xs font-semibold text-[#526457]"
-                        >
-                          Override Decision
-                        </button>
-                      </div>
-                    </div>
-                  ))
-                )}
-              </div>
+              <ReportModerationSection
+                communities={communities}
+                fallbackReports={reports}
+                isSuperAdmin={true}
+                onReportUpdated={() => void loadGovernanceData()}
+                onOverrideReport={(reportId, status, reason) => {
+                  void apiClient.overrideReport(reportId, status, reason).then(() => loadGovernanceData());
+                }}
+              />
             </div>
           )}
 
@@ -934,6 +875,23 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
                   </div>
                 )}
               </section>
+            </div>
+          )}
+
+          {/* 2B. COMMUNITIES MANAGEMENT */}
+          {activeModule === 'communities' && (
+            <div className="space-y-5">
+              <div>
+                <h1 className="font-display text-lg font-bold text-[#20211F]">Communities Management</h1>
+                <p className="text-xs text-[#77766F]">
+                  Create, configure visual identities, edit, activate, or archive official SRM AP communities.
+                </p>
+              </div>
+              <CommunityManagerSection
+                communities={communities}
+                students={students}
+                onCommunitiesChanged={onCommunitiesChanged}
+              />
             </div>
           )}
 
@@ -1522,93 +1480,12 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
             </div>
           )}
 
-          {/* 5. PINK SLIPS & EXCLUSIVE STUDENT SUSPENSION */}
+          {/* 5. STUDENT ENFORCEMENT RECORDS */}
           {activeModule === 'pink-slips' && (
-            <div className="space-y-5">
-              <div>
-                <h1 className="font-display text-lg font-bold text-[#20211F]">Pink Slips & Student Suspensions</h1>
-                <p className="text-xs text-[#77766F]">
-                  Only Super Admin can suspend or restore student accounts and reverse Pink Slips.
-                </p>
-              </div>
-
-              <section className="rounded-2xl border border-[#E7E3DC] bg-white p-5 space-y-3">
-                <h2 className="font-display text-sm font-bold text-[#20211F]">
-                  Suspend / Restore Student Account
-                </h2>
-                <div className="space-y-2 max-h-64 overflow-y-auto">
-                  {students.filter((s) => s.role !== 'super_admin').slice(0, 25).map((stu) => (
-                    <div
-                      key={stu.id}
-                      className="flex items-center justify-between gap-3 rounded-xl border border-[#E7E3DC] px-3.5 py-2.5"
-                    >
-                      <div>
-                        <p className="text-xs font-bold text-[#20211F]">{stu.displayName}</p>
-                        <p className="text-[11px] text-[#77766F]">
-                          {stu.registrationNumber || stu.handle} • Strikes: {stu.strikeCount} •{' '}
-                          {stu.isSuspended ? 'Suspended' : 'Active'}
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setSuspendTarget({
-                            id: stu.id,
-                            displayName: stu.displayName,
-                            isSuspended: stu.isSuspended,
-                          })
-                        }
-                        className={cn(
-                          'rounded-lg px-3 py-1.5 text-xs font-semibold',
-                          stu.isSuspended
-                            ? 'border border-emerald-200 bg-emerald-50 text-emerald-700'
-                            : 'border border-rose-200 bg-rose-50 text-rose-700'
-                        )}
-                      >
-                        {stu.isSuspended ? 'Lift Suspension' : 'Suspend Student'}
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              </section>
-
-              <section className="rounded-2xl border border-[#E7E3DC] bg-white p-5 space-y-3">
-                <h2 className="font-display text-sm font-bold text-[#20211F]">
-                  Pink Slip History ({pinkSlips.length})
-                </h2>
-                {pinkSlips.length === 0 ? (
-                  <p className="text-xs text-[#77766F]">No Pink Slips issued yet.</p>
-                ) : (
-                  <div className="space-y-2">
-                    {pinkSlips.map((slip) => (
-                      <div key={slip.id} className="rounded-xl border border-[#E7E3DC] p-3 text-xs space-y-1">
-                        <div className="flex items-center justify-between">
-                          <span className="font-bold">
-                            {slip.userName || slip.userId} — Pink Slip #{slip.slipNumber}
-                          </span>
-                          <span className="rounded-full bg-[#EDF1EE] px-2 py-0.5 text-[10px] font-bold text-[#526457]">
-                            {slip.status}
-                          </span>
-                        </div>
-                        <p className="text-[#55544E]">{slip.reason}</p>
-                        <p className="text-[11px] text-[#77766F]">
-                          Issued by {slip.issuedByName || 'Admin'} • {slip.createdAt}
-                        </p>
-                        {slip.status === 'ACTIVE' && (
-                          <button
-                            type="button"
-                            onClick={() => setReverseSlipTarget(slip)}
-                            className="mt-1 rounded-lg border border-[#E7E3DC] px-2.5 py-1 text-[11px] font-semibold text-[#20211F]"
-                          >
-                            Reverse Pink Slip
-                          </button>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </section>
-            </div>
+            <StudentEnforcementSection
+              onSuspendTarget={setSuspendTarget}
+              onReverseSlip={setReverseSlipTarget}
+            />
           )}
 
           {/* 6. APPEALS */}

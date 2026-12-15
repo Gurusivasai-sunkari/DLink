@@ -6,10 +6,10 @@ export type AvatarSize = 'xs' | 'sm' | 'md' | 'lg' | 'xl';
 
 const SIZE_CLASSES: Record<AvatarSize, string> = {
   xs: 'h-7 w-7 text-[11px]',
-  sm: 'h-9 w-9 text-xs',
-  md: 'h-12 w-12 text-sm',
+  sm: 'h-8 w-8 text-xs',
+  md: 'h-10 w-10 text-sm',
   lg: 'h-14 w-14 text-base',
-  xl: 'h-20 w-20 text-xl',
+  xl: 'h-16 w-16 text-lg',
 };
 
 interface UserAvatarProps {
@@ -21,7 +21,7 @@ interface UserAvatarProps {
   className?: string;
 }
 
-export const UserAvatar: React.FC<UserAvatarProps> = ({
+export const UserAvatar: React.FC<UserAvatarProps> = React.memo(({
   avatarId,
   initials,
   avatarColor = 'bg-[#3F4E42] text-white',
@@ -41,7 +41,7 @@ export const UserAvatar: React.FC<UserAvatarProps> = ({
   return (
     <span
       className={cn(
-        'relative inline-flex shrink-0 items-center justify-center overflow-hidden rounded-full font-display font-bold leading-none select-none',
+        'relative inline-flex shrink-0 items-center justify-center overflow-hidden rounded-full aspect-square font-display font-bold leading-none select-none',
         !showImage && avatarColor,
         showImage && 'bg-[#FAF9F6]',
         SIZE_CLASSES[size],
@@ -61,4 +61,4 @@ export const UserAvatar: React.FC<UserAvatarProps> = ({
       )}
     </span>
   );
-};
+});

@@ -23,18 +23,17 @@ export const AVATAR_CATEGORY_TABS: { id: 'all' | AvatarCategory; label: string }
   { id: 'editorial', label: 'Editorial' },
 ];
 
+// 20 curated avatars shown in the selector (6 Doodles, 7 Characters, 7 Editorial)
 export const CURATED_AVATARS: CuratedAvatar[] = [
-  // 8 Doodles (croodles & open-peeps)
+  // 6 Doodles (expressive croodles & open-peeps)
   { id: 'avatar_01', label: 'Campus Sketch', category: 'doodles', style: 'croodles', seed: 'campus-sketch', bgHex: 'f5f2eb' },
-  { id: 'avatar_02', label: 'Midnight Coder', category: 'doodles', style: 'croodles', seed: 'midnight-coder', bgHex: 'e8efea' },
   { id: 'avatar_03', label: 'Coffee Architect', category: 'doodles', style: 'open-peeps', seed: 'coffee-architect', bgHex: 'fef3c7' },
   { id: 'avatar_04', label: 'Library Owl', category: 'doodles', style: 'open-peeps', seed: 'library-owl', bgHex: 'e0e7ff' },
-  { id: 'avatar_05', label: 'Hostel Philosopher', category: 'doodles', style: 'croodles', seed: 'hostel-philosopher', bgHex: 'fde8e8' },
   { id: 'avatar_06', label: 'Sketch Specs', category: 'doodles', style: 'open-peeps', seed: 'sketch-specs', bgHex: 'f3e8ff' },
-  { id: 'avatar_07', label: 'Curly Ink', category: 'doodles', style: 'croodles', seed: 'curly-ink', bgHex: 'f5f2eb' },
-  { id: 'avatar_08', label: 'Minimal Line', category: 'doodles', style: 'open-peeps', seed: 'minimal-line', bgHex: 'e8efea' },
+  { id: 'avatar_25', label: 'Doodle Rebel', category: 'doodles', style: 'croodles', seed: 'doodle-rebel-ink', bgHex: 'fde8e8' },
+  { id: 'avatar_26', label: 'Studio Shades', category: 'doodles', style: 'open-peeps', seed: 'studio-shades-sun', bgHex: 'e8efea' },
 
-  // 8 Characters (micah & big-smile)
+  // 7 Characters (micah & big-smile)
   { id: 'avatar_09', label: 'Aria Vibe', category: 'characters', style: 'micah', seed: 'aria-vibe', bgHex: 'fde8e8' },
   { id: 'avatar_10', label: 'Kabir Beats', category: 'characters', style: 'big-smile', seed: 'kabir-beats', bgHex: 'fef3c7' },
   { id: 'avatar_11', label: 'Diya Spark', category: 'characters', style: 'micah', seed: 'diya-spark', bgHex: 'f3e8ff' },
@@ -42,9 +41,8 @@ export const CURATED_AVATARS: CuratedAvatar[] = [
   { id: 'avatar_13', label: 'Nova Art', category: 'characters', style: 'micah', seed: 'nova-art', bgHex: 'e8efea' },
   { id: 'avatar_14', label: 'Leo Chill', category: 'characters', style: 'big-smile', seed: 'leo-chill', bgHex: 'f5f2eb' },
   { id: 'avatar_15', label: 'Maya Sun', category: 'characters', style: 'micah', seed: 'maya-sun', bgHex: 'fef3c7' },
-  { id: 'avatar_16', label: 'Zen Runner', category: 'characters', style: 'big-smile', seed: 'zen-runner', bgHex: 'e8efea' },
 
-  // 8 Editorial (notionists)
+  // 7 Editorial (notionists)
   { id: 'avatar_17', label: 'Studio Mind', category: 'editorial', style: 'notionists', seed: 'studio-mind', bgHex: 'f5f2eb' },
   { id: 'avatar_18', label: 'Draft Zero', category: 'editorial', style: 'notionists', seed: 'draft-zero', bgHex: 'e8efea' },
   { id: 'avatar_19', label: 'Calm Focus', category: 'editorial', style: 'notionists', seed: 'calm-focus', bgHex: 'f5f2eb' },
@@ -52,11 +50,20 @@ export const CURATED_AVATARS: CuratedAvatar[] = [
   { id: 'avatar_21', label: 'Campus Lead', category: 'editorial', style: 'notionists', seed: 'campus-lead', bgHex: 'fef3c7' },
   { id: 'avatar_22', label: 'Quiet Genius', category: 'editorial', style: 'notionists', seed: 'quiet-genius', bgHex: 'e8efea' },
   { id: 'avatar_23', label: 'Night Reader', category: 'editorial', style: 'notionists', seed: 'night-reader', bgHex: 'f3e8ff' },
+];
+
+// Preserved legacy IDs so existing users' saved selections continue rendering identically
+const LEGACY_AVATARS: CuratedAvatar[] = [
+  { id: 'avatar_02', label: 'Midnight Coder', category: 'doodles', style: 'croodles', seed: 'midnight-coder', bgHex: 'e8efea' },
+  { id: 'avatar_05', label: 'Hostel Philosopher', category: 'doodles', style: 'croodles', seed: 'hostel-philosopher', bgHex: 'fde8e8' },
+  { id: 'avatar_07', label: 'Curly Ink', category: 'doodles', style: 'croodles', seed: 'curly-ink', bgHex: 'f5f2eb' },
+  { id: 'avatar_08', label: 'Minimal Line', category: 'doodles', style: 'open-peeps', seed: 'minimal-line', bgHex: 'e8efea' },
+  { id: 'avatar_16', label: 'Zen Runner', category: 'characters', style: 'big-smile', seed: 'zen-runner', bgHex: 'e8efea' },
   { id: 'avatar_24', label: 'Bold Thinker', category: 'editorial', style: 'notionists', seed: 'bold-thinker', bgHex: 'fde8e8' },
 ];
 
 const AVATAR_BY_ID = new Map<string, CuratedAvatar>(
-  CURATED_AVATARS.map((a) => [a.id, a])
+  [...CURATED_AVATARS, ...LEGACY_AVATARS].map((a) => [a.id, a])
 );
 
 const ALLOWED_STYLES = new Set<string>([

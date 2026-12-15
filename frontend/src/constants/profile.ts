@@ -58,6 +58,8 @@ export const SUPPORTED_AVATAR_IDS = [
   'avatar_22',
   'avatar_23',
   'avatar_24',
+  'avatar_25',
+  'avatar_26',
 ] as const;
 
 export type PresetAvatarId = (typeof SUPPORTED_AVATAR_IDS)[number];

@@ -167,8 +167,8 @@ const CAMPUS_TAG_OPTIONS = [
   'ART',
 ];
 
-function getInitials(label: string): string {
-  const cleaned = label.replace(/[^a-zA-Z0-9\s]/g, '').trim();
+function getInitials(label?: string | null): string {
+  const cleaned = (label ?? '').replace(/[^a-zA-Z0-9\s]/g, '').trim();
   if (!cleaned) return 'ST';
   const parts = cleaned.split(/\s+/);
   if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
@@ -887,14 +887,28 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
     }
   };
 
-  const handleSuggestQotd = (e: React.FormEvent) => {
+  const handleSuggestQotd = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!suggestQotdText.trim()) return;
+    const promptText = suggestQotdText.trim();
+    if (!promptText) return;
+    if (isBackendConfigured() && authStorage.getToken()) {
+      try {
+        await apiClient.suggestQotd({
+          prompt: promptText,
+          isAnonymous: suggestQotdAnon,
+        });
+      } catch (err) {
+        onNotify(
+          err instanceof Error ? err.message : 'Unable to submit QOTD suggestion.'
+        );
+        return;
+      }
+    }
     const suggestedBy = suggestQotdAnon ? 'Anonymous Student' : user.displayName;
     setQotdSuggestions((prev) => [
       {
         id: `qs-${Date.now()}`,
-        question: suggestQotdText.trim(),
+        question: promptText,
         suggestedBy,
         isAnonymous: suggestQotdAnon,
         createdAt: new Date().toISOString(),
@@ -1154,16 +1168,34 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
     }
   };
 
-  const handleSuggestBattle = (e: React.FormEvent) => {
+  const handleSuggestBattle = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!suggestBattleLeft.trim() || !suggestBattleRight.trim()) return;
+    const leftText = suggestBattleLeft.trim();
+    const rightText = suggestBattleRight.trim();
+    if (!leftText || !rightText) return;
+    const titleText = suggestBattleTitle.trim() || 'Which would you pick?';
+    if (isBackendConfigured() && authStorage.getToken()) {
+      try {
+        await apiClient.suggestBattle({
+          title: titleText,
+          leftLabel: leftText,
+          rightLabel: rightText,
+          isAnonymous: suggestBattleAnon,
+        });
+      } catch (err) {
+        onNotify(
+          err instanceof Error ? err.message : 'Unable to submit battle suggestion.'
+        );
+        return;
+      }
+    }
     const suggestedBy = suggestBattleAnon ? 'Anonymous Student' : user.displayName;
     setBattleSuggestions((prev) => [
       {
         id: `bs-${Date.now()}`,
-        title: suggestBattleTitle.trim() || 'Which would you pick?',
-        left: suggestBattleLeft.trim(),
-        right: suggestBattleRight.trim(),
+        title: titleText,
+        left: leftText,
+        right: rightText,
         suggestedBy,
         isAnonymous: suggestBattleAnon,
         createdAt: new Date().toISOString(),

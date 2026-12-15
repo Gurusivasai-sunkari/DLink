@@ -534,6 +534,16 @@ export function App() {
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const [backendLoading, setBackendLoading] = useState(false);
   const [backendError, setBackendError] = useState<string | null>(null);
+  const [realtimeError, setRealtimeError] = useState<string | null>(null);
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      realtimeClient.disconnect();
+    };
+  }, []);
   const [postsPage, setPostsPage] = useState(1);
   const [feedFilter, setFeedFilter] = useState<FeedFilter>('for_you');
   const [activeTagFilter, setActiveTagFilter] = useState<string | null>(null);
@@ -667,6 +677,7 @@ export function App() {
   const connectRealtime = (token: string) => {
     realtimeClient.connect(token, {
       onMessage: (payload) => {
+        if (!isMountedRef.current) return;
         if (seenRealtimeIdsRef.current.has(payload.id)) return;
         seenRealtimeIdsRef.current.add(payload.id);
         setCommunityMessages((prev) => {
@@ -683,7 +694,16 @@ export function App() {
           }));
         }
       },
-      onError: (msg) => setBackendError(msg),
+      onConnectChange: (connected) => {
+        if (!isMountedRef.current) return;
+        if (connected) {
+          setRealtimeError(null);
+        }
+      },
+      onError: (msg) => {
+        if (!isMountedRef.current) return;
+        setRealtimeError(msg);
+      },
     });
   };
 
@@ -700,6 +720,7 @@ export function App() {
     passwordChangePending.current = false;
     authStorage.clearSession();
     realtimeClient.disconnect();
+    setRealtimeError(null);
     ['dlink_v1_qotd', 'dlink_v1_memes', 'dlink_v1_battles'].forEach((k) => {
       try {
         window.localStorage.removeItem(k);
@@ -1379,9 +1400,71 @@ export function App() {
     );
   };
 
+  const syncAuthorProfileAcrossState = useCallback((updated: UserProfile) => {
+    const patchAuthor = (author?: PublicAuthor): PublicAuthor | undefined => {
+      if (!author || author.id !== updated.id) return author;
+      return {
+        ...author,
+        name: updated.displayName,
+        initials: updated.initials,
+        avatarId: updated.avatarId ?? null,
+        department: updated.department,
+        year: updated.year,
+      };
+    };
+
+    const patchComments = (comments: PostComment[]): PostComment[] =>
+      comments.map((c) => ({
+        ...c,
+        author: c.isAnonymous ? undefined : patchAuthor(c.author),
+        replies: c.replies?.length ? patchComments(c.replies) : [],
+      }));
+
+    setPosts((prev) =>
+      prev.map((p) => ({
+        ...p,
+        author: p.isAnonymous ? undefined : patchAuthor(p.author),
+        comments: p.comments?.length ? patchComments(p.comments) : [],
+      }))
+    );
+
+    setCommunityMessages((prev) =>
+      prev.map((m) =>
+        m.isAnonymous || !m.author || m.author.id !== updated.id
+          ? m
+          : {
+              ...m,
+              author: {
+                ...m.author,
+                displayName: updated.displayName,
+                initials: updated.initials,
+                avatarId: updated.avatarId ?? null,
+              },
+            }
+      )
+    );
+
+    setDoubts((prev) =>
+      prev.map((d) => ({
+        ...d,
+        author: d.isAnonymous ? undefined : patchAuthor(d.author),
+      }))
+    );
+
+    setOpenMic((prev) =>
+      prev.map((e) => ({
+        ...e,
+        author: e.isAnonymous ? undefined : patchAuthor(e.author),
+      }))
+    );
+
+    setViewingStudent((prev) => (prev && prev.id === updated.id ? patchAuthor(prev) ?? prev : prev));
+  }, []);
+
   const persistProfileUpdate = (next: UserProfile, successMessage: string) => {
     const prevUser = user;
     setUser(next);
+    syncAuthorProfileAcrossState(next);
     if (hasBackendAuth()) {
       apiClient
         .updateProfile({
@@ -1397,12 +1480,15 @@ export function App() {
         })
         .then((res) => {
           if (res?.user) {
-            setUser((curr) => ({ ...curr, ...res.user }));
+            const mapped = mapBackendUser(res.user);
+            setUser(mapped);
+            syncAuthorProfileAcrossState(mapped);
           }
           showToast(successMessage);
         })
         .catch((err) => {
           setUser(prevUser);
+          syncAuthorProfileAcrossState(prevUser);
           showToast(err instanceof Error ? err.message : 'Profile save failed', 'warning');
         });
       return;
@@ -2232,6 +2318,7 @@ export function App() {
   const clearAllUserState = () => {
     authStorage.clearSession();
     realtimeClient.disconnect();
+    setRealtimeError(null);
     [
       'dlink_user',
       'dlink_v1_posts',
@@ -2475,6 +2562,14 @@ export function App() {
                 .catch((err) => showToast(err instanceof Error ? err.message : 'Resolve appeal failed', 'warning'));
             }
           }}
+          onCommunitiesChanged={() => {
+            if (hasBackendAuth()) {
+              apiClient
+                .listCommunities()
+                .then((res) => setCommunities(res.communities.map(mapBackendCommunity)))
+                .catch(() => {});
+            }
+          }}
           onSignOut={() => {
             setAdminMode(false);
             endSession();
@@ -2525,6 +2620,11 @@ export function App() {
       {backendError && (
         <div className="mb-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
           Backend sync notice: {backendError}
+        </div>
+      )}
+      {realtimeError && activeSection === 'communities' && (
+        <div className="mb-3 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700">
+          Live chat notice: {realtimeError}
         </div>
       )}
       <Suspense fallback={<PageFallback />}>

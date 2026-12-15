@@ -72,6 +72,11 @@ const NO_AUTO_LOGOUT = [
   '/api/auth/admin/change-password',
 ];
 
+const DEFAULT_REQUEST_TIMEOUT_MS = (() => {
+  const raw = Number(import.meta.env.VITE_API_TIMEOUT_MS);
+  return Number.isFinite(raw) && raw >= 3000 ? raw : 20000;
+})();
+
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (!API_BASE) {
     throw new Error('Backend API URL is not configured (set VITE_API_URL).');
@@ -81,7 +86,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   }
   const token = authStorage.getToken();
   const controller = new AbortController();
-  const timeoutId = window.setTimeout(() => controller.abort(), 8000);
+  const timeoutId = window.setTimeout(() => controller.abort(), DEFAULT_REQUEST_TIMEOUT_MS);
   let res: Response;
   try {
     res = await fetch(`${API_BASE}${path}`, {
@@ -593,6 +598,15 @@ export const apiClient = {
       body: JSON.stringify({ text, isAnonymous }),
     });
   },
+  suggestQotd(payload: { prompt: string; isAnonymous: boolean }) {
+    return request<{ question: { id: string; prompt: string; isActive: boolean; createdAt: string } }>(
+      '/api/fun-zone/qotd/suggest',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
+  },
   listMemes() {
     return request<{ memes: any[] }>('/api/fun-zone/memes');
   },
@@ -610,6 +624,12 @@ export const apiClient = {
   },
   listBattles() {
     return request<{ battles: any[] }>('/api/fun-zone/battles');
+  },
+  suggestBattle(payload: { title: string; leftLabel: string; rightLabel: string; isAnonymous: boolean }) {
+    return request<{ battle: any }>('/api/fun-zone/battles/suggest', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
   },
   voteBattle(battleId: string, side: 'left' | 'right') {
     return request<{ battle: any }>(`/api/fun-zone/battles/${encodeURIComponent(battleId)}/vote`, {
@@ -695,8 +715,48 @@ export const apiClient = {
       { method: 'PATCH', body: JSON.stringify({ suspend, ...(reason ? { reason } : {}) }) }
     );
   },
-  listReports() {
-    return request<{ reports: ModerationReport[] }>('/api/admin/reports');
+  listReports(params?: {
+    q?: string;
+    status?: string;
+    targetType?: string;
+    severity?: string;
+    communityId?: string;
+    dateFrom?: string;
+    dateTo?: string;
+    hasPinkSlips?: boolean;
+    page?: number;
+    pageSize?: number;
+  }) {
+    const search = new URLSearchParams();
+    if (params?.q) search.set('q', params.q);
+    if (params?.status && params.status !== 'ALL') search.set('status', params.status);
+    if (params?.targetType && params.targetType !== 'ALL') search.set('targetType', params.targetType);
+    if (params?.severity && params.severity !== 'ALL') search.set('severity', params.severity);
+    if (params?.communityId && params.communityId !== 'ALL') search.set('communityId', params.communityId);
+    if (params?.dateFrom) search.set('dateFrom', params.dateFrom);
+    if (params?.dateTo) search.set('dateTo', params.dateTo);
+    if (typeof params?.hasPinkSlips === 'boolean') search.set('hasPinkSlips', String(params.hasPinkSlips));
+    if (params?.page) search.set('page', String(params.page));
+    if (params?.pageSize) search.set('pageSize', String(params.pageSize));
+    const qs = search.toString();
+    return request<{ total: number; page: number; pageSize: number; reports: ModerationReport[] }>(
+      `/api/admin/reports${qs ? `?${qs}` : ''}`
+    );
+  },
+  moderateReport(
+    reportId: string,
+    action: 'DISMISS' | 'DELETE_CONTENT' | 'DELETE_AND_PINK_SLIP' | 'ISSUE_PINK_SLIP',
+    reason?: string
+  ) {
+    return request<{
+      report: { id: string; status: string; resolutionAction?: string | null; resolutionReason?: string | null };
+      contentDeleted: boolean;
+      pinkSlip: PinkSlip | null;
+      escalatedToSuperAdmin: boolean;
+    }>(`/api/admin/reports/${encodeURIComponent(reportId)}/moderate`, {
+      method: 'POST',
+      body: JSON.stringify({ action, ...(reason ? { reason } : {}) }),
+    });
   },
   createReport(
     targetType: 'Post' | 'Comment' | 'CommunityMessage' | 'User',
@@ -747,11 +807,35 @@ export const apiClient = {
   listPinkSlips() {
     return request<{ pinkSlips: PinkSlip[] }>('/api/admin/pink-slips');
   },
-  issuePinkSlip(userId: string, slipNumber: 1 | 2, reason: string, reportId?: string) {
-    return request<{ pinkSlip: PinkSlip }>('/api/admin/pink-slips', {
+  issuePinkSlip(userId: string, slipNumber: 1 | 2 | 3, reason: string, reportId?: string) {
+    return request<{ pinkSlip: PinkSlip; escalatedToSuperAdmin?: boolean }>('/api/admin/pink-slips', {
       method: 'POST',
       body: JSON.stringify({ userId, slipNumber, reason, ...(reportId ? { reportId } : {}) }),
     });
+  },
+  listEnforcementStudents(params?: {
+    q?: string;
+    filter?: string;
+    dateFrom?: string;
+    dateTo?: string;
+    page?: number;
+    pageSize?: number;
+  }) {
+    const search = new URLSearchParams();
+    if (params?.q) search.set('q', params.q);
+    if (params?.filter && params.filter !== 'ALL') search.set('filter', params.filter);
+    if (params?.dateFrom) search.set('dateFrom', params.dateFrom);
+    if (params?.dateTo) search.set('dateTo', params.dateTo);
+    if (params?.page) search.set('page', String(params.page));
+    if (params?.pageSize) search.set('pageSize', String(params.pageSize));
+    const qs = search.toString();
+    return request<{
+      total: number;
+      page: number;
+      pageSize: number;
+      highPriorityCount: number;
+      students: import('../types').EnforcementStudent[];
+    }>(`/api/admin/enforcement/students${qs ? `?${qs}` : ''}`);
   },
   reversePinkSlip(slipId: string, reason: string) {
     return request<{ ok: boolean }>(`/api/admin/pink-slips/${encodeURIComponent(slipId)}/reverse`, {
