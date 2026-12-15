@@ -165,6 +165,8 @@ class Post(Base):
     tags: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
     pollJson: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     isAnnouncement: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    isSharedToCampus: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False)
+    confessionTargetName: Mapped[str | None] = mapped_column(String(120), nullable=True)
     isArchived: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     moderationStatus: Mapped[ModerationStatus] = mapped_column(
         Enum(ModerationStatus, name="ModerationStatus"), default=ModerationStatus.PUBLISHED, nullable=False
@@ -179,10 +181,13 @@ class Post(Base):
     reactions: Mapped[list["PostReaction"]] = relationship(back_populates="post", cascade="all, delete-orphan")
     bookmarks: Mapped[list["Bookmark"]] = relationship(back_populates="post", cascade="all, delete-orphan")
     pollVotes: Mapped[list["PollVote"]] = relationship(back_populates="post", cascade="all, delete-orphan")
+    postHashtags: Mapped[list["PostHashtag"]] = relationship(back_populates="post", cascade="all, delete-orphan")
+    views: Mapped[list["PostView"]] = relationship(back_populates="post", cascade="all, delete-orphan")
 
     __table_args__ = (
         Index("Post_moderationStatus_createdAt_idx", "moderationStatus", "createdAt"),
         Index("Post_communityId_moderationStatus_createdAt_idx", "communityId", "moderationStatus", "createdAt"),
+        Index("Post_isSharedToCampus_moderationStatus_createdAt_idx", "isSharedToCampus", "moderationStatus", "createdAt"),
         Index("Post_category_moderationStatus_idx", "category", "moderationStatus"),
         Index("Post_authorId_idx", "authorId"),
         Index("Post_authorId_isArchived_idx", "authorId", "isArchived"),
@@ -807,3 +812,60 @@ class GovernanceSetting(Base):
     valueJson: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
     updatedById: Mapped[str | None] = mapped_column(ForeignKey("User.id", ondelete="SET NULL"), nullable=True)
     updatedAt: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False)
+
+
+class Hashtag(Base):
+    __tablename__ = "Hashtag"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_id)
+    slug: Mapped[str] = mapped_column(String(60), unique=True, nullable=False)
+    displayName: Mapped[str] = mapped_column(String(60), nullable=False)
+    isOfficial: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="ACTIVE", server_default="ACTIVE", nullable=False)
+    createdById: Mapped[str | None] = mapped_column(ForeignKey("User.id", ondelete="SET NULL"), nullable=True)
+    createdAt: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
+    updatedAt: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False)
+
+    createdBy: Mapped["User | None"] = relationship(foreign_keys=[createdById])
+    postHashtags: Mapped[list["PostHashtag"]] = relationship(back_populates="hashtag", cascade="all, delete-orphan")
+
+    __table_args__ = (
+        Index("Hashtag_isOfficial_status_idx", "isOfficial", "status"),
+        Index("Hashtag_status_idx", "status"),
+    )
+
+
+class PostHashtag(Base):
+    __tablename__ = "PostHashtag"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_id)
+    postId: Mapped[str] = mapped_column(ForeignKey("Post.id", ondelete="CASCADE"), nullable=False)
+    hashtagId: Mapped[str] = mapped_column(ForeignKey("Hashtag.id", ondelete="CASCADE"), nullable=False)
+    createdAt: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
+
+    post: Mapped["Post"] = relationship(back_populates="postHashtags")
+    hashtag: Mapped["Hashtag"] = relationship(back_populates="postHashtags")
+
+    __table_args__ = (
+        UniqueConstraint("postId", "hashtagId", name="PostHashtag_postId_hashtagId_key"),
+        Index("PostHashtag_postId_idx", "postId"),
+        Index("PostHashtag_hashtagId_idx", "hashtagId"),
+    )
+
+
+class PostView(Base):
+    __tablename__ = "PostView"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_id)
+    userId: Mapped[str] = mapped_column(ForeignKey("User.id", ondelete="CASCADE"), nullable=False)
+    postId: Mapped[str] = mapped_column(ForeignKey("Post.id", ondelete="CASCADE"), nullable=False)
+    createdAt: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
+
+    user: Mapped["User"] = relationship(foreign_keys=[userId])
+    post: Mapped["Post"] = relationship(back_populates="views")
+
+    __table_args__ = (
+        UniqueConstraint("userId", "postId", name="PostView_userId_postId_key"),
+        Index("PostView_userId_createdAt_idx", "userId", "createdAt"),
+        Index("PostView_postId_idx", "postId"),
+    )

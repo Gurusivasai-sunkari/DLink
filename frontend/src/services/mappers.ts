@@ -49,6 +49,7 @@ function mapAuthor(raw: any): PublicAuthor | undefined {
     name,
     handle: raw.handle || `@${name.toLowerCase().replace(/\s+/g, '')}`,
     avatarColor: 'bg-sky-100 text-sky-800',
+    avatarId: raw.avatarId ?? null,
     initials: makeInitials(name),
     department: raw.department || 'CSE',
     year: raw.year || 'Student',
@@ -130,6 +131,8 @@ export function mapBackendPost(raw: any, currentUserId?: string): CommunityPost 
     moderationStatus: ((raw.moderationStatus || 'PUBLISHED').toLowerCase()) as ModerationStatus,
     reportedBy: [],
     isAnnouncement: Boolean(raw.isAnnouncement),
+    isSharedToCampus: Boolean(raw.isSharedToCampus),
+    confessionTargetName: raw.confessionTargetName || undefined,
   };
 }
 
@@ -161,6 +164,7 @@ export function mapBackendMessage(raw: any): CommunityMessage {
           displayName,
           initials: makeInitials(displayName),
           avatarColor: 'bg-indigo-100 text-indigo-800',
+          avatarId: raw.author.avatarId ?? null,
         },
     text: raw.text || '',
     imageUrl: raw.imageUrl || undefined,
@@ -170,6 +174,7 @@ export function mapBackendMessage(raw: any): CommunityMessage {
     moderationStatus: ((raw.moderationStatus || 'PUBLISHED').toLowerCase()) as ModerationStatus,
     reportedBy: [],
     timestamp: formatTimeLabel(raw.createdAt),
+    createdAtMs: raw.createdAt ? Date.parse(raw.createdAt) || Date.now() : Date.now(),
   };
 }
 

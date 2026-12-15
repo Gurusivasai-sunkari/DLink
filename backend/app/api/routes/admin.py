@@ -3,7 +3,7 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import or_
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session, selectinload
 
 from app.database.session import get_db
@@ -20,12 +20,14 @@ from app.models import (
     DailyQuestion,
     DisplayNameRequest,
     GovernanceSetting,
+    Hashtag,
     KeywordSeverity,
     ModerationKeyword,
     ModerationStatus,
     Notification,
     PinkSlip,
     Post,
+    PostHashtag,
     Report,
     ReportStatus,
     User,
@@ -1575,3 +1577,181 @@ def delete_fun_zone_battle(
     )
     db.commit()
     return {"ok": True}
+
+
+class CreateOfficialHashtagRequest(BaseModel):
+    displayName: str = Field(min_length=1, max_length=60)
+
+    @field_validator("displayName")
+    @classmethod
+    def _clean_display(cls, v: str) -> str:
+        cleaned = clean_name(v.lstrip("#"), max_length=60, allow_empty=True)
+        if not cleaned:
+            raise ValueError("Hashtag name must not be empty.")
+        return cleaned
+
+
+class UpdateOfficialHashtagRequest(BaseModel):
+    displayName: str | None = Field(default=None, min_length=1, max_length=60)
+    status: Literal["ACTIVE", "INACTIVE", "ARCHIVED"] | None = None
+
+    @field_validator("displayName")
+    @classmethod
+    def _clean_display(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        cleaned = clean_name(v.lstrip("#"), max_length=60, allow_empty=True)
+        if not cleaned:
+            raise ValueError("Hashtag name must not be empty.")
+        return cleaned
+
+
+@router.get(
+    "/hashtags",
+    dependencies=[Depends(require_roles(*SUPER_ROLES))],
+)
+def list_admin_hashtags(
+    officialOnly: bool = Query(default=False),
+    db: Session = Depends(get_db),
+):
+    usage_counts = (
+        db.query(
+            PostHashtag.hashtagId.label("hashtag_id"),
+            func.count(PostHashtag.id).label("cnt"),
+        )
+        .group_by(PostHashtag.hashtagId)
+        .subquery()
+    )
+    q = db.query(Hashtag, func.coalesce(usage_counts.c.cnt, 0).label("usage_count")).outerjoin(
+        usage_counts, Hashtag.id == usage_counts.c.hashtag_id
+    )
+    if officialOnly:
+        q = q.filter(Hashtag.isOfficial.is_(True))
+    rows = q.order_by(Hashtag.isOfficial.desc(), Hashtag.displayName.asc()).all()
+    return {
+        "hashtags": [
+            {
+                "id": h.id,
+                "slug": h.slug,
+                "displayName": h.displayName,
+                "isOfficial": h.isOfficial,
+                "status": h.status,
+                "usageCount": int(cnt or 0),
+                "createdAt": h.createdAt.isoformat(),
+                "updatedAt": h.updatedAt.isoformat(),
+            }
+            for h, cnt in rows
+        ]
+    }
+
+
+@router.post("/hashtags", status_code=status.HTTP_201_CREATED)
+def create_official_hashtag(
+    body: CreateOfficialHashtagRequest,
+    auth: AuthPayload = Depends(require_roles(*SUPER_ROLES)),
+    db: Session = Depends(get_db),
+):
+    slug = body.displayName.lower()
+    existing = db.query(Hashtag).filter(Hashtag.slug == slug).first()
+    if existing:
+        if existing.isOfficial:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Official hashtag '#{existing.displayName}' already exists.",
+            )
+        existing.isOfficial = True
+        existing.displayName = body.displayName
+        existing.status = "ACTIVE"
+        existing.createdById = auth.user_id
+        hashtag = existing
+        action = "OFFICIAL_HASHTAG_PROMOTED"
+    else:
+        hashtag = Hashtag(
+            slug=slug,
+            displayName=body.displayName,
+            isOfficial=True,
+            status="ACTIVE",
+            createdById=auth.user_id,
+        )
+        db.add(hashtag)
+        db.flush()
+        action = "OFFICIAL_HASHTAG_CREATED"
+
+    db.add(
+        AuditLog(
+            adminId=auth.user_id,
+            action=action,
+            targetId=hashtag.id,
+            details=f"Created official hashtag #{hashtag.displayName} (slug={hashtag.slug})",
+        )
+    )
+    db.commit()
+    db.refresh(hashtag)
+    usage_count = db.query(func.count(PostHashtag.id)).filter(PostHashtag.hashtagId == hashtag.id).scalar() or 0
+    return {
+        "hashtag": {
+            "id": hashtag.id,
+            "slug": hashtag.slug,
+            "displayName": hashtag.displayName,
+            "isOfficial": hashtag.isOfficial,
+            "status": hashtag.status,
+            "usageCount": int(usage_count),
+            "createdAt": hashtag.createdAt.isoformat(),
+            "updatedAt": hashtag.updatedAt.isoformat(),
+        }
+    }
+
+
+@router.patch("/hashtags/{hashtag_id}")
+def update_official_hashtag(
+    hashtag_id: str,
+    body: UpdateOfficialHashtagRequest,
+    auth: AuthPayload = Depends(require_roles(*SUPER_ROLES)),
+    db: Session = Depends(get_db),
+):
+    hashtag = db.query(Hashtag).filter(Hashtag.id == hashtag_id).first()
+    if hashtag is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Hashtag not found.")
+
+    changes: list[str] = []
+    if body.displayName is not None:
+        new_slug = body.displayName.lower()
+        if new_slug != hashtag.slug:
+            collision = db.query(Hashtag.id).filter(Hashtag.slug == new_slug, Hashtag.id != hashtag.id).first()
+            if collision:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Another hashtag with this normalized slug already exists.",
+                )
+            hashtag.slug = new_slug
+        hashtag.displayName = body.displayName
+        hashtag.isOfficial = True
+        changes.append(f"displayName=#{hashtag.displayName}")
+
+    if body.status is not None:
+        hashtag.status = body.status
+        changes.append(f"status={hashtag.status}")
+
+    db.add(
+        AuditLog(
+            adminId=auth.user_id,
+            action="OFFICIAL_HASHTAG_UPDATED",
+            targetId=hashtag.id,
+            details=f"Updated hashtag #{hashtag.displayName}: {', '.join(changes) or 'no-op'}",
+        )
+    )
+    db.commit()
+    db.refresh(hashtag)
+    usage_count = db.query(func.count(PostHashtag.id)).filter(PostHashtag.hashtagId == hashtag.id).scalar() or 0
+    return {
+        "hashtag": {
+            "id": hashtag.id,
+            "slug": hashtag.slug,
+            "displayName": hashtag.displayName,
+            "isOfficial": hashtag.isOfficial,
+            "status": hashtag.status,
+            "usageCount": int(usage_count),
+            "createdAt": hashtag.createdAt.isoformat(),
+            "updatedAt": hashtag.updatedAt.isoformat(),
+        }
+    }

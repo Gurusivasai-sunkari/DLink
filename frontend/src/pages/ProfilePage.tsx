@@ -11,7 +11,6 @@ import {
 } from 'lucide-react';
 import type { CommunityPost, ProfileStats, PublicAuthor, UserProfile } from '../types';
 import {
-  SUPPORTED_AVATAR_IDS,
   SUPPORTED_BRANCHES,
   SUPPORTED_INTERESTS,
   SUPPORTED_YEARS,
@@ -21,7 +20,8 @@ import { PostCard } from '../components/PostCard';
 import { Modal } from '../components/Modal';
 import GlassSelect from '../components/ui/GlassSelect';
 import GlassProfileBar from '../components/ui/GlassProfileBar';
-import { PresetAvatar } from '../components/ui/PresetAvatar';
+import { AvatarSelector } from '../components/AvatarSelector';
+import { UserAvatar } from '../components/UserAvatar';
 import { cn } from '../utils/cn';
 
 interface ProfilePageProps {
@@ -372,7 +372,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
       <section className="rounded-2xl border border-[#E2DFD7] bg-white p-4 sm:p-5">
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-3.5 min-w-0">
-            <PresetAvatar
+            <UserAvatar
               avatarId={displayAvatarId}
               initials={displayInitials}
               avatarColor={displayAvatarColor}
@@ -537,38 +537,12 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
               <span className="mb-2 block text-[11px] font-semibold tracking-wide text-[#71717A]">
                 Choose Avatar
               </span>
-              <div className="flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  onClick={() => setAvatarInput(null)}
-                  className={cn(
-                    'relative rounded-2xl p-0.5 transition cursor-pointer',
-                    avatarInput === null ? 'ring-2 ring-[#3F4E42]' : 'opacity-80 hover:opacity-100'
-                  )}
-                  aria-label="Use initials avatar"
-                >
-                  <PresetAvatar
-                    avatarId={null}
-                    initials={user.initials}
-                    avatarColor={user.avatarColor}
-                    size="sm"
-                  />
-                </button>
-                {SUPPORTED_AVATAR_IDS.map((id) => (
-                  <button
-                    key={id}
-                    type="button"
-                    onClick={() => setAvatarInput(id)}
-                    className={cn(
-                      'relative rounded-full p-0.5 transition cursor-pointer',
-                      avatarInput === id ? 'ring-2 ring-[#3F4E42]' : 'opacity-80 hover:opacity-100'
-                    )}
-                    aria-label={`Select ${id}`}
-                  >
-                    <PresetAvatar avatarId={id} initials={user.initials} size="sm" />
-                  </button>
-                ))}
-              </div>
+              <AvatarSelector
+                value={avatarInput}
+                onChange={setAvatarInput}
+                initials={user.initials}
+                avatarColor={user.avatarColor}
+              />
             </div>
 
             <div>
@@ -819,38 +793,12 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
             <span className="mb-2 block text-[11px] font-semibold tracking-wide text-[#71717A]">
               Avatar
             </span>
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={() => setAvatarInput(null)}
-                className={cn(
-                  'rounded-2xl p-0.5 transition cursor-pointer',
-                  avatarInput === null ? 'ring-2 ring-[#3F4E42]' : 'opacity-80 hover:opacity-100'
-                )}
-                aria-label="Use initials avatar"
-              >
-                <PresetAvatar
-                  avatarId={null}
-                  initials={user.initials}
-                  avatarColor={user.avatarColor}
-                  size="sm"
-                />
-              </button>
-              {SUPPORTED_AVATAR_IDS.map((id) => (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => setAvatarInput(id)}
-                  className={cn(
-                    'rounded-full p-0.5 transition cursor-pointer',
-                    avatarInput === id ? 'ring-2 ring-[#3F4E42]' : 'opacity-80 hover:opacity-100'
-                  )}
-                  aria-label={`Select ${id}`}
-                >
-                  <PresetAvatar avatarId={id} initials={user.initials} size="sm" />
-                </button>
-              ))}
-            </div>
+            <AvatarSelector
+              value={avatarInput}
+              onChange={setAvatarInput}
+              initials={user.initials}
+              avatarColor={user.avatarColor}
+            />
           </div>
 
           <div>

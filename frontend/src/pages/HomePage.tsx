@@ -11,6 +11,7 @@ import type {
 import { isAdminRole } from '../features/auth/roleAccess';
 import { PostCard } from '../components/PostCard';
 import { HaveFunWidget } from '../components/HaveFunWidget';
+import { useSharedNavVisible } from '../layouts/AppLayout';
 import { cn } from '../utils/cn';
 
 export type FeedFilter = 'for_you' | 'latest' | 'opinions' | 'confessions';
@@ -31,7 +32,11 @@ interface HomePageProps {
   hasMore?: boolean;
   isLoadingMore?: boolean;
   onLoadMore?: () => void;
+  activeFilter?: FeedFilter;
   onFilterChange?: (filter: FeedFilter) => void;
+  activeTag?: string | null;
+  onTagClick?: (tag: string) => void;
+  onClearTag?: () => void;
   onOpenComposer: (opts?: {
     category?: PostCategory;
     anonymous?: boolean;
@@ -70,7 +75,11 @@ export const HomePage: React.FC<HomePageProps> = ({
   hasMore = false,
   isLoadingMore = false,
   onLoadMore,
+  activeFilter,
   onFilterChange,
+  activeTag,
+  onTagClick,
+  onClearTag,
   onOpenComposer,
   onAdminModeratePost,
   onToggleLike,
@@ -89,48 +98,53 @@ export const HomePage: React.FC<HomePageProps> = ({
   onOpenPostDetail,
   onNavigateFunZone,
 }) => {
-  const [feedFilter, setFeedFilter] = useState<FeedFilter>('for_you');
+  const [internalFilter, setInternalFilter] = useState<FeedFilter>('for_you');
+  const feedFilter = activeFilter ?? internalFilter;
+  const setFeedFilter = (next: FeedFilter) => {
+    setInternalFilter(next);
+  };
   const isAdmin = isAdminRole(user.role);
+  const isNavVisible = useSharedNavVisible();
 
   const visiblePosts = useMemo(() => {
-    return posts
-      .filter((post) => {
-        if (post.isArchived) return false;
-        if (!isAdmin && post.moderationStatus !== 'published') return false;
-        if (isAdmin && post.moderationStatus === 'removed') return false;
-        // Strictly exclude Study Hub / academic Q&A discussions from Home social feeds
-        if (post.category === 'question') return false;
+    const filtered = posts.filter((post) => {
+      if (post.isArchived) return false;
+      if (!isAdmin && post.moderationStatus !== 'published') return false;
+      if (isAdmin && post.moderationStatus === 'removed') return false;
+      // Strictly exclude Study Hub / academic Q&A discussions from Home social feeds
+      if (post.category === 'question') return false;
 
-        if (feedFilter === 'opinions') {
-          return post.category === 'opinion';
+      if (feedFilter === 'opinions') {
+        return post.category === 'opinion';
+      }
+      if (feedFilter === 'confessions') {
+        return post.category === 'confession';
+      }
+      if (activeTag) {
+        const target = activeTag.replace(/^#/, '').toLowerCase();
+        if (!post.tags.some((t) => t.replace(/^#/, '').toLowerCase() === target)) {
+          return false;
         }
-        if (feedFilter === 'confessions') {
-          return post.category === 'confession';
-        }
-        return true;
-      })
-      .sort((a, b) => {
-        if (feedFilter === 'latest') {
-          return b.createdAtMs - a.createdAtMs;
-        }
-        const interestBoost = (p: CommunityPost) =>
-          p.tags.some((t) =>
-            user.interests.some((int) =>
-              int.toLowerCase().includes(t.toLowerCase())
-            )
-          )
-            ? 3600_000
-            : 0;
-        return b.createdAtMs + interestBoost(b) - (a.createdAtMs + interestBoost(a));
-      });
-  }, [posts, isAdmin, feedFilter, user.interests]);
+      }
+      return true;
+    });
+
+    // Preserve backend ranking order for "for_you"; keep chronological order for other tabs.
+    if (feedFilter === 'for_you') {
+      return filtered;
+    }
+    return [...filtered].sort((a, b) => b.createdAtMs - a.createdAtMs);
+  }, [posts, isAdmin, feedFilter, activeTag]);
 
   return (
     <div className="space-y-4 pb-20">
       {/* Official Full-Width Underline Tab Bar (4 Focused Tabs) */}
       <nav
         aria-label="Home feed filters"
-        className="sticky top-14 z-20 overflow-hidden rounded-t-2xl border-b border-slate-100 bg-white/85 px-1 backdrop-blur-md"
+        className={cn(
+          'sticky top-14 z-20 overflow-hidden rounded-t-2xl border-b border-slate-100 bg-white/90 px-1 backdrop-blur-md will-change-transform transition-transform duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none',
+          isNavVisible ? 'translate-y-0' : '-translate-y-14'
+        )}
       >
         <div className="grid grid-cols-4">
           {FEED_FILTERS.map((tab) => {
@@ -160,6 +174,23 @@ export const HomePage: React.FC<HomePageProps> = ({
       {/* Compact Let's Have Fun Expandable Bar (Strictly on "For You" tab) */}
       {feedFilter === 'for_you' && (
         <HaveFunWidget onNavigateFunZone={onNavigateFunZone} />
+      )}
+
+      {activeTag && (
+        <div className="flex items-center justify-between gap-2 rounded-xl border border-[#E7E3DC] bg-white px-3.5 py-2 text-xs">
+          <span className="font-medium text-[#20211F]">
+            Filtered by <span className="font-bold text-[#526457]">#{activeTag}</span>
+          </span>
+          {onClearTag && (
+            <button
+              type="button"
+              onClick={onClearTag}
+              className="rounded-lg bg-[#F5F2EC] px-2.5 py-1 text-[11px] font-semibold text-[#55544E] hover:bg-[#EDE8DF]"
+            >
+              Clear filter
+            </button>
+          )}
+        </div>
       )}
 
       {/* Clean Campus Feed */}
@@ -243,6 +274,7 @@ export const HomePage: React.FC<HomePageProps> = ({
               onReportPost={onReportPost}
               onBlockAuthor={onBlockAuthor}
               onAuthorClick={onAuthorClick}
+              onTagClick={onTagClick}
               onOpenDetail={onOpenPostDetail}
             />
           ))

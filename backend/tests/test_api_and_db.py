@@ -331,6 +331,7 @@ def test_posts_comments_reactions_bookmarks_reports_and_moderation(client: TestC
         headers=s1_headers,
         json={
             "category": "Confession",
+            "confessionTargetName": "Campus Peer",
             "content": "Anonymous hostel feedback",
             "isAnonymous": True,
         },

@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -19,10 +20,13 @@ from app.models import (
     Community,
     CommunityMember,
     DailyQuestion,
+    Hashtag,
     ModerationStatus,
     PollVote,
     Post,
+    PostHashtag,
     PostReaction,
+    PostView,
     Report,
     StudyDoubt,
     StudyNote,
@@ -98,6 +102,8 @@ class CreatePostRequest(BaseModel):
     communityId: str | None = Field(default=None, max_length=64)
     category: str = Field(min_length=1, max_length=40)
     isAnonymous: bool = False
+    isSharedToCampus: bool = False
+    confessionTargetName: str | None = Field(default=None, max_length=120)
     title: str | None = Field(default=None, max_length=180)
     content: str = Field(min_length=1, max_length=4000)
     imageUrls: list[str] = Field(default_factory=list, max_length=4)
@@ -108,6 +114,13 @@ class CreatePostRequest(BaseModel):
     @classmethod
     def _clean_category(cls, v: str) -> str:
         return clean_name(v, max_length=40)
+
+    @field_validator("confessionTargetName")
+    @classmethod
+    def _clean_confession_target(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        return clean_text(v, max_length=120) or None
 
     @field_validator("title")
     @classmethod
@@ -135,16 +148,37 @@ class CreatePostRequest(BaseModel):
     @classmethod
     def _clean_tags(cls, tags: list[str]) -> list[str]:
         cleaned: list[str] = []
+        seen_slugs: set[str] = set()
         for raw in tags:
-            tag = clean_name(raw.lstrip("#"), max_length=30, allow_empty=True).lower()
-            if tag and tag not in cleaned:
+            tag = clean_name(raw.lstrip("#"), max_length=30, allow_empty=True)
+            slug = tag.lower()
+            if tag and slug not in seen_slugs:
+                seen_slugs.add(slug)
                 cleaned.append(tag)
         return cleaned
+
+    @model_validator(mode="after")
+    def _enforce_publishing_rules(self):
+        cat_norm = self.category.strip().lower()
+        if cat_norm in {"confession", "confessions"}:
+            if not self.confessionTargetName:
+                raise ValueError("Name of the person is required for confessions.")
+            self.category = "confession"
+            self.isAnonymous = True
+            self.communityId = None
+            self.isSharedToCampus = False
+        else:
+            self.confessionTargetName = None
+            if not self.communityId:
+                self.communityId = None
+                self.isSharedToCampus = False
+        return self
 
 
 class EditPostRequest(BaseModel):
     title: str | None = Field(default=None, max_length=180)
     content: str = Field(min_length=1, max_length=4000)
+    isSharedToCampus: bool | None = None
 
     @field_validator("title")
     @classmethod
@@ -192,8 +226,103 @@ class PollVoteRequest(BaseModel):
     optionId: str = Field(min_length=1, max_length=80)
 
 
-def _get_published_post(db: Session, post_id: str) -> Post:
-    """Single choke point: interactions are only allowed on posts that are visible to everyone."""
+def _is_portal_admin(role: UserRole) -> bool:
+    return role in {UserRole.ADMIN, UserRole.SUPER_ADMIN}
+
+
+def _can_view_post(db: Session, post: Post, auth: AuthPayload) -> bool:
+    """Centralized post visibility authorization check.
+
+    - General posts (communityId is None) are visible to all authenticated users.
+    - Community-only posts are visible only to JOINED members or ADMIN/SUPER_ADMIN.
+    - Shared-to-campus posts in active, non-archived PUBLIC communities are globally visible.
+    - Private community posts are visible only to JOINED members or ADMIN/SUPER_ADMIN.
+    """
+    if post.authorId == auth.user_id or _is_portal_admin(auth.role):
+        return True
+    if post.communityId is None:
+        return True
+
+    comm = post.community or db.query(Community).filter(Community.id == post.communityId).first()
+    if comm is None or not comm.isActive or comm.isArchived:
+        return False
+
+    if post.isSharedToCampus and comm.visibility == "PUBLIC":
+        return True
+
+    membership = (
+        db.query(CommunityMember.id)
+        .filter(
+            CommunityMember.communityId == post.communityId,
+            CommunityMember.userId == auth.user_id,
+            CommunityMember.status == "JOINED",
+        )
+        .first()
+    )
+    return membership is not None
+
+
+def _assert_can_view_post(db: Session, post: Post, auth: AuthPayload) -> None:
+    """Enforce community visibility without leaking whether a restricted post exists."""
+    if not _can_view_post(db, post, auth):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Post not found.")
+
+
+def _apply_global_visibility_filter(q, auth: AuthPayload):
+    """Filter a Post query to records the caller is authorized to see in global feeds."""
+    if _is_portal_admin(auth.role):
+        return q
+    joined_sub = select(CommunityMember.communityId).where(
+        CommunityMember.userId == auth.user_id,
+        CommunityMember.status == "JOINED",
+    )
+    public_comm_sub = select(Community.id).where(
+        Community.visibility == "PUBLIC",
+        Community.isActive.is_(True),
+        Community.isArchived.is_(False),
+    )
+    return q.filter(
+        (Post.communityId.is_(None))
+        | (Post.communityId.in_(joined_sub))
+        | (Post.isSharedToCampus.is_(True) & Post.communityId.in_(public_comm_sub))
+    )
+
+
+def _sync_post_hashtags(db: Session, post: Post, raw_tags: list[str]) -> list[str]:
+    """Normalize tags case-insensitively, reuse canonical Hashtag records, and link PostHashtag."""
+    canonical_display: list[str] = []
+    seen_slugs: set[str] = set()
+    for raw in raw_tags:
+        cleaned = clean_name(raw.lstrip("#"), max_length=30, allow_empty=True)
+        slug = cleaned.lower()
+        if not cleaned or slug in seen_slugs:
+            continue
+        seen_slugs.add(slug)
+        hashtag = db.query(Hashtag).filter(Hashtag.slug == slug).first()
+        if hashtag is None:
+            hashtag = Hashtag(
+                slug=slug,
+                displayName=cleaned,
+                isOfficial=False,
+                status="ACTIVE",
+                createdById=post.authorId,
+            )
+            db.add(hashtag)
+            db.flush()
+        canonical_display.append(hashtag.displayName)
+        existing_link = (
+            db.query(PostHashtag)
+            .filter(PostHashtag.postId == post.id, PostHashtag.hashtagId == hashtag.id)
+            .first()
+        )
+        if existing_link is None:
+            db.add(PostHashtag(postId=post.id, hashtagId=hashtag.id))
+    post.tags = canonical_display
+    return canonical_display
+
+
+def _get_published_post(db: Session, post_id: str, auth: AuthPayload | None = None) -> Post:
+    """Single choke point: interactions are only allowed on posts that are visible to the caller."""
     post = (
         db.query(Post)
         .filter(Post.id == post_id, Post.moderationStatus == ModerationStatus.PUBLISHED)
@@ -201,6 +330,8 @@ def _get_published_post(db: Session, post_id: str) -> Post:
     )
     if post is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Post not found.")
+    if auth is not None:
+        _assert_can_view_post(db, post, auth)
     return post
 
 
@@ -270,18 +401,22 @@ def _serialize_post(p: Post, current_user_id: str) -> dict[str, Any]:
         for c in p.comments
         if c.parentId is None and c.moderationStatus == ModerationStatus.PUBLISHED
     ]
+    is_confession = (p.category or "").strip().lower() in {"confession", "confessions"}
+    is_anon = bool(p.isAnonymous or is_confession)
     return {
         "id": p.id,
         "communityId": p.communityId,
         "communityName": p.community.name if p.community else None,
         "category": p.category,
-        "isAnonymous": p.isAnonymous,
+        "isAnonymous": is_anon,
         "isAnnouncement": p.isAnnouncement,
+        "isSharedToCampus": bool(p.isSharedToCampus),
+        "confessionTargetName": p.confessionTargetName if is_confession else None,
         "isArchived": bool(p.isArchived),
         "moderationStatus": p.moderationStatus.value,
         "isOwnPost": p.authorId == current_user_id,
         "bookmarked": any(b.userId == current_user_id for b in p.bookmarks),
-        "author": None if p.isAnonymous else _public_author(p.author),
+        "author": None if is_anon else _public_author(p.author),
         "title": p.title,
         "content": p.content,
         "imageUrls": p.imageUrls,
@@ -319,6 +454,93 @@ def _serialize_post(p: Post, current_user_id: str) -> dict[str, Any]:
     }
 
 
+def _compute_topic_affinities(db: Session, user_id: str) -> dict[str, float]:
+    """Build decayed hashtag/category affinity from bounded recent user interactions."""
+    now = datetime.now(timezone.utc)
+    affinities: dict[str, float] = {}
+
+    def _add_signal(tags: list[str] | None, category: str | None, created_at: datetime | None, weight: float) -> None:
+        ts = created_at or now
+        if ts.tzinfo is None:
+            ts = ts.replace(tzinfo=timezone.utc)
+        age_days = max(0.0, (now - ts).total_seconds() / 86400.0)
+        decayed = weight / (1.0 + age_days / 14.0)
+        for t in (tags or []):
+            slug = str(t).strip().lstrip("#").lower()
+            if slug:
+                affinities[slug] = affinities.get(slug, 0.0) + decayed
+        if category:
+            cat_key = f"cat:{category.strip().lower()}"
+            affinities[cat_key] = affinities.get(cat_key, 0.0) + decayed
+
+    for tags, cat, ts in (
+        db.query(Post.tags, Post.category, PostReaction.createdAt)
+        .join(PostReaction, PostReaction.postId == Post.id)
+        .filter(PostReaction.userId == user_id)
+        .order_by(PostReaction.createdAt.desc())
+        .limit(50)
+        .all()
+    ):
+        _add_signal(tags, cat, ts, 1.0)
+
+    for tags, cat, ts in (
+        db.query(Post.tags, Post.category, Bookmark.createdAt)
+        .join(Bookmark, Bookmark.postId == Post.id)
+        .filter(Bookmark.userId == user_id)
+        .order_by(Bookmark.createdAt.desc())
+        .limit(50)
+        .all()
+    ):
+        _add_signal(tags, cat, ts, 1.5)
+
+    for tags, cat, ts in (
+        db.query(Post.tags, Post.category, Comment.createdAt)
+        .join(Comment, Comment.postId == Post.id)
+        .filter(Comment.authorId == user_id)
+        .order_by(Comment.createdAt.desc())
+        .limit(50)
+        .all()
+    ):
+        _add_signal(tags, cat, ts, 1.5)
+
+    for tags, cat, ts in (
+        db.query(Post.tags, Post.category, PostView.createdAt)
+        .join(PostView, PostView.postId == Post.id)
+        .filter(PostView.userId == user_id)
+        .order_by(PostView.createdAt.desc())
+        .limit(50)
+        .all()
+    ):
+        _add_signal(tags, cat, ts, 0.5)
+
+    return affinities
+
+
+@router.get("/hashtags/official")
+def list_official_hashtags(
+    auth: AuthPayload = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    rows = (
+        db.query(Hashtag)
+        .filter(Hashtag.isOfficial.is_(True), Hashtag.status == "ACTIVE")
+        .order_by(Hashtag.displayName.asc())
+        .all()
+    )
+    return {
+        "hashtags": [
+            {
+                "id": h.id,
+                "slug": h.slug,
+                "displayName": h.displayName,
+                "isOfficial": h.isOfficial,
+                "status": h.status,
+            }
+            for h in rows
+        ]
+    }
+
+
 @router.get("")
 def list_posts(
     page: int = Query(default=1, ge=1),
@@ -326,35 +548,57 @@ def list_posts(
     communityId: str | None = Query(default=None, max_length=64),
     filter: str = Query(default="latest", max_length=30),
     category: str | None = Query(default=None, max_length=40),
+    tag: str | None = Query(default=None, max_length=60),
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     start = (page - 1) * limit
     filter_norm = filter.strip().lower()
+    tag_slug = tag.strip().lstrip("#").lower() if tag and tag.strip() else None
+
+    if communityId:
+        comm = db.query(Community).filter(Community.id == communityId).first()
+        if comm is None or ((not comm.isActive or comm.isArchived) and not _is_portal_admin(auth.role)):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Community not found.")
+        if not _is_portal_admin(auth.role):
+            is_joined = (
+                db.query(CommunityMember.id)
+                .filter(
+                    CommunityMember.communityId == communityId,
+                    CommunityMember.userId == auth.user_id,
+                    CommunityMember.status == "JOINED",
+                )
+                .first()
+                is not None
+            )
+            if not is_joined and comm.visibility == "PRIVATE":
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Private community content is restricted to approved members.",
+                )
+            comm_non_member_public = not is_joined and comm.visibility == "PUBLIC"
+        else:
+            comm_non_member_public = False
+    else:
+        comm_non_member_public = False
 
     def _apply_filters(q):
         q = q.filter(Post.moderationStatus == ModerationStatus.PUBLISHED, Post.isArchived.is_(False))
         if communityId:
             q = q.filter(Post.communityId == communityId)
+            if comm_non_member_public:
+                q = q.filter(Post.isSharedToCampus.is_(True))
         else:
-            # Exclude private community posts from global Home feeds for non-members
-            if auth.role not in {UserRole.ADMIN, UserRole.SUPER_ADMIN, UserRole.MODERATOR}:
-                joined_sub = select(CommunityMember.communityId).where(
-                    CommunityMember.userId == auth.user_id,
-                    CommunityMember.status == "JOINED",
-                )
-                public_comm_sub = select(Community.id).where(
-                    Community.visibility == "PUBLIC",
-                    Community.isActive.is_(True),
-                    Community.isArchived.is_(False),
-                )
-                q = q.filter(
-                    (Post.communityId.is_(None))
-                    | (Post.communityId.in_(joined_sub))
-                    | (Post.communityId.in_(public_comm_sub))
-                )
+            q = _apply_global_visibility_filter(q, auth)
         if category:
             q = q.filter(Post.category == category)
+        if tag_slug:
+            tagged_post_ids = (
+                select(PostHashtag.postId)
+                .join(Hashtag, Hashtag.id == PostHashtag.hashtagId)
+                .where(Hashtag.slug == tag_slug)
+            )
+            q = q.filter(Post.id.in_(tagged_post_ids))
         if filter_norm == "opinions":
             q = q.filter(func.lower(Post.category).in_(["opinion", "opinions"]))
         elif filter_norm == "confessions":
@@ -419,19 +663,22 @@ def list_posts(
         ]
     else:
         # Personalized For You feed: bounded candidate projection + engagement/recency/diversity ranking
+        # Exclude the current viewer's own interactions so they cannot boost their own feed items.
         reaction_counts = (
             db.query(PostReaction.postId.label("post_id"), func.count(PostReaction.id).label("cnt"))
+            .filter(PostReaction.userId != auth.user_id)
             .group_by(PostReaction.postId)
             .subquery()
         )
         comment_counts = (
             db.query(Comment.postId.label("post_id"), func.count(Comment.id).label("cnt"))
-            .filter(Comment.moderationStatus == ModerationStatus.PUBLISHED)
+            .filter(Comment.moderationStatus == ModerationStatus.PUBLISHED, Comment.authorId != auth.user_id)
             .group_by(Comment.postId)
             .subquery()
         )
         bookmark_counts = (
             db.query(Bookmark.postId.label("post_id"), func.count(Bookmark.id).label("cnt"))
+            .filter(Bookmark.userId != auth.user_id)
             .group_by(Bookmark.postId)
             .subquery()
         )
@@ -443,10 +690,15 @@ def list_posts(
                     Post.category,
                     Post.tags,
                     Post.createdAt,
+                    Post.authorId,
+                    Post.isAnonymous,
+                    Post.isSharedToCampus,
+                    User.department.label("author_dept"),
                     func.coalesce(reaction_counts.c.cnt, 0).label("react_cnt"),
                     func.coalesce(comment_counts.c.cnt, 0).label("comm_cnt"),
                     func.coalesce(bookmark_counts.c.cnt, 0).label("book_cnt"),
                 )
+                .outerjoin(User, Post.authorId == User.id)
                 .outerjoin(reaction_counts, Post.id == reaction_counts.c.post_id)
                 .outerjoin(comment_counts, Post.id == comment_counts.c.post_id)
                 .outerjoin(bookmark_counts, Post.id == bookmark_counts.c.post_id)
@@ -456,17 +708,24 @@ def list_posts(
             .all()
         )
         user_row = db.query(User.interests, User.department).filter(User.id == auth.user_id).first()
-        joined_ids = [
-            row[0]
-            for row in db.query(CommunityMember.communityId)
+        joined_comms = (
+            db.query(Community.id, Community.interestTags)
+            .join(CommunityMember, CommunityMember.communityId == Community.id)
             .filter(CommunityMember.userId == auth.user_id, CommunityMember.status == "JOINED")
             .all()
+        )
+        joined_ids = [row[0] for row in joined_comms]
+        comm_interest_tags = [
+            str(t) for row in joined_comms for t in (row[1] or []) if str(t).strip()
         ]
+        topic_affinities = _compute_topic_affinities(db, auth.user_id)
         ctx = RankingContext(
             user_id=auth.user_id,
             user_interests=list(user_row[0]) if user_row and user_row[0] else [],
             joined_community_ids=joined_ids,
             user_department=user_row[1] if user_row and user_row[1] else "",
+            topic_affinities=topic_affinities,
+            community_interest_tags=comm_interest_tags,
             filter_mode="for_you",
         )
 
@@ -478,9 +737,11 @@ def list_posts(
                 category=row.category,
                 tags=list(row.tags or []),
                 community_id=row.communityId,
-                department=None,
+                department=None if row.isAnonymous else row.author_dept,
                 engagement_raw=float(row.react_cnt + row.comm_cnt * 2 + row.book_cnt * 1.5),
                 created_at=row.createdAt,
+                author_id=None if row.isAnonymous else row.authorId,
+                is_shared_to_campus=bool(row.isSharedToCampus),
             )
             for row in candidates_rows
         ]
@@ -697,11 +958,16 @@ def list_my_bookmarks(
                 "content": b.post.content,
                 "category": b.post.category,
                 "isAnonymous": b.post.isAnonymous,
+                "confessionTargetName": b.post.confessionTargetName
+                if (b.post.category or "").lower() in {"confession", "confessions"}
+                else None,
                 "author": None if b.post.isAnonymous else _public_author(b.post.author),
                 "createdAt": b.post.createdAt.isoformat(),
             }
             for b in rows
-            if b.post.moderationStatus == ModerationStatus.PUBLISHED and not b.post.isArchived
+            if b.post.moderationStatus == ModerationStatus.PUBLISHED
+            and not b.post.isArchived
+            and _can_view_post(db, b.post, auth)
         ]
     }
 
@@ -721,6 +987,8 @@ def get_post_detail(
     if post is None or post.moderationStatus == ModerationStatus.REMOVED:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Post not found.")
 
+    _assert_can_view_post(db, post, auth)
+
     is_staff = auth.role.upper() in (
         "SUPER_ADMIN",
         "ADMIN",
@@ -733,6 +1001,19 @@ def get_post_detail(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="You do not have permission to view this post.",
             )
+
+    if post.moderationStatus == ModerationStatus.PUBLISHED and post.authorId != auth.user_id:
+        existing_view = (
+            db.query(PostView.id)
+            .filter(PostView.userId == auth.user_id, PostView.postId == post.id)
+            .first()
+        )
+        if existing_view is None:
+            db.add(PostView(userId=auth.user_id, postId=post.id))
+            try:
+                db.commit()
+            except IntegrityError:
+                db.rollback()
 
     return {"post": _serialize_post(post, auth.user_id)}
 
@@ -754,7 +1035,7 @@ def toggle_bookmark(
         db.commit()
         return {"bookmarked": False}
 
-    post = _get_published_post(db, post_id)
+    post = _get_published_post(db, post_id, auth)
     db.add(Bookmark(userId=auth.user_id, postId=post.id))
     try:
         db.commit()
@@ -770,26 +1051,35 @@ def create_post(
     db: Session = Depends(get_db),
 ):
     # IDOR: a client-supplied communityId must not let anyone post into a community they
-    # have not joined. (Assumes community creators are stored as members.)
+    # have not JOINED (PENDING members must be rejected).
+    shared_to_campus = False
     if body.communityId:
+        comm = db.query(Community).filter(Community.id == body.communityId).first()
+        if comm is None or not comm.isActive or comm.isArchived:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Community not found.",
+            )
         membership = (
             db.query(CommunityMember)
             .filter(
                 CommunityMember.userId == auth.user_id,
                 CommunityMember.communityId == body.communityId,
+                CommunityMember.status == "JOINED",
             )
             .first()
         )
-        if membership is None:
+        if membership is None and not _is_portal_admin(auth.role):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Join this community before posting in it.",
             )
+        shared_to_campus = bool(body.isSharedToCampus) and comm.visibility == "PUBLIC"
 
     poll_json = body.pollJson.model_dump() if body.pollJson else None
 
     # The poll question and options are user text too; they must go through moderation.
-    moderated_text = f"{body.title or ''} {body.content}"
+    moderated_text = f"{body.title or ''} {body.confessionTargetName or ''} {body.content}"
     if poll_json:
         option_text = " ".join(o["text"] for o in poll_json["options"])
         moderated_text = f"{moderated_text} {poll_json['question']} {option_text}"
@@ -800,21 +1090,30 @@ def create_post(
         communityId=body.communityId,
         category=body.category,
         isAnonymous=body.isAnonymous,
+        isSharedToCampus=shared_to_campus,
+        confessionTargetName=body.confessionTargetName,
         title=body.title,
         content=body.content,
         imageUrls=body.imageUrls,
-        tags=body.tags,
+        tags=[],
         pollJson=poll_json,
         moderationStatus=decision.status,
         moderationEvidence=decision.evidence,
     )
     db.add(post)
+    db.flush()
+    _sync_post_hashtags(db, post, body.tags)
     db.commit()
     db.refresh(post)
 
     return {
         "post": {
             "id": post.id,
+            "communityId": post.communityId,
+            "category": post.category,
+            "isSharedToCampus": bool(post.isSharedToCampus),
+            "confessionTargetName": post.confessionTargetName,
+            "tags": post.tags,
             "moderationStatus": post.moderationStatus.value,
             "isAnonymous": post.isAnonymous,
         },
@@ -870,13 +1169,24 @@ def edit_post(
 
     existing.title = next_title
     existing.content = body.content
+    if body.isSharedToCampus is not None:
+        is_confession = (existing.category or "").strip().lower() in {"confession", "confessions"}
+        if existing.communityId and not is_confession:
+            comm = db.query(Community).filter(Community.id == existing.communityId).first()
+            existing.isSharedToCampus = bool(body.isSharedToCampus) and (comm is not None and comm.visibility == "PUBLIC")
+        else:
+            existing.isSharedToCampus = False
     existing.moderationStatus = decision.status
     existing.moderationEvidence = decision.evidence
     db.commit()
     db.refresh(existing)
 
     return {
-        "post": {"id": existing.id, "moderationStatus": existing.moderationStatus.value},
+        "post": {
+            "id": existing.id,
+            "moderationStatus": existing.moderationStatus.value,
+            "isSharedToCampus": bool(existing.isSharedToCampus),
+        },
         "heldForReview": decision.flagged,
     }
 
@@ -906,7 +1216,7 @@ def create_comment(
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    post = _get_published_post(db, post_id)
+    post = _get_published_post(db, post_id, auth)
 
     parent_id = body.parentId
     if parent_id:
@@ -959,7 +1269,7 @@ def react_to_post(
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    post = _get_published_post(db, post_id)
+    post = _get_published_post(db, post_id, auth)
 
     existing = (
         db.query(PostReaction)
@@ -997,7 +1307,7 @@ async def report_post(
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    post = _get_published_post(db, post_id)
+    post = _get_published_post(db, post_id, auth)
 
     report = Report(
         reporterId=auth.user_id,
@@ -1041,6 +1351,7 @@ def vote_poll(
     )
     if post is None or post.moderationStatus != ModerationStatus.PUBLISHED:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Post not found.")
+    _assert_can_view_post(db, post, auth)
     if not post.pollJson or not isinstance(post.pollJson, dict):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Post does not have a poll.")
 
@@ -1070,7 +1381,7 @@ def toggle_comment_like(
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    post = _get_published_post(db, post_id)
+    post = _get_published_post(db, post_id, auth)
     comment = (
         db.query(Comment)
         .filter(

@@ -33,6 +33,6 @@ SUPPORTED_INTERESTS = (
     "Gaming",
 )
 
-SUPPORTED_AVATAR_IDS = tuple(f"avatar_{i:02d}" for i in range(1, 11))
+SUPPORTED_AVATAR_IDS = tuple(f"avatar_{i:02d}" for i in range(1, 25))
 
 MAX_INTERESTS = 9

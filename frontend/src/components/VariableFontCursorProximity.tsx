@@ -191,28 +191,28 @@ export default function VariableFontCursorProximity({
     let letterIndex = 0;
     let charCursor = 0;
 
+    const updatePointer = React.useCallback((clientX: number, clientY: number) => {
+        const el = containerRef.current;
+        if (!el) return;
+        const rect = el.getBoundingClientRect();
+        mousePositionRef.current = {
+            x: clientX - rect.left,
+            y: clientY - rect.top,
+        };
+    }, []);
+
     return (
         <div
             ref={containerRef}
             onMouseEnter={measureLetters}
             onTouchStart={(e) => {
                 measureLetters();
-                const el = containerRef.current;
-                if (!el || e.touches.length === 0) return;
-                const rect = el.getBoundingClientRect();
-                mousePositionRef.current = {
-                    x: e.touches[0].clientX - rect.left,
-                    y: e.touches[0].clientY - rect.top,
-                };
+                const t = e.touches[0];
+                if (t) updatePointer(t.clientX, t.clientY);
             }}
             onTouchMove={(e) => {
-                const el = containerRef.current;
-                if (!el || e.touches.length === 0) return;
-                const rect = el.getBoundingClientRect();
-                mousePositionRef.current = {
-                    x: e.touches[0].clientX - rect.left,
-                    y: e.touches[0].clientY - rect.top,
-                };
+                const t = e.touches[0];
+                if (t) updatePointer(t.clientX, t.clientY);
             }}
             onTouchEnd={() => {
                 mousePositionRef.current = { x: -99999, y: -99999 };
@@ -228,6 +228,7 @@ export default function VariableFontCursorProximity({
                 justifyContent: "center",
                 cursor: "default",
                 userSelect: "none",
+                touchAction: "pan-y",
                 ...style,
             }}
         >

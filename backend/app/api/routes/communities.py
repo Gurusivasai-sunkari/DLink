@@ -416,34 +416,28 @@ def get_community(
         if m.role in {"COMMUNITY_OWNER", "COMMUNITY_MODERATOR"}
     ]
 
-    posts_rows = (
+    from app.api.routes.posts import _post_load_options, _serialize_post
+
+    posts_q = (
         db.query(Post)
         .filter(
             Post.communityId == comm.id,
             Post.moderationStatus == ModerationStatus.PUBLISHED,
+            Post.isArchived.is_(False),
         )
-        .order_by(Post.createdAt.desc())
+    )
+    if not is_joined and not _is_portal_staff(auth.role):
+        posts_q = posts_q.filter(Post.isSharedToCampus.is_(True))
+
+    posts_rows = (
+        posts_q.order_by(Post.createdAt.desc())
         .limit(50)
-        .options(selectinload(Post.author))
+        .options(*_post_load_options())
         .all()
     )
 
-    def _serialize_comm_post(p: Post) -> dict:
-        return {
-            "id": p.id,
-            "title": p.title,
-            "content": p.content,
-            "category": p.category,
-            "isAnonymous": p.isAnonymous,
-            "isAnnouncement": p.isAnnouncement,
-            "author": None
-            if p.isAnonymous
-            else {"id": p.author.id, "displayName": p.author.displayName, "handle": p.author.handle},
-            "createdAt": p.createdAt.isoformat(),
-        }
-
-    announcements = [_serialize_comm_post(p) for p in posts_rows if p.isAnnouncement]
-    regular_posts = [_serialize_comm_post(p) for p in posts_rows if not p.isAnnouncement]
+    announcements = [_serialize_post(p, auth.user_id) for p in posts_rows if p.isAnnouncement]
+    regular_posts = [_serialize_post(p, auth.user_id) for p in posts_rows if not p.isAnnouncement]
 
     base = _serialize_community_summary(comm, len(joined_members), my_membership)
     return {

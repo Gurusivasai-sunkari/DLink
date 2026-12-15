@@ -131,3 +131,18 @@ export function parsePostIdFromLocation(
   const queryPostId = params.get('post');
   return queryPostId && queryPostId.trim() ? queryPostId.trim() : null;
 }
+
+export function parseCommunityLocationState(
+  search: string = window.location.search
+): {
+  chatId: string | null;
+  detailId: string | null;
+  segment: 'communities' | 'chats' | null;
+} {
+  const params = new URLSearchParams(search);
+  const chatId = params.get('chat')?.trim() || null;
+  const detailId = params.get('community')?.trim() || null;
+  const tab = params.get('tab')?.trim().toLowerCase();
+  const segment = tab === 'chats' ? 'chats' : tab === 'communities' ? 'communities' : null;
+  return { chatId, detailId, segment };
+}

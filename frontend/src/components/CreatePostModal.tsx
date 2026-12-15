@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import {
   Eye,
   ImagePlus,
+  Lock,
   Sparkles,
   VenetianMask,
   X,
@@ -9,6 +10,7 @@ import {
 import type {
   Community,
   CommunityPost,
+  OfficialHashtag,
   PostCategory,
   UserProfile,
 } from '../types';
@@ -20,18 +22,12 @@ import { apiClient, isBackendConfigured } from '../services/api';
 import { authStorage } from '../features/auth/mockAuth';
 
 const CATEGORIES: { id: PostCategory; label: string }[] = [
+  { id: 'campus_voice', label: 'General Post' },
   { id: 'opinion', label: 'Opinion' },
   { id: 'confession', label: 'Confession' },
 ];
 
-const QUICK_HASHTAGS = [
-  'CampusLife',
-  'HostelVibes',
-  'Canteen',
-  'Exams',
-  'Clubs',
-  'SRMAP',
-];
+const MAX_POST_TAGS = 6;
 
 interface CreatePostModalProps {
   open: boolean;
@@ -42,7 +38,13 @@ interface CreatePostModalProps {
   initialAnonymous?: boolean;
   initialWithPoll?: boolean;
   initialCommunityId?: string;
-  onPublish: (post: CommunityPost) => void;
+  onPublish: (post: CommunityPost) => Promise<void> | void;
+}
+
+function normalizeInitialCategory(cat?: PostCategory): PostCategory {
+  if (cat === 'confession') return 'confession';
+  if (cat === 'opinion') return 'opinion';
+  return 'campus_voice';
 }
 
 export const CreatePostModal: React.FC<CreatePostModalProps> = ({
@@ -50,23 +52,31 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
   onClose,
   user,
   communities,
-  initialCategory = 'opinion',
+  initialCategory = 'campus_voice',
   initialAnonymous,
   initialCommunityId,
   onPublish,
 }) => {
-  const normalizedInitialCategory: PostCategory =
-    initialCategory === 'confession' ? 'confession' : 'opinion';
+  const normalizedInitialCategory = normalizeInitialCategory(initialCategory);
 
   const [category, setCategory] = useState<PostCategory>(normalizedInitialCategory);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
   const [uploadingImages, setUploadingImages] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isAnonymous, setIsAnonymous] = useState<boolean>(
-    initialAnonymous ?? (normalizedInitialCategory === 'confession' || user.defaultAnonymous)
+    normalizedInitialCategory === 'confession'
+      ? true
+      : (initialAnonymous ?? user.defaultAnonymous)
   );
-  const [communityId, setCommunityId] = useState<string>(initialCommunityId ?? '');
+  const [communityId, setCommunityId] = useState<string>(
+    normalizedInitialCategory === 'confession' ? '' : (initialCommunityId ?? '')
+  );
+  const [isSharedToCampus, setIsSharedToCampus] = useState<boolean>(false);
+  const [confessionTargetName, setConfessionTargetName] = useState<string>('');
+  const [title, setTitle] = useState<string>('');
   const [content, setContent] = useState('');
+  const [officialHashtags, setOfficialHashtags] = useState<OfficialHashtag[]>([]);
   const [selectedTags, setSelectedTags] = useState<string[]>([]);
   const [customTagInput, setCustomTagInput] = useState('');
   const [imageUrls, setImageUrls] = useState<string[]>([]);
@@ -74,16 +84,28 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
   const [showPreview, setShowPreview] = useState(false);
 
   React.useEffect(() => {
-    if (open) {
-      const nextCat: PostCategory =
-        initialCategory === 'confession' ? 'confession' : 'opinion';
-      setCategory(nextCat);
-      setIsAnonymous(
-        initialAnonymous ?? (nextCat === 'confession' || user.defaultAnonymous)
-      );
-      setCommunityId(initialCommunityId ?? '');
-      setShowPreview(false);
-      setUploadError(null);
+    if (!open) return;
+    const nextCat = normalizeInitialCategory(initialCategory);
+    setCategory(nextCat);
+    setIsAnonymous(nextCat === 'confession' ? true : (initialAnonymous ?? user.defaultAnonymous));
+    setCommunityId(nextCat === 'confession' ? '' : (initialCommunityId ?? ''));
+    setIsSharedToCampus(false);
+    setConfessionTargetName('');
+    setTitle('');
+    setContent('');
+    setSelectedTags([]);
+    setCustomTagInput('');
+    setImageUrls([]);
+    setShowImagePicker(false);
+    setShowPreview(false);
+    setUploadError(null);
+    setFormError(null);
+
+    if (isBackendConfigured() && authStorage.getToken()) {
+      apiClient
+        .listOfficialHashtags()
+        .then((res) => setOfficialHashtags(res.hashtags || []))
+        .catch(() => setOfficialHashtags([]));
     }
   }, [
     open,
@@ -93,7 +115,27 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
     user.defaultAnonymous,
   ]);
 
-  const selectedCommunity = communities.find((c) => c.id === communityId);
+  const isConfession = category === 'confession';
+  const joinedCommunities = communities.filter((c) => c.isJoined || c.id === initialCommunityId);
+  const selectedCommunity = joinedCommunities.find((c) => c.id === communityId);
+
+  const handleSelectCategory = (nextCat: PostCategory) => {
+    setFormError(null);
+    if (nextCat === category) return;
+    setCategory(nextCat);
+    if (nextCat === 'confession') {
+      setCommunityId('');
+      setIsSharedToCampus(false);
+      setIsAnonymous(true);
+    } else {
+      // Restore normal destination and anonymity behavior when leaving Confession
+      if (category === 'confession') {
+        setCommunityId(initialCommunityId ?? '');
+        setIsAnonymous(initialAnonymous ?? user.defaultAnonymous);
+        setConfessionTargetName('');
+      }
+    }
+  };
 
   const toggleTag = (tag: string) => {
     setSelectedTags((prev) => {
@@ -101,16 +143,20 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
       if (exists) {
         return prev.filter((t) => t.toLowerCase() !== tag.toLowerCase());
       }
-      if (prev.length >= 4) return prev;
+      if (prev.length >= MAX_POST_TAGS) return prev;
       return [...prev, tag];
     });
   };
 
   const handleAddCustomTag = () => {
     const cleaned = customTagInput.trim().replace(/^#/, '');
-    if (!cleaned || selectedTags.length >= 4) return;
-    if (!selectedTags.some((t) => t.toLowerCase() === cleaned.toLowerCase())) {
-      setSelectedTags((prev) => [...prev, cleaned]);
+    if (!cleaned || selectedTags.length >= MAX_POST_TAGS) return;
+    const officialMatch = officialHashtags.find(
+      (h) => h.slug === cleaned.toLowerCase()
+    );
+    const canonical = officialMatch ? officialMatch.displayName : cleaned;
+    if (!selectedTags.some((t) => t.toLowerCase() === canonical.toLowerCase())) {
+      setSelectedTags((prev) => [...prev, canonical]);
     }
     setCustomTagInput('');
   };
@@ -154,54 +200,70 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
     });
   };
 
-  const buildDraftPost = (): CommunityPost => ({
-    id: `post-${Date.now()}`,
-    communityId: communityId || undefined,
-    communityName: selectedCommunity?.name,
-    category,
-    isAnonymous,
-    realAuthorId: user.id,
-    isOwnPost: true,
-    ...(isAnonymous
-      ? {}
-      : {
-          author: {
-            id: user.id,
-            name: user.displayName,
-            handle: user.handle,
-            avatarColor: user.avatarColor,
-            initials: user.initials,
-            department: user.department,
-            year: user.year,
-            verified: true,
-          },
-        }),
-    content: content.trim() || 'Your post preview will appear here.',
-    imageUrl: imageUrls[0],
-    imageUrls: imageUrls.length > 0 ? imageUrls : undefined,
-    tags: selectedTags.length > 0 ? selectedTags : ['SRMAP'],
-    timestamp: 'Just now',
-    createdAtMs: Date.now(),
-    likes: 0,
-    reactions: {},
-    shares: 0,
-    comments: [],
-    moderationStatus: 'published',
-    reportedBy: [],
-  });
+  const buildDraftPost = (): CommunityPost => {
+    const effectiveAnon = isConfession ? true : isAnonymous;
+    const effectiveCommunityId = isConfession ? undefined : (communityId || undefined);
+    return {
+      id: `post-${Date.now()}`,
+      communityId: effectiveCommunityId,
+      communityName: effectiveCommunityId ? selectedCommunity?.name : undefined,
+      category,
+      isAnonymous: effectiveAnon,
+      isSharedToCampus: Boolean(effectiveCommunityId && isSharedToCampus),
+      confessionTargetName: isConfession ? confessionTargetName.trim() : undefined,
+      realAuthorId: user.id,
+      isOwnPost: true,
+      ...(effectiveAnon
+        ? {}
+        : {
+            author: {
+              id: user.id,
+              name: user.displayName,
+              handle: user.handle,
+              avatarColor: user.avatarColor,
+              initials: user.initials,
+              department: user.department,
+              year: user.year,
+              verified: true,
+            },
+          }),
+      title: title.trim() || undefined,
+      content: content.trim() || 'Your post preview will appear here.',
+      imageUrl: imageUrls[0],
+      imageUrls: imageUrls.length > 0 ? imageUrls : undefined,
+      tags: selectedTags,
+      timestamp: 'Just now',
+      createdAtMs: Date.now(),
+      likes: 0,
+      reactions: {},
+      shares: 0,
+      comments: [],
+      moderationStatus: 'published',
+      reportedBy: [],
+    };
+  };
 
-  const handlePublish = (e: React.FormEvent) => {
+  const handlePublish = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!content.trim() || isSubmitting) return;
+    if (isConfession && !confessionTargetName.trim()) {
+      setFormError('Please enter the name of the person this confession is about.');
+      return;
+    }
+    setFormError(null);
     setIsSubmitting(true);
     try {
-      onPublish(buildDraftPost());
+      await onPublish(buildDraftPost());
+      setTitle('');
       setContent('');
+      setConfessionTargetName('');
       setSelectedTags([]);
       setCustomTagInput('');
       setImageUrls([]);
       setShowImagePicker(false);
       onClose();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'Failed to publish post.');
     } finally {
       setIsSubmitting(false);
     }
@@ -216,13 +278,13 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
       maxWidthClass="max-w-xl"
     >
       <div className="space-y-4">
-        {/* Prominent Post Anonymously Toggle + Preview Switch */}
+        {/* Anonymity Banner + Preview Switch */}
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#E7E3DC] bg-[#F5F2EC] p-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <span
               className={cn(
                 'flex h-8 w-8 shrink-0 items-center justify-center rounded-xl transition',
-                isAnonymous
+                isAnonymous || isConfession
                   ? 'bg-[#20211F] text-white'
                   : 'bg-white text-[#526457] border border-[#E7E3DC]'
               )}
@@ -230,33 +292,44 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
               <VenetianMask className="h-4 w-4" />
             </span>
             <div className="min-w-0">
-              <p className="text-xs font-bold text-[#20211F]">Post Anonymously</p>
+              <p className="text-xs font-bold text-[#20211F]">
+                {isConfession ? 'Anonymous Confession' : 'Post Anonymously'}
+              </p>
               <p className="text-[11px] text-[#55544E] truncate">
-                {isAnonymous
-                  ? 'Posting as Anonymous Student'
-                  : `Posting as ${user.displayName}`}
+                {isConfession
+                  ? 'Always anonymous • Published to General SRM AP Feed'
+                  : isAnonymous
+                    ? 'Posting as Anonymous Student'
+                    : `Posting as ${user.displayName}`}
               </p>
             </div>
           </div>
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              role="switch"
-              aria-checked={isAnonymous}
-              aria-label="Post Anonymously"
-              onClick={() => setIsAnonymous((v) => !v)}
-              className={cn(
-                'relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200',
-                isAnonymous ? 'bg-[#20211F]' : 'bg-[#D4CFC5]'
-              )}
-            >
-              <span
+            {isConfession ? (
+              <span className="inline-flex items-center gap-1 rounded-full bg-[#20211F] px-2.5 py-1 text-[11px] font-semibold text-white">
+                <Lock className="h-3 w-3" />
+                Locked
+              </span>
+            ) : (
+              <button
+                type="button"
+                role="switch"
+                aria-checked={isAnonymous}
+                aria-label="Post Anonymously"
+                onClick={() => setIsAnonymous((v) => !v)}
                 className={cn(
-                  'pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-xs transition duration-200',
-                  isAnonymous ? 'translate-x-5' : 'translate-x-0'
+                  'relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200',
+                  isAnonymous ? 'bg-[#20211F]' : 'bg-[#D4CFC5]'
                 )}
-              />
-            </button>
+              >
+                <span
+                  className={cn(
+                    'pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-xs transition duration-200',
+                    isAnonymous ? 'translate-x-5' : 'translate-x-0'
+                  )}
+                />
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setShowPreview((v) => !v)}
@@ -281,7 +354,7 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
               post={buildDraftPost()}
               currentUserId={user.id}
               currentUserDisplayName={user.displayName}
-              defaultAnonymous={isAnonymous}
+              defaultAnonymous={isAnonymous || isConfession}
               onToggleLike={() => {}}
               onToggleBookmark={() => {}}
               onShare={() => {}}
@@ -302,7 +375,7 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
               </button>
               <button
                 type="button"
-                disabled={!content.trim()}
+                disabled={!content.trim() || (isConfession && !confessionTargetName.trim())}
                 onClick={(e) => handlePublish(e as unknown as React.FormEvent)}
                 className="inline-flex items-center gap-1.5 rounded-xl bg-[#526457] px-4 py-2 text-xs font-semibold text-white hover:bg-[#435348] disabled:opacity-40"
               >
@@ -313,35 +386,13 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
           </div>
         ) : (
           <form onSubmit={handlePublish} className="space-y-3.5">
-            {/* Community Selector */}
-            <div>
-              <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#77766F] mb-1">
-                Post to Community
-              </label>
-              <GlassSelect
-                size="md"
-                className="w-full"
-                value={communityId}
-                onValueChange={setCommunityId}
-                options={[
-                  { value: '', label: 'General SRM AP Feed' },
-                  ...communities.map((c) => ({ value: c.id, label: c.name })),
-                ]}
-              />
-            </div>
-
-            {/* Strictly 2 Post Type Pills: Opinion | Confession */}
+            {/* Post Type Pills: General Post | Opinion | Confession */}
             <div className="flex flex-wrap gap-2">
               {CATEGORIES.map((cat) => (
                 <button
                   key={cat.id}
                   type="button"
-                  onClick={() => {
-                    setCategory(cat.id);
-                    if (cat.id === 'confession') {
-                      setIsAnonymous(true);
-                    }
-                  }}
+                  onClick={() => handleSelectCategory(cat.id)}
                   className={cn(
                     'rounded-full border px-4 py-1.5 text-xs font-semibold transition',
                     category === cat.id
@@ -354,31 +405,110 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
               ))}
             </div>
 
-            {/* Single Clean Textarea */}
+            {/* Destination Selector OR Confession "Name of the person" field */}
+            {isConfession ? (
+              <div>
+                <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#77766F] mb-1">
+                  Name of the person
+                </label>
+                <input
+                  type="text"
+                  maxLength={120}
+                  value={confessionTargetName}
+                  onChange={(e) => {
+                    setConfessionTargetName(e.target.value);
+                    if (formError) setFormError(null);
+                  }}
+                  placeholder="Who is this confession about?"
+                  className="w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3.5 py-2 text-sm text-[#20211F] placeholder:text-[#77766F] focus:border-[#526457] focus:bg-white focus:outline-none"
+                  required
+                />
+              </div>
+            ) : (
+              <div className="space-y-2">
+                <div>
+                  <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#77766F] mb-1">
+                    Post to Community
+                  </label>
+                  <GlassSelect
+                    size="md"
+                    className="w-full"
+                    value={communityId}
+                    onValueChange={(nextId) => {
+                      setCommunityId(nextId);
+                      if (!nextId) setIsSharedToCampus(false);
+                    }}
+                    options={[
+                      { value: '', label: 'General SRM AP Feed' },
+                      ...joinedCommunities.map((c) => ({ value: c.id, label: c.name })),
+                    ]}
+                  />
+                </div>
+
+                {Boolean(communityId) && (
+                  <label className="flex items-center justify-between gap-3 rounded-xl border border-[#E7E3DC] bg-[#F5F2EC]/70 px-3 py-2 cursor-pointer">
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-[#20211F]">
+                        Also share to Campus Feed
+                      </p>
+                      <p className="text-[11px] text-[#55544E]">
+                        Keep OFF for community-only visibility.
+                      </p>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={isSharedToCampus}
+                      onChange={(e) => setIsSharedToCampus(e.target.checked)}
+                      className="h-4 w-4 rounded border-[#D4CFC5] accent-[#526457]"
+                    />
+                  </label>
+                )}
+              </div>
+            )}
+
+            {/* Optional Post Title */}
+            <div>
+              <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#77766F] mb-1">
+                Title (Optional)
+              </label>
+              <input
+                type="text"
+                maxLength={180}
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                placeholder="Add a short headline for your post..."
+                className="w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3.5 py-2 text-sm text-[#20211F] placeholder:text-[#77766F] focus:border-[#526457] focus:bg-white focus:outline-none"
+              />
+            </div>
+
+            {/* Body Content */}
             <textarea
               rows={4}
+              maxLength={4000}
               value={content}
               onChange={(e) => setContent(e.target.value)}
               placeholder={
-                category === 'confession'
+                isConfession
                   ? 'Write your confession anonymously...'
-                  : 'Share your opinion with SRM AP...'
+                  : category === 'opinion'
+                    ? 'Share your opinion with SRM AP...'
+                    : 'What is happening around campus?'
               }
               className="w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3.5 py-2.5 text-sm text-[#20211F] placeholder:text-[#77766F] focus:border-[#526457] focus:bg-white focus:outline-none resize-none"
               required
             />
 
-            {/* Compact Clickable Tag Chips + Inline Custom Tag Input */}
+            {/* Official Hashtag Suggestions + Custom Tag Input */}
             <div className="flex flex-wrap items-center gap-1.5">
-              {QUICK_HASHTAGS.map((tag) => {
+              {officialHashtags.map((tag) => {
                 const active = selectedTags.some(
-                  (t) => t.toLowerCase() === tag.toLowerCase()
+                  (t) => t.toLowerCase() === tag.slug
                 );
                 return (
                   <button
-                    key={tag}
+                    key={tag.id}
                     type="button"
-                    onClick={() => toggleTag(tag)}
+                    onClick={() => toggleTag(tag.displayName)}
                     className={cn(
                       'rounded-full border px-2.5 py-1 text-[11px] font-medium transition',
                       active
@@ -386,7 +516,7 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
                         : 'border-[#E7E3DC] bg-white text-[#55544E] hover:bg-[#F5F2EC]'
                     )}
                   >
-                    #{tag}
+                    #{tag.displayName}
                   </button>
                 );
               })}
@@ -394,8 +524,8 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
               {selectedTags
                 .filter(
                   (t) =>
-                    !QUICK_HASHTAGS.some(
-                      (q) => q.toLowerCase() === t.toLowerCase()
+                    !officialHashtags.some(
+                      (q) => q.slug === t.toLowerCase()
                     )
                 )
                 .map((custom) => (
@@ -426,7 +556,13 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
               />
             </div>
 
-            {/* Compact Device Photo Upload Strip (Toggled by Images button) */}
+            {formError && (
+              <p className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+                {formError}
+              </p>
+            )}
+
+            {/* Compact Device Photo Upload Strip */}
             {showImagePicker && (
               <div className="rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] p-3 space-y-2">
                 <div className="flex items-center justify-between gap-2">
@@ -482,7 +618,7 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
               </div>
             )}
 
-            {/* Bottom Bar: ONLY Images on bottom-left & Publish on bottom-right */}
+            {/* Bottom Bar */}
             <div className="flex items-center justify-between gap-2 border-t border-slate-100 pt-3">
               <button
                 type="button"
@@ -500,13 +636,13 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
 
               <button
                 type="submit"
-                disabled={!content.trim() || isSubmitting}
+                disabled={!content.trim() || (isConfession && !confessionTargetName.trim()) || isSubmitting}
                 className="inline-flex items-center gap-1.5 rounded-xl bg-[#526457] px-4 py-2 text-xs font-semibold text-white shadow-xs hover:bg-[#435348] disabled:opacity-40 transition"
               >
                 <Sparkles className="h-3.5 w-3.5" />
                 {isSubmitting
                   ? 'Publishing...'
-                  : isAnonymous
+                  : isConfession || isAnonymous
                     ? 'Post Anonymously'
                     : 'Publish'}
               </button>

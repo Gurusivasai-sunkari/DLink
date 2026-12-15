@@ -294,15 +294,21 @@ export const apiClient = {
   },
 
   // Posts, Comments, Reactions, Bookmarks & Reports
-  listPosts(params?: { page?: number; limit?: number; communityId?: string; filter?: string; category?: string }) {
+  listPosts(params?: { page?: number; limit?: number; communityId?: string; filter?: string; category?: string; tag?: string }) {
     const qs = new URLSearchParams();
     if (params?.page) qs.set('page', String(params.page));
     if (params?.limit) qs.set('limit', String(params.limit));
     if (params?.communityId) qs.set('communityId', params.communityId);
     if (params?.filter) qs.set('filter', params.filter);
     if (params?.category) qs.set('category', params.category);
+    if (params?.tag) qs.set('tag', params.tag);
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
     return request<{ posts: any[]; highlights?: ForYouHighlight[]; page: number; limit: number }>(`/api/posts${suffix}`);
+  },
+  listOfficialHashtags() {
+    return request<{ hashtags: Array<{ id: string; slug: string; displayName: string; isOfficial: boolean; status: 'ACTIVE' | 'INACTIVE' | 'ARCHIVED' }> }>(
+      '/api/posts/hashtags/official'
+    );
   },
   getPost(postId: string) {
     return request<{ post: any }>(`/api/posts/${encodeURIComponent(postId)}`);
@@ -311,19 +317,21 @@ export const apiClient = {
     communityId?: string;
     category: string;
     isAnonymous: boolean;
+    isSharedToCampus?: boolean;
+    confessionTargetName?: string;
     title?: string;
     content: string;
     imageUrls?: string[];
     tags?: string[];
     pollJson?: Record<string, unknown> | null;
   }) {
-    return request<{ post: { id: string; moderationStatus: string }; heldForReview: boolean }>('/api/posts', {
+    return request<{ post: { id: string; moderationStatus: string; isSharedToCampus?: boolean; confessionTargetName?: string | null; tags?: string[] }; heldForReview: boolean }>('/api/posts', {
       method: 'POST',
       body: JSON.stringify(payload),
     });
   },
-  editPost(postId: string, payload: { title?: string; content: string }) {
-    return request<{ post: { id: string; moderationStatus: string }; heldForReview: boolean }>(
+  editPost(postId: string, payload: { title?: string; content: string; isSharedToCampus?: boolean }) {
+    return request<{ post: { id: string; moderationStatus: string; isSharedToCampus?: boolean }; heldForReview: boolean }>(
       `/api/posts/${encodeURIComponent(postId)}`,
       { method: 'PATCH', body: JSON.stringify(payload) }
     );
@@ -801,6 +809,33 @@ export const apiClient = {
       method: 'PATCH',
       body: JSON.stringify({ settings }),
     });
+  },
+  listAdminHashtags(officialOnly = false) {
+    const suffix = officialOnly ? '?officialOnly=true' : '';
+    return request<{ hashtags: Array<{ id: string; slug: string; displayName: string; isOfficial: boolean; status: 'ACTIVE' | 'INACTIVE' | 'ARCHIVED'; usageCount: number; createdAt: string; updatedAt: string }> }>(
+      `/api/admin/hashtags${suffix}`
+    );
+  },
+  createOfficialHashtag(displayName: string) {
+    return request<{ hashtag: { id: string; slug: string; displayName: string; isOfficial: boolean; status: 'ACTIVE' | 'INACTIVE' | 'ARCHIVED'; usageCount: number; createdAt: string; updatedAt: string } }>(
+      '/api/admin/hashtags',
+      {
+        method: 'POST',
+        body: JSON.stringify({ displayName }),
+      }
+    );
+  },
+  updateOfficialHashtag(
+    hashtagId: string,
+    payload: { displayName?: string; status?: 'ACTIVE' | 'INACTIVE' | 'ARCHIVED' }
+  ) {
+    return request<{ hashtag: { id: string; slug: string; displayName: string; isOfficial: boolean; status: 'ACTIVE' | 'INACTIVE' | 'ARCHIVED'; usageCount: number; createdAt: string; updatedAt: string } }>(
+      `/api/admin/hashtags/${encodeURIComponent(hashtagId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      }
+    );
   },
   getModerationQueue() {
     return request<{ flaggedPosts: any[]; flaggedComments: any[]; flaggedMessages: any[] }>(

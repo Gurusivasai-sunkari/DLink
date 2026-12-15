@@ -125,6 +125,19 @@ export interface CommunityPost {
   moderationStatus: ModerationStatus;
   reportedBy: string[];
   isAnnouncement?: boolean;
+  isSharedToCampus?: boolean;
+  confessionTargetName?: string;
+}
+
+export interface OfficialHashtag {
+  id: string;
+  slug: string;
+  displayName: string;
+  isOfficial: boolean;
+  status: 'ACTIVE' | 'INACTIVE' | 'ARCHIVED';
+  usageCount?: number;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface ForYouHighlight {
@@ -188,6 +201,7 @@ export interface CommunityMessageAuthor {
   displayName: string;
   initials: string;
   avatarColor: string;
+  avatarId?: string | null;
 }
 
 export interface CommunityMessage {
@@ -207,6 +221,7 @@ export interface CommunityMessage {
   moderationStatus: ModerationStatus;
   reportedBy: string[];
   timestamp: string;
+  createdAtMs?: number;
 }
 
 export interface ModerationKeyword {

@@ -2,7 +2,6 @@ import React, { useEffect, useState } from 'react';
 import {
   Clock,
   HelpCircle,
-  Search,
   Users,
   VenetianMask,
 } from 'lucide-react';
@@ -189,23 +188,6 @@ export const SearchPage: React.FC<SearchPageProps> = ({
             Search discussions, discoverable students, study groups, events, doubts, and projects. Anonymous authors stay hidden.
           </p>
         </div>
-
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (query.trim()) onAddRecentSearch(query.trim());
-          }}
-          className="relative"
-        >
-          <Search className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-[#77766F]" />
-          <input
-            type="search"
-            value={query}
-            onChange={(e) => onQueryChange(e.target.value)}
-            placeholder="Try 'DBMS', 'Canteen', 'Hackathon', or a student name..."
-            className="w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] py-2.5 pl-10 pr-4 text-sm focus:border-[#526457] focus:bg-white focus:outline-none"
-          />
-        </form>
 
         {/* Suggestions & Recent Searches */}
         {!q && (

@@ -1,3 +1,16 @@
+"""Lightweight deterministic V1 For You feed ranker.
+
+Scoring formula (weights sum to 1.0):
+- Interest match (30%): explicit user interests + decayed hashtag/topic affinity from
+  reactions, bookmarks, comments, and opened posts + joined community interest tags.
+- Engagement quality (25%): log-normalized reactions, comments, and bookmarks from
+  other users (excluding the current viewer's own interactions).
+- Recency (20%): smooth 36-hour half-life time decay.
+- Content relevance (15%): joined community, department match, post type/metadata, tags.
+- Diversity (10%): greedy penalty for consecutive same-author, same-category, or
+  same-primary-tag items, plus soft 60/20/20 Home / Study / Fun Zone mix targets.
+"""
+
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -33,6 +46,8 @@ class CandidateItem:
     department: str | None
     engagement_raw: float
     created_at: datetime
+    author_id: str | None = None
+    is_shared_to_campus: bool = False
     payload: dict | None = None
 
 
@@ -42,6 +57,8 @@ class RankingContext:
     user_interests: list[str]
     joined_community_ids: list[str]
     user_department: str = ""
+    topic_affinities: dict[str, float] = field(default_factory=dict)
+    community_interest_tags: list[str] = field(default_factory=list)
     filter_mode: str = "for_you"
     weights: RecommendationWeights = field(default_factory=RecommendationWeights)
     distribution: ForYouDistribution = field(default_factory=ForYouDistribution)
@@ -60,36 +77,56 @@ def compute_candidate_score(
     now: datetime,
 ) -> float:
     w = ctx.weights
-    interests = {i.strip().lower() for i in ctx.user_interests if i.strip()}
+    explicit_interests = {i.strip().lower() for i in ctx.user_interests if i.strip()}
+    comm_interests = {i.strip().lower() for i in ctx.community_interest_tags if i.strip()}
     joined = set(ctx.joined_community_ids)
-    item_tags = {t.strip().lower() for t in item.tags if t.strip()}
+    item_tags = {t.strip().lstrip("#").lower() for t in item.tags if t.strip()}
     cat_lower = item.category.strip().lower()
 
     # 1. Interest match (30%)
-    if interests:
-        tag_hits = len(item_tags & interests)
-        cat_hit = 1.0 if cat_lower in interests else 0.0
-        interest_score = min(1.0, (tag_hits * 0.5) + cat_hit)
+    has_signal = bool(explicit_interests or ctx.topic_affinities or comm_interests)
+    if has_signal:
+        tag_hits = len(item_tags & explicit_interests)
+        comm_tag_hits = len(item_tags & comm_interests)
+        cat_hit = 1.0 if cat_lower in explicit_interests else 0.0
+
+        # Learned hashtag/topic affinity (decayed sum across user's recent activity).
+        # A single accidental view (~0.5) stays gentle; repeated engagement builds strong signal.
+        affinity_sum = sum(ctx.topic_affinities.get(t, 0.0) for t in item_tags)
+        affinity_sum += ctx.topic_affinities.get(f"cat:{cat_lower}", 0.0) * 0.5
+        learned_score = min(1.0, math.log1p(max(0.0, affinity_sum)) / math.log1p(6.0))
+
+        explicit_score = min(1.0, (tag_hits * 0.45) + (comm_tag_hits * 0.25) + (cat_hit * 0.6))
+        interest_score = min(1.0, max(explicit_score, learned_score * 0.85 + explicit_score * 0.35))
     else:
         # Cold-start fallback: neutral baseline so new users still get quality content
         interest_score = 0.35
 
-    # 2. Engagement quality (25%) — log-normalized so raw like counts cannot dominate
-    engagement_score = min(1.0, math.log1p(max(0.0, item.engagement_raw)) / math.log1p(30.0))
-
-    # 3. Recency decay (20%)
+    # 2. Engagement quality (25%) — log-normalized and mildly time-damped so old posts
+    # cannot permanently dominate newer posts.
     created = item.created_at
     if created.tzinfo is None:
         created = created.replace(tzinfo=timezone.utc)
     age_hours = max(0.0, (now - created).total_seconds() / 3600.0)
+    engagement_norm = min(1.0, math.log1p(max(0.0, item.engagement_raw)) / math.log1p(30.0))
+    age_damp = 1.0 / (1.0 + age_hours / 168.0)  # gentle 7-day damping
+    engagement_score = engagement_norm * (0.65 + 0.35 * age_damp)
+
+    # 3. Recency decay (20%)
     recency_score = 1.0 / (1.0 + age_hours / 36.0)
 
     # 4. Content relevance (15%)
-    relevance_score = 0.2
+    relevance_score = 0.15
     if item.community_id and item.community_id in joined:
-        relevance_score += 0.5
+        relevance_score += 0.45
+    elif item.is_shared_to_campus:
+        relevance_score += 0.10
     if ctx.user_department and item.department and item.department.lower() == ctx.user_department.lower():
-        relevance_score += 0.3
+        relevance_score += 0.25
+    if item_tags:
+        relevance_score += 0.15
+    if cat_lower in {"opinion", "opinions", "campus_voice", "general"}:
+        relevance_score += 0.05
     relevance_score = min(1.0, relevance_score)
 
     return (
@@ -105,7 +142,7 @@ def diversify_ranked_items(
     ctx: RankingContext,
     limit: int,
 ) -> list[CandidateItem]:
-    """Greedy diversity-aware selection avoiding consecutive same-category/source streaks."""
+    """Greedy diversity-aware selection avoiding consecutive same-author/category/tag streaks."""
     now = datetime.now(timezone.utc)
     scored: list[tuple[float, CandidateItem]] = [
         (compute_candidate_score(it, ctx, now), it) for it in items
@@ -125,8 +162,11 @@ def diversify_ranked_items(
     while pool and len(selected) < limit:
         best_idx = 0
         best_total = -1.0
-        last_cat = selected[-1].category.lower() if selected else None
-        last_source = selected[-1].source_type if selected else None
+        last_item = selected[-1] if selected else None
+        last_cat = last_item.category.lower() if last_item else None
+        last_source = last_item.source_type if last_item else None
+        last_author = last_item.author_id if last_item else None
+        last_tags = {t.strip().lstrip("#").lower() for t in last_item.tags if t.strip()} if last_item else set()
         total_so_far = max(1, len(selected))
 
         # Bounded lookahead for O(N) performance
@@ -137,10 +177,16 @@ def diversify_ranked_items(
                 continue
             div_bonus = 1.0
             if last_cat and cand.category.lower() == last_cat:
-                div_bonus -= 0.45
-            if last_source and cand.source_type == last_source and cand.source_type != "post":
                 div_bonus -= 0.35
-            # Soft target distribution nudge
+            if last_author and cand.author_id and cand.author_id == last_author:
+                div_bonus -= 0.35
+            if last_tags:
+                cand_tags = {t.strip().lstrip("#").lower() for t in cand.tags if t.strip()}
+                if cand_tags & last_tags:
+                    div_bonus -= 0.25
+            if last_source and cand.source_type == last_source and cand.source_type != "post":
+                div_bonus -= 0.30
+            # Soft target distribution nudge (60% home / 20% study / 20% fun_zone)
             current_ratio = bucket_counts.get(cand.bucket, 0) / total_so_far
             if current_ratio < target_ratios.get(cand.bucket, 0.2):
                 div_bonus += 0.25
@@ -183,8 +229,14 @@ class DefaultFeedRanker(FeedRanker):
                 tags=list(p.tags or []),
                 community_id=p.communityId,
                 department=p.author.department if getattr(p, "author", None) else None,
-                engagement_raw=len(p.reactions) + len(p.comments) * 2 + len(p.bookmarks) * 1.5,
+                engagement_raw=float(
+                    sum(1 for r in p.reactions if r.userId != ctx.user_id)
+                    + sum(1 for c in p.comments if c.authorId != ctx.user_id) * 2
+                    + sum(1 for b in p.bookmarks if b.userId != ctx.user_id) * 1.5
+                ),
                 created_at=p.createdAt,
+                author_id=None if p.isAnonymous else p.authorId,
+                is_shared_to_campus=bool(getattr(p, "isSharedToCampus", False)),
             )
             for p in posts
         ]
