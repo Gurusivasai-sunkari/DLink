@@ -9,7 +9,6 @@ import { LandingBelowFold } from '../components/LandingBelowFold';
 import MagneticButton from '../components/MagneticButton';
 import { Modal } from '../components/Modal';
 import VariableFontCursorProximity from '../components/VariableFontCursorProximity';
-import { Button } from '../components/ui/Button';
 
 interface LandingPageProps {
   onGoogleSignIn: (idToken: string) => Promise<void>;
@@ -25,8 +24,6 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   onAdminLoginNavigate,
   onNavigateTerms,
   onNavigatePrivacy,
-  demoEnabled = false,
-  onEnterDemo,
 }) => {
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authMode, setAuthMode] = useState<'get-started' | 'sign-in'>('get-started');
@@ -289,24 +286,6 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               <GoogleSignInButton onCredential={handleCredential} />
             )}
           </div>
-
-          {demoEnabled && onEnterDemo && (
-            <div className="rounded-2xl border border-[#E7E3DC] bg-[#FAF8F4] p-3 space-y-2">
-              <p className="text-[11px] text-[#77766F] leading-relaxed">
-                Local development only: explore UI pages with mock data without authenticating.
-              </p>
-              <Button
-                variant="secondary"
-                className="w-full"
-                onClick={() => {
-                  setAuthModalOpen(false);
-                  onEnterDemo();
-                }}
-              >
-                Enter Local Demo Preview (Dev Only)
-              </Button>
-            </div>
-          )}
 
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#E7E3DC] pt-3 text-[11px] text-[#77766F]">
             <span>
