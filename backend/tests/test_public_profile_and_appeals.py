@@ -151,7 +151,14 @@ def test_action_linked_moderation_appeals_lifecycle():
             role=UserRole.ADMIN,
             onboardingCompleted=True,
         )
-        db.add_all([stu, other, admin])
+        super_admin = User(
+            email="sup_ap@srmap.edu.in",
+            displayName="Super Admin Reviewer",
+            handle="@supap",
+            role=UserRole.SUPER_ADMIN,
+            onboardingCompleted=True,
+        )
+        db.add_all([stu, other, admin, super_admin])
         db.flush()
 
         p_removed = Post(authorId=stu.id, category="opinion", content="Removed post", moderationStatus=ModerationStatus.REMOVED)
@@ -167,6 +174,7 @@ def test_action_linked_moderation_appeals_lifecycle():
         h_stu = {"Authorization": f"Bearer {sign_auth_token(stu.id, stu.role)}"}
         h_other = {"Authorization": f"Bearer {sign_auth_token(other.id, other.role)}"}
         h_admin = {"Authorization": f"Bearer {sign_auth_token(admin.id, admin.role)}"}
+        h_super = {"Authorization": f"Bearer {sign_auth_token(super_admin.id, super_admin.role)}"}
 
         # Suspended user can fetch eligible appeals
         elig = client.get("/api/users/appeals/eligible", headers=h_stu)
@@ -214,11 +222,19 @@ def test_action_linked_moderation_appeals_lifecycle():
         )
         assert dup_res.status_code == 409
 
-        # Admin approves appeal -> unsuspends user, notifies user, logs audit
+        # Admin cannot approve suspension appeal (403); Super Admin approves -> unsuspends user, notifies user, logs audit
+        assert (
+            client.patch(
+                f"/api/admin/appeals/{appeal_id}",
+                json={"status": "Approved", "decisionReason": "Admin try"},
+                headers=h_admin,
+            ).status_code
+            == 403
+        )
         res_ok = client.patch(
             f"/api/admin/appeals/{appeal_id}",
             json={"status": "Approved", "decisionReason": "Verified context"},
-            headers=h_admin,
+            headers=h_super,
         )
         assert res_ok.status_code == 200
         assert res_ok.json()["appeal"]["decisionReason"] == "Verified context"

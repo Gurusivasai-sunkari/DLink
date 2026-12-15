@@ -94,15 +94,15 @@ def test_human_led_moderation_optional_custom_rules_and_manual_suspension():
         assert client.patch(f"/api/admin/dictionary/{kw_id}", json={"isEnabled": False}, headers=h_sup).status_code == 200
         assert client.delete(f"/api/admin/dictionary/{kw_id}", headers=h_adm).status_code == 200
 
-        # 5. Manual-only suspension: Pink Slips never auto-suspend; only ADMIN/SUPER_ADMIN with mandatory reason
+        # 5. Manual-only suspension: Pink Slips never auto-suspend; only SUPER_ADMIN can suspend with mandatory reason
         assert client.post("/api/admin/pink-slips", json={"userId": stu.id, "slipNumber": 1, "reason": "Notice 1"}, headers=h_adm).status_code == 201
         db.refresh(stu)
         assert stu.isSuspended is False
 
-        for h in (h_stu, h_mod, h_cmod):
+        for h in (h_stu, h_mod, h_cmod, h_adm):
             assert client.patch(f"/api/admin/students/{stu.id}/suspend", json={"suspend": True, "reason": "Test"}, headers=h).status_code == 403
-        assert client.patch(f"/api/admin/students/{stu.id}/suspend", json={"suspend": True, "reason": " "}, headers=h_adm).status_code == 400
-        assert client.patch(f"/api/admin/students/{stu.id}/suspend", json={"suspend": True, "reason": "Manual review decision"}, headers=h_adm).status_code == 200
+        assert client.patch(f"/api/admin/students/{stu.id}/suspend", json={"suspend": True, "reason": " "}, headers=h_sup).status_code == 400
+        assert client.patch(f"/api/admin/students/{stu.id}/suspend", json={"suspend": True, "reason": "Manual review decision"}, headers=h_sup).status_code == 200
         assert db.query(AuditLog).filter(AuditLog.targetId == stu.id, AuditLog.action == "USER_SUSPENDED").first() is not None
     finally:
         db.close()

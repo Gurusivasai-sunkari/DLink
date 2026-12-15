@@ -1,7 +1,7 @@
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
@@ -22,6 +22,7 @@ from app.models import (
 from app.moderation.pipeline import moderation_pipeline
 from app.security.jwt import AuthPayload
 from app.security.rbac import get_current_user
+from app.security.sanitize import clean_text, require_text
 
 router = APIRouter(prefix="/api/fun-zone", tags=["Fun Zone"])
 
@@ -35,12 +36,30 @@ class SuggestQotdRequest(BaseModel):
     prompt: str = Field(min_length=4, max_length=400)
     isAnonymous: bool = False
 
+    @field_validator("prompt")
+    @classmethod
+    def _clean_prompt(cls, v: str) -> str:
+        cleaned = require_text(v, max_length=400)
+        if len(cleaned) < 4:
+            raise ValueError("Prompt must be at least 4 characters.")
+        return cleaned
+
 
 class SuggestBattleRequest(BaseModel):
     title: str = Field(default="Which would you pick?", min_length=1, max_length=200)
     leftLabel: str = Field(min_length=1, max_length=120)
     rightLabel: str = Field(min_length=1, max_length=120)
     isAnonymous: bool = False
+
+    @field_validator("title")
+    @classmethod
+    def _clean_title(cls, v: str) -> str:
+        return clean_text(v, max_length=200) or "Which would you pick?"
+
+    @field_validator("leftLabel", "rightLabel")
+    @classmethod
+    def _clean_label(cls, v: str) -> str:
+        return require_text(v, max_length=120)
 
 
 class CreateMemeRequest(BaseModel):
@@ -234,7 +253,7 @@ def suggest_qotd(
     db: Session = Depends(get_db),
 ):
     q = DailyQuestion(
-        prompt=body.prompt.strip(),
+        prompt=body.prompt,
         isActive=False,
     )
     db.add(q)
@@ -384,9 +403,9 @@ def suggest_battle(
     db: Session = Depends(get_db),
 ):
     b = CampusBattle(
-        title=body.title.strip() or "Which would you pick?",
-        leftLabel=body.leftLabel.strip(),
-        rightLabel=body.rightLabel.strip(),
+        title=body.title,
+        leftLabel=body.leftLabel,
+        rightLabel=body.rightLabel,
         isActive=False,
     )
     db.add(b)

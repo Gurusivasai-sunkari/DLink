@@ -153,16 +153,24 @@ def test_rbac_role_boundaries():
         assert (
             client.patch(
                 f"/api/admin/students/{student.id}/suspend",
-                json={"suspend": True, "reason": "  "},
+                json={"suspend": True, "reason": "Admin cannot suspend"},
                 headers=t_admin,
+            ).status_code
+            == 403
+        )
+        assert (
+            client.patch(
+                f"/api/admin/students/{student.id}/suspend",
+                json={"suspend": True, "reason": "  "},
+                headers=t_super,
             ).status_code
             == 400
         )
         assert (
             client.patch(
                 f"/api/admin/students/{student.id}/suspend",
-                json={"suspend": True, "reason": "Manual admin suspension"},
-                headers=t_admin,
+                json={"suspend": True, "reason": "Manual super admin suspension"},
+                headers=t_super,
             ).status_code
             == 200
         )

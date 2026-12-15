@@ -750,7 +750,7 @@ def list_community_messages(
                 "isAnonymous": m.isAnonymous,
                 "author": None
                 if m.isAnonymous
-                else {"id": m.author.id, "displayName": m.author.displayName},
+                else {"id": m.author.id, "displayName": m.author.displayName, "avatarId": m.author.avatarId},
                 "text": m.text,
                 "imageUrl": m.imageUrl,
                 "fileName": m.fileName,
@@ -811,7 +811,7 @@ async def send_community_message(
                 "isAnonymous": msg.isAnonymous,
                 "author": None
                 if msg.isAnonymous
-                else {"id": msg.author.id, "displayName": msg.author.displayName},
+                else {"id": msg.author.id, "displayName": msg.author.displayName, "avatarId": msg.author.avatarId},
                 "text": msg.text,
                 "imageUrl": msg.imageUrl,
                 "fileName": msg.fileName,

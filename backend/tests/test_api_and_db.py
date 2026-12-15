@@ -496,7 +496,8 @@ def test_communities_study_events_and_appeals(client: TestClient, db_session: Se
     assert client.post(f"/api/events/{ev_id}/interest", headers=s1_headers).json()["interested"] is True
     assert client.post(f"/api/events/{ev_id}/reminder", headers=s1_headers).json()["reminderSet"] is True
 
-    # Appeals workflow
+    # Appeals workflow (only Super Admin can approve general/suspension appeals)
+    super_headers = _auth_header(users["super_admin"])
     appeal = client.post(
         "/api/users/appeals",
         headers=s2_headers,
@@ -504,9 +505,17 @@ def test_communities_study_events_and_appeals(client: TestClient, db_session: Se
     )
     assert appeal.status_code == 201
     appeal_id = appeal.json()["appeal"]["id"]
+    assert (
+        client.patch(
+            f"/api/admin/appeals/{appeal_id}",
+            headers=admin_headers,
+            json={"status": "Approved"},
+        ).status_code
+        == 403
+    )
     resolved = client.patch(
         f"/api/admin/appeals/{appeal_id}",
-        headers=admin_headers,
+        headers=super_headers,
         json={"status": "Approved"},
     )
     assert resolved.status_code == 200

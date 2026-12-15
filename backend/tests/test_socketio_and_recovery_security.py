@@ -249,10 +249,19 @@ def test_socketio_authorization_revalidation_and_revocation(sec_env, monkeypatch
     assert "sid-stud-1" not in participants_after
     assert "sid-stud-2" not in participants_after
 
-    # 6. Account suspension revokes all active sockets for that user
+    # 6. Account suspension (SUPER_ADMIN only) revokes all active sockets for that user
+    super_h = {"Authorization": f"Bearer {sign_auth_token(data['super_id'], UserRole.SUPER_ADMIN)}"}
+    assert (
+        client.patch(
+            f"/api/admin/students/{data['cmod_id']}/suspend",
+            headers=admin_h,
+            json={"suspend": True, "reason": "Policy violation test"},
+        ).status_code
+        == 403
+    )
     susp = client.patch(
         f"/api/admin/students/{data['cmod_id']}/suspend",
-        headers=admin_h,
+        headers=super_h,
         json={"suspend": True, "reason": "Policy violation test"},
     )
     assert susp.status_code == 200

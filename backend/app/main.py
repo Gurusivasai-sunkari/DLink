@@ -51,15 +51,6 @@ def create_fastapi_app() -> FastAPI:
         openapi_url=None if is_prod else "/openapi.json",
     )
 
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=[settings.frontend_url],
-        allow_credentials=True,
-        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-        allow_headers=["Authorization", "Content-Type", "Accept"],
-        max_age=600,
-    )
-
     @app.middleware("http")
     async def security_and_logging_middleware(request: Request, call_next):
         started = time.monotonic()
@@ -98,6 +89,17 @@ def create_fastapi_app() -> FastAPI:
                 )
             )
         return response
+
+    # Register CORSMiddleware AFTER security_and_logging_middleware so CORS is outermost
+    # and attaches Access-Control-Allow-Origin even on 500 error responses.
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=[settings.frontend_url],
+        allow_credentials=True,
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type", "Accept"],
+        max_age=600,
+    )
 
     @app.exception_handler(StarletteHTTPException)
     async def http_exception_handler(_req: Request, exc: StarletteHTTPException):

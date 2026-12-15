@@ -108,13 +108,21 @@ def test_five_rbac_levels_and_super_admin_bootstrap(audit_db):
             == 403
         )
 
-    # ADMIN: allowed moderation queue, overview & manual suspension with reason, blocked from role promotion
+    # ADMIN: allowed moderation queue & overview, blocked from suspension and role promotion
     assert client.get("/api/admin/moderation/queue", headers=_headers(users[UserRole.ADMIN])).status_code == 200
     assert client.get("/api/admin/overview", headers=_headers(users[UserRole.ADMIN])).status_code == 200
     assert (
         client.patch(
             f"/api/admin/students/{users[UserRole.STUDENT].id}/suspend",
             headers=_headers(users[UserRole.ADMIN]),
+            json={"suspend": True, "reason": "Policy violation"},
+        ).status_code
+        == 403
+    )
+    assert (
+        client.patch(
+            f"/api/admin/students/{users[UserRole.STUDENT].id}/suspend",
+            headers=_headers(supers[0]),
             json={"suspend": True, "reason": "Policy violation"},
         ).status_code
         == 200

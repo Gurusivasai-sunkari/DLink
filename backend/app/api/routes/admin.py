@@ -4,6 +4,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func, or_
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
 from app.database.session import get_db
@@ -81,6 +82,11 @@ class UpdateReportRequest(BaseModel):
     action: str | None = Field(default=None, max_length=80)
 
 
+class ModerateReportActionRequest(BaseModel):
+    action: Literal["DISMISS", "DELETE_CONTENT", "DELETE_AND_PINK_SLIP", "ISSUE_PINK_SLIP"]
+    reason: str | None = Field(default=None, max_length=500)
+
+
 class OverrideReportRequest(BaseModel):
     status: Literal["REVIEWED", "RESOLVED", "DISMISSED"]
     reason: str = Field(min_length=3, max_length=500)
@@ -97,9 +103,11 @@ class ModerateCommentRequest(BaseModel):
 
 class IssuePinkSlipRequest(BaseModel):
     userId: str = Field(min_length=1, max_length=64)
-    slipNumber: Literal[1, 2] = 1
+    slipNumber: Literal[1, 2, 3] | None = None
     reason: str = Field(min_length=5, max_length=500)
     reportId: str | None = Field(default=None, max_length=64)
+    targetType: str | None = Field(default=None, max_length=40)
+    targetId: str | None = Field(default=None, max_length=64)
 
 
 class ReversePinkSlipRequest(BaseModel):
@@ -213,6 +221,224 @@ def _visible_author_id(auth: AuthPayload, is_anonymous: bool, author_id: str | N
     if is_anonymous and auth.role not in ADMIN_ROLES:
         return None
     return author_id
+
+
+def _parse_iso_dt(raw: str | None, end_of_day: bool = False) -> datetime | None:
+    if not raw or not raw.strip():
+        return None
+    text = raw.strip()
+    try:
+        if len(text) == 10:
+            dt = datetime.fromisoformat(text + ("T23:59:59+00:00" if end_of_day else "T00:00:00+00:00"))
+        else:
+            dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt
+    except ValueError:
+        return None
+
+
+def _recalculate_strike_count(db: Session, user: User) -> int:
+    db.flush()
+    active_count = (
+        db.query(PinkSlip)
+        .filter(PinkSlip.userId == user.id, PinkSlip.status == "ACTIVE")
+        .count()
+    )
+    user.strikeCount = active_count
+    return active_count
+
+
+def _delete_reported_content(
+    db: Session,
+    report: Report,
+) -> tuple[bool, list[str]]:
+    cleanup_ids: list[str] = []
+    deleted = False
+    if report.targetType == "Post":
+        target_post = db.query(Post).filter(Post.id == report.targetId).first()
+        if target_post is not None:
+            if target_post.moderationStatus != ModerationStatus.REMOVED:
+                target_post.moderationStatus = ModerationStatus.REMOVED
+                if target_post.imageUrls:
+                    cleanup_ids = prepare_media_cleanup(db, target_post.imageUrls, exclude_post_id=target_post.id)
+            deleted = True
+    elif report.targetType == "Comment":
+        target_comment = db.query(Comment).filter(Comment.id == report.targetId).first()
+        if target_comment is not None:
+            target_comment.moderationStatus = ModerationStatus.REMOVED
+            deleted = True
+    elif report.targetType == "CommunityMessage":
+        target_msg = db.query(CommunityMessage).filter(CommunityMessage.id == report.targetId).first()
+        if target_msg is not None:
+            target_msg.moderationStatus = ModerationStatus.REMOVED
+            deleted = True
+    return deleted, cleanup_ids
+
+
+def _issue_pink_slip_tx(
+    db: Session,
+    *,
+    target: User,
+    actor: AuthPayload,
+    reason: str,
+    report: Report | None = None,
+    target_type: str | None = None,
+    target_id: str | None = None,
+) -> tuple[PinkSlip, int, bool]:
+    if target.role in {UserRole.ADMIN, UserRole.SUPER_ADMIN}:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Cannot issue a Pink Slip to an Admin or Super Admin.",
+        )
+
+    # Row-level lock on PostgreSQL so concurrent violations for the same student serialize safely.
+    bind = db.get_bind()
+    if bind is not None and bind.dialect.name == "postgresql":
+        locked = db.query(User).filter(User.id == target.id).with_for_update().first()
+        if locked is not None:
+            target = locked
+
+    eff_report_id = report.id if report else None
+    eff_target_type = (report.targetType if report else target_type) or None
+    eff_target_id = (report.targetId if report else target_id) or None
+    if eff_target_type == "User" and eff_target_id and eff_report_id:
+        incident_key = f"User:{eff_target_id}:{eff_report_id}"
+    elif eff_target_type and eff_target_id:
+        incident_key = f"{eff_target_type}:{eff_target_id}"
+    else:
+        incident_key = None
+
+    if eff_report_id:
+        existing_by_report = (
+            db.query(PinkSlip)
+            .filter(PinkSlip.reportId == eff_report_id)
+            .first()
+        )
+        if existing_by_report is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="A Pink Slip has already been issued for this report.",
+            )
+
+    if incident_key:
+        existing_by_incident = (
+            db.query(PinkSlip)
+            .filter(
+                PinkSlip.userId == target.id,
+                PinkSlip.incidentKey == incident_key,
+            )
+            .first()
+        )
+        if existing_by_incident is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="A Pink Slip has already been issued for this incident.",
+            )
+
+    active_slips = (
+        db.query(PinkSlip)
+        .filter(PinkSlip.userId == target.id, PinkSlip.status == "ACTIVE")
+        .order_by(PinkSlip.createdAt.asc())
+        .all()
+    )
+    prev_count = len(active_slips)
+    if prev_count >= 3:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Student already has 3 active Pink Slips. Escalate to Super Admin for suspension review.",
+        )
+
+    next_num = prev_count + 1
+    slip = PinkSlip(
+        userId=target.id,
+        issuedById=actor.user_id,
+        slipNumber=next_num,
+        reason=reason,
+        status="ACTIVE",
+        reportId=eff_report_id,
+        targetType=eff_target_type,
+        targetId=eff_target_id,
+        incidentKey=incident_key,
+    )
+    db.add(slip)
+    try:
+        db.flush()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A Pink Slip has already been issued for this incident.",
+        )
+
+    target.strikeCount = next_num
+    escalated_to_super_admin = next_num >= 3
+
+    db.add(
+        Notification(
+            userId=target.id,
+            category="moderation",
+            title=f"Pink Slip #{next_num} Issued",
+            body=f"A moderation notice was issued: {reason}",
+            targetSection="settings",
+        )
+    )
+    db.add(
+        AuditLog(
+            adminId=actor.user_id,
+            action=f"PINK_SLIP_{next_num}_ISSUED",
+            targetId=target.id,
+            details=f"Issued Pink Slip #{next_num} to {target.displayName}: {reason}",
+            metadataJson={
+                "actorRole": actor.role.value,
+                "targetStudentId": target.id,
+                "pinkSlipId": slip.id,
+                "slipNumber": next_num,
+                "previousStrikeCount": prev_count,
+                "resultingStrikeCount": next_num,
+                "reportId": eff_report_id,
+                "targetType": eff_target_type,
+                "targetId": eff_target_id,
+                "reason": reason,
+            },
+        )
+    )
+
+    if escalated_to_super_admin:
+        all_three_ids = [s.id for s in active_slips] + [slip.id]
+        super_admins = (
+            db.query(User)
+            .filter(User.role == UserRole.SUPER_ADMIN, User.isSuspended.is_(False))
+            .all()
+        )
+        for sa in super_admins:
+            db.add(
+                Notification(
+                    userId=sa.id,
+                    category="moderation_escalation",
+                    title="High-Priority: 3 Pink Slips Reached",
+                    body=f"{target.displayName} ({target.registrationNumber or target.handle}) has reached 3 active Pink Slips and requires Super Admin suspension review.",
+                    targetSection="admin",
+                )
+            )
+        db.add(
+            AuditLog(
+                adminId=actor.user_id,
+                action="PINK_SLIP_3_ESCALATION_TRIGGERED",
+                targetId=target.id,
+                details=f"{target.displayName} reached 3 active Pink Slips; queued for Super Admin suspension review (not auto-suspended).",
+                metadataJson={
+                    "actorRole": actor.role.value,
+                    "targetStudentId": target.id,
+                    "pinkSlipIds": all_three_ids,
+                    "activeStrikeCount": next_num,
+                    "autoSuspended": False,
+                },
+            )
+        )
+
+    return slip, next_num, escalated_to_super_admin
 
 
 @router.get("/overview")
@@ -331,7 +557,7 @@ async def change_student_role(
 async def suspend_student(
     student_id: str,
     body: SuspendRequest,
-    auth: AuthPayload = Depends(require_roles(*ADMIN_ROLES)),
+    auth: AuthPayload = Depends(require_roles(*SUPER_ROLES)),
     db: Session = Depends(get_db),
 ):
     if student_id == auth.user_id:
@@ -373,23 +599,123 @@ async def suspend_student(
 
 @router.get("/reports")
 def list_reports(
+    q_text: str = Query(default="", alias="q", max_length=120),
     status_filter: str | None = Query(default=None, alias="status"),
     target_type: str | None = Query(default=None, alias="targetType"),
     severity: str | None = Query(default=None),
+    community_id: str | None = Query(default=None, alias="communityId"),
+    date_from: str | None = Query(default=None, alias="dateFrom"),
+    date_to: str | None = Query(default=None, alias="dateTo"),
+    has_pink_slips: bool | None = Query(default=None, alias="hasPinkSlips"),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=25, alias="pageSize", ge=1, le=100),
     db: Session = Depends(get_db),
 ):
     q = db.query(Report).options(selectinload(Report.reporter))
-    if status_filter:
+    if status_filter and status_filter.upper() != "ALL":
         try:
             q = q.filter(Report.status == ReportStatus(status_filter.upper()))
         except ValueError:
             pass
-    if target_type:
+    if target_type and target_type.upper() != "ALL":
         q = q.filter(Report.targetType == target_type)
-    if severity:
+    if severity and severity.upper() != "ALL":
         q = q.filter(Report.severity == severity.upper())
-    rows = q.order_by(Report.createdAt.desc()).limit(200).all()
+    if community_id and community_id != "ALL":
+        q = q.filter(Report.communityId == community_id)
+
+    dt_from = _parse_iso_dt(date_from, end_of_day=False)
+    dt_to = _parse_iso_dt(date_to, end_of_day=True)
+    if dt_from is not None:
+        q = q.filter(Report.createdAt >= dt_from)
+    if dt_to is not None:
+        q = q.filter(Report.createdAt <= dt_to)
+
+    if has_pink_slips is True:
+        q = q.filter(
+            Report.reportedUserId.in_(
+                db.query(PinkSlip.userId).filter(PinkSlip.status == "ACTIVE")
+            )
+        )
+    elif has_pink_slips is False:
+        q = q.filter(
+            or_(
+                Report.reportedUserId.is_(None),
+                ~Report.reportedUserId.in_(
+                    db.query(PinkSlip.userId).filter(PinkSlip.status == "ACTIVE")
+                ),
+            )
+        )
+
+    term = q_text.strip()
+    if term:
+        like = f"%{_escape_like(term)}%"
+        matching_user_ids = db.query(User.id).filter(
+            or_(
+                User.displayName.ilike(like, escape="\\"),
+                User.registrationNumber.ilike(like, escape="\\"),
+                User.handle.ilike(like, escape="\\"),
+            )
+        )
+        q = q.filter(
+            or_(
+                Report.id.ilike(like, escape="\\"),
+                Report.snippet.ilike(like, escape="\\"),
+                Report.reason.ilike(like, escape="\\"),
+                Report.reportedUserId.in_(matching_user_ids),
+            )
+        )
+
+    total = q.count()
+    rows = (
+        q.order_by(Report.createdAt.desc())
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+        .all()
+    )
+
+    reported_user_ids = list({r.reportedUserId for r in rows if r.reportedUserId})
+    community_ids = list({r.communityId for r in rows if r.communityId})
+    users_by_id = (
+        {
+            u.id: u
+            for u in db.query(User).filter(User.id.in_(reported_user_ids)).all()
+        }
+        if reported_user_ids
+        else {}
+    )
+    comms_by_id = (
+        {
+            c.id: c.name
+            for c in db.query(Community).filter(Community.id.in_(community_ids)).all()
+        }
+        if community_ids
+        else {}
+    )
+    slips_by_user: dict[str, list[dict[str, Any]]] = {}
+    if reported_user_ids:
+        user_slips = (
+            db.query(PinkSlip)
+            .filter(PinkSlip.userId.in_(reported_user_ids))
+            .order_by(PinkSlip.createdAt.desc())
+            .all()
+        )
+        for s in user_slips:
+            slips_by_user.setdefault(s.userId, []).append(
+                {
+                    "id": s.id,
+                    "slipNumber": s.slipNumber,
+                    "reason": s.reason,
+                    "status": s.status,
+                    "reportId": s.reportId,
+                    "createdAt": s.createdAt.isoformat(),
+                }
+            )
+
     return {
+        "total": total,
+        "page": page,
+        "pageSize": page_size,
         "reports": [
             {
                 "id": r.id,
@@ -400,7 +726,23 @@ def list_reports(
                 "status": r.status.value,
                 "severity": r.severity,
                 "communityId": r.communityId,
+                "communityName": comms_by_id.get(r.communityId) if r.communityId else None,
                 "reportedUserId": r.reportedUserId,
+                "reportedUser": (
+                    {
+                        "id": users_by_id[r.reportedUserId].id,
+                        "displayName": users_by_id[r.reportedUserId].displayName,
+                        "registrationNumber": users_by_id[r.reportedUserId].registrationNumber,
+                        "handle": users_by_id[r.reportedUserId].handle,
+                        "activePinkSlipCount": sum(
+                            1 for s in slips_by_user.get(r.reportedUserId, []) if s["status"] == "ACTIVE"
+                        ),
+                        "isSuspended": users_by_id[r.reportedUserId].isSuspended,
+                        "pinkSlips": slips_by_user.get(r.reportedUserId, [])[:5],
+                    }
+                    if r.reportedUserId and r.reportedUserId in users_by_id
+                    else None
+                ),
                 "assignedAdminId": r.assignedAdminId,
                 "resolvedById": r.resolvedById,
                 "resolutionAction": r.resolutionAction,
@@ -409,7 +751,151 @@ def list_reports(
                 "createdAt": r.createdAt.isoformat(),
             }
             for r in rows
-        ]
+        ],
+    }
+
+
+@router.post("/reports/{report_id}/moderate")
+def moderate_report_action(
+    report_id: str,
+    body: ModerateReportActionRequest,
+    auth: AuthPayload = Depends(require_roles(*ADMIN_ROLES)),
+    db: Session = Depends(get_db),
+):
+    report = db.query(Report).filter(Report.id == report_id).first()
+    if report is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Report not found.")
+
+    clean_reason = clean_text(body.reason or "", max_length=500)
+    if body.action in {"DELETE_AND_PINK_SLIP", "ISSUE_PINK_SLIP"} and len(clean_reason) < 5:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="A documented violation reason (at least 5 characters) is required to issue a Pink Slip.",
+        )
+    if body.action == "DELETE_CONTENT" and len(clean_reason) < 3:
+        clean_reason = "Content removed following moderation review."
+
+    now = datetime.now(timezone.utc)
+    report.assignedAdminId = report.assignedAdminId or auth.user_id
+    report.resolvedById = auth.user_id
+    report.resolvedAt = now
+    report.resolutionAction = body.action
+    if clean_reason:
+        report.resolutionReason = clean_reason
+
+    cleanup_ids: list[str] = []
+    content_deleted = False
+    issued_slip: PinkSlip | None = None
+    escalated_to_super_admin = False
+
+    if body.action == "DISMISS":
+        report.status = ReportStatus.DISMISSED
+        db.add(
+            AuditLog(
+                adminId=auth.user_id,
+                action="REPORT_DISMISSED",
+                targetId=report.targetId,
+                details=f"Dismissed report {report.id}" + (f": {clean_reason}" if clean_reason else ""),
+                metadataJson={
+                    "actorRole": auth.role.value,
+                    "reportId": report.id,
+                    "targetType": report.targetType,
+                    "targetId": report.targetId,
+                    "targetStudentId": report.reportedUserId,
+                    "reason": clean_reason or None,
+                },
+            )
+        )
+    else:
+        report.status = ReportStatus.RESOLVED
+        if body.action in {"DELETE_CONTENT", "DELETE_AND_PINK_SLIP"}:
+            content_deleted, cleanup_ids = _delete_reported_content(db, report)
+            db.add(
+                AuditLog(
+                    adminId=auth.user_id,
+                    action="CONTENT_DELETED",
+                    targetId=report.targetId,
+                    details=f"Deleted {report.targetType} {report.targetId} via report {report.id}: {clean_reason}",
+                    metadataJson={
+                        "actorRole": auth.role.value,
+                        "reportId": report.id,
+                        "targetType": report.targetType,
+                        "targetId": report.targetId,
+                        "targetStudentId": report.reportedUserId,
+                        "reason": clean_reason,
+                        "contentDeleted": content_deleted,
+                    },
+                )
+            )
+
+        if body.action in {"DELETE_AND_PINK_SLIP", "ISSUE_PINK_SLIP"}:
+            target_uid = report.reportedUserId
+            if not target_uid:
+                if report.targetType == "Post":
+                    p = db.query(Post).filter(Post.id == report.targetId).first()
+                    target_uid = p.authorId if p else None
+                elif report.targetType == "Comment":
+                    c = db.query(Comment).filter(Comment.id == report.targetId).first()
+                    target_uid = c.authorId if c else None
+                elif report.targetType == "CommunityMessage":
+                    m = db.query(CommunityMessage).filter(CommunityMessage.id == report.targetId).first()
+                    target_uid = m.authorId if m else None
+                elif report.targetType == "User":
+                    target_uid = report.targetId
+
+            if not target_uid:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Cannot issue a Pink Slip because the reported student could not be resolved.",
+                )
+            target_user = db.query(User).filter(User.id == target_uid).first()
+            if target_user is None:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Reported student not found.")
+
+            issued_slip, _slip_num, escalated_to_super_admin = _issue_pink_slip_tx(
+                db,
+                target=target_user,
+                actor=auth,
+                reason=clean_reason,
+                report=report,
+            )
+
+    if report.reporterId != auth.user_id:
+        db.add(
+            Notification(
+                userId=report.reporterId,
+                category="moderation",
+                title=f"Report {report.status.value.title()}",
+                body=f"Your {report.targetType.lower()} report has been reviewed and marked {report.status.value.lower()}.",
+                targetSection="notifications",
+            )
+        )
+
+    db.commit()
+    execute_media_cleanup(db, cleanup_ids)
+    return {
+        "report": {
+            "id": report.id,
+            "status": report.status.value,
+            "resolutionAction": report.resolutionAction,
+            "resolutionReason": report.resolutionReason,
+            "resolvedAt": report.resolvedAt.isoformat() if report.resolvedAt else None,
+        },
+        "contentDeleted": content_deleted,
+        "pinkSlip": (
+            {
+                "id": issued_slip.id,
+                "userId": issued_slip.userId,
+                "slipNumber": issued_slip.slipNumber,
+                "reason": issued_slip.reason,
+                "status": issued_slip.status,
+                "reportId": issued_slip.reportId,
+                "createdAt": issued_slip.createdAt.isoformat(),
+            }
+            if issued_slip
+            else None
+        ),
+        "escalatedToSuperAdmin": escalated_to_super_admin,
     }
 
 
@@ -910,6 +1396,12 @@ def resolve_appeal(
     appeal = db.query(Appeal).filter(Appeal.id == appeal_id).first()
     if appeal is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Appeal not found.")
+    # Only Super Admin may decide account suspension or Pink Slip enforcement appeals.
+    if appeal.targetType in (None, "ACCOUNT_SUSPENSION", "PINK_SLIP") and auth.role not in SUPER_ROLES:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only Super Admin can review suspension or Pink Slip appeals.",
+        )
     # An appeal is decided once. Re-resolving an old "Approved" appeal must not silently
     # un-suspend a user who was suspended again afterwards.
     if appeal.status != "Pending":
@@ -926,6 +1418,8 @@ def resolve_appeal(
     if clean_reason:
         appeal.decisionReason = clean_reason
 
+    prev_strikes: int | None = None
+    next_strikes: int | None = None
     if body.status == "Approved":
         if appeal.targetType in (None, "ACCOUNT_SUSPENSION"):
             user = db.query(User).filter(User.id == appeal.userId).first()
@@ -934,10 +1428,14 @@ def resolve_appeal(
         elif appeal.targetType == "PINK_SLIP" and appeal.targetId:
             slip = db.query(PinkSlip).filter(PinkSlip.id == appeal.targetId).first()
             if slip:
+                user = db.query(User).filter(User.id == appeal.userId).first()
+                prev_strikes = user.strikeCount if user else None
                 slip.status = "REVERSED"
                 slip.reversedById = auth.user_id
                 slip.reversedAt = now
                 slip.reversedReason = clean_reason or "Appeal approved"
+                if user:
+                    next_strikes = _recalculate_strike_count(db, user)
         elif appeal.targetType == "POST_REMOVAL" and appeal.targetId:
             post = db.query(Post).filter(Post.id == appeal.targetId).first()
             if post:
@@ -967,9 +1465,12 @@ def resolve_appeal(
             details=f"{body.status} appeal for user {appeal.userId}"
             + (f" ({clean_reason})" if clean_reason else ""),
             metadataJson={
+                "actorRole": auth.role.value,
+                "targetStudentId": appeal.userId,
                 "targetType": appeal.targetType,
                 "targetId": appeal.targetId,
                 "decisionReason": clean_reason or None,
+                **({"previousStrikeCount": prev_strikes, "resultingStrikeCount": next_strikes} if next_strikes is not None else {}),
             },
         )
     )
@@ -1137,37 +1638,27 @@ def issue_pink_slip(
     target = db.query(User).filter(User.id == body.userId).first()
     if target is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Student not found.")
-    if target.role in {UserRole.ADMIN, UserRole.SUPER_ADMIN}:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cannot issue a Pink Slip to an Admin or Super Admin.")
+
+    linked_report: Report | None = None
+    if body.reportId:
+        linked_report = db.query(Report).filter(Report.id == body.reportId).first()
+        if linked_report is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Linked report not found.")
+        if linked_report.reportedUserId and linked_report.reportedUserId != target.id:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Target student does not match the linked report.",
+            )
 
     reason = require_text(body.reason, max_length=500)
-    slip = PinkSlip(
-        userId=target.id,
-        issuedById=auth.user_id,
-        slipNumber=body.slipNumber,
+    slip, _slip_num, escalated = _issue_pink_slip_tx(
+        db,
+        target=target,
+        actor=auth,
         reason=reason,
-        status="ACTIVE",
-        reportId=body.reportId,
-    )
-    target.strikeCount = (target.strikeCount or 0) + 1
-    db.add(slip)
-    db.add(
-        Notification(
-            userId=target.id,
-            category="moderation",
-            title=f"Pink Slip #{body.slipNumber} Issued",
-            body=f"A moderation notice was issued: {reason}",
-            targetSection="settings",
-        )
-    )
-    db.add(
-        AuditLog(
-            adminId=auth.user_id,
-            action=f"PINK_SLIP_{body.slipNumber}_ISSUED",
-            targetId=target.id,
-            details=f"Issued Pink Slip #{body.slipNumber} to {target.displayName}: {reason}",
-            metadataJson={"slipNumber": body.slipNumber, "reason": reason, "reportId": body.reportId},
-        )
+        report=linked_report,
+        target_type=body.targetType,
+        target_id=body.targetId,
     )
     db.commit()
     db.refresh(slip)
@@ -1178,8 +1669,10 @@ def issue_pink_slip(
             "slipNumber": slip.slipNumber,
             "reason": slip.reason,
             "status": slip.status,
+            "reportId": slip.reportId,
             "createdAt": slip.createdAt.isoformat(),
-        }
+        },
+        "escalatedToSuperAdmin": escalated,
     }
 
 
@@ -1202,8 +1695,8 @@ def reverse_pink_slip(
     slip.reversedReason = reason
     slip.reversedAt = datetime.now(timezone.utc)
     target = db.query(User).filter(User.id == slip.userId).first()
-    if target and target.strikeCount > 0:
-        target.strikeCount -= 1
+    prev_strikes = target.strikeCount if target else 0
+    next_strikes = _recalculate_strike_count(db, target) if target else 0
 
     db.add(
         AuditLog(
@@ -1211,10 +1704,156 @@ def reverse_pink_slip(
             action="PINK_SLIP_REVERSED",
             targetId=slip.userId,
             details=f"Reversed Pink Slip {slip.id}: {reason}",
+            metadataJson={
+                "actorRole": auth.role.value,
+                "targetStudentId": slip.userId,
+                "pinkSlipId": slip.id,
+                "previousStrikeCount": prev_strikes,
+                "resultingStrikeCount": next_strikes,
+                "reason": reason,
+            },
         )
     )
     db.commit()
-    return {"ok": True}
+    return {"ok": True, "activeStrikeCount": next_strikes}
+
+
+@router.get(
+    "/enforcement/students",
+    dependencies=[Depends(require_roles(*SUPER_ROLES))],
+)
+def list_enforcement_students(
+    q_text: str = Query(default="", alias="q", max_length=120),
+    filter_by: str = Query(default="ALL", alias="filter"),
+    date_from: str | None = Query(default=None, alias="dateFrom"),
+    date_to: str | None = Query(default=None, alias="dateTo"),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, alias="pageSize", ge=1, le=100),
+    db: Session = Depends(get_db),
+):
+    query = db.query(User).filter(User.role != UserRole.SUPER_ADMIN)
+    term = q_text.strip()
+    if term:
+        like = f"%{_escape_like(term)}%"
+        query = query.filter(
+            or_(
+                User.displayName.ilike(like, escape="\\"),
+                User.registrationNumber.ilike(like, escape="\\"),
+                User.handle.ilike(like, escape="\\"),
+                User.id.ilike(like, escape="\\"),
+            )
+        )
+
+    f = filter_by.upper()
+    if f == "ACTIVE":
+        query = query.filter(User.isSuspended.is_(False))
+    elif f == "SUSPENDED":
+        query = query.filter(User.isSuspended.is_(True))
+    elif f == "STRIKES_1":
+        query = query.filter(User.strikeCount == 1)
+    elif f == "STRIKES_2":
+        query = query.filter(User.strikeCount == 2)
+    elif f == "STRIKES_3_PLUS":
+        query = query.filter(User.strikeCount >= 3)
+    elif f == "PENDING_REVIEW":
+        query = query.filter(User.strikeCount >= 3, User.isSuspended.is_(False))
+    elif f == "APPEALED":
+        query = query.filter(User.id.in_(db.query(Appeal.userId)))
+
+    dt_from = _parse_iso_dt(date_from, end_of_day=False)
+    dt_to = _parse_iso_dt(date_to, end_of_day=True)
+    if dt_from is not None or dt_to is not None:
+        slip_q = db.query(PinkSlip.userId)
+        if dt_from is not None:
+            slip_q = slip_q.filter(PinkSlip.createdAt >= dt_from)
+        if dt_to is not None:
+            slip_q = slip_q.filter(PinkSlip.createdAt <= dt_to)
+        query = query.filter(User.id.in_(slip_q))
+
+    total = query.count()
+    high_priority_count = (
+        db.query(User)
+        .filter(User.role != UserRole.SUPER_ADMIN, User.strikeCount >= 3, User.isSuspended.is_(False))
+        .count()
+    )
+
+    students = (
+        query.order_by(User.strikeCount.desc(), User.isSuspended.desc(), User.createdAt.desc())
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+        .all()
+    )
+    student_ids = [s.id for s in students]
+
+    slips_by_user: dict[str, list[dict[str, Any]]] = {}
+    appeals_by_user: dict[str, list[dict[str, Any]]] = {}
+    if student_ids:
+        all_slips = (
+            db.query(PinkSlip)
+            .options(selectinload(PinkSlip.issuedBy))
+            .filter(PinkSlip.userId.in_(student_ids))
+            .order_by(PinkSlip.createdAt.desc())
+            .all()
+        )
+        for s in all_slips:
+            slips_by_user.setdefault(s.userId, []).append(
+                {
+                    "id": s.id,
+                    "userId": s.userId,
+                    "slipNumber": s.slipNumber,
+                    "reason": s.reason,
+                    "status": s.status,
+                    "reportId": s.reportId,
+                    "targetType": s.targetType,
+                    "targetId": s.targetId,
+                    "issuedById": s.issuedById,
+                    "issuedByName": s.issuedBy.displayName if s.issuedBy else "Admin",
+                    "reversedReason": s.reversedReason,
+                    "reversedAt": s.reversedAt.isoformat() if s.reversedAt else None,
+                    "createdAt": s.createdAt.isoformat(),
+                }
+            )
+        all_appeals = (
+            db.query(Appeal)
+            .filter(Appeal.userId.in_(student_ids))
+            .order_by(Appeal.createdAt.desc())
+            .all()
+        )
+        for a in all_appeals:
+            appeals_by_user.setdefault(a.userId, []).append(
+                {
+                    "id": a.id,
+                    "targetType": a.targetType,
+                    "targetId": a.targetId,
+                    "reason": a.reason,
+                    "status": a.status,
+                    "decisionReason": a.decisionReason,
+                    "createdAt": a.createdAt.isoformat(),
+                }
+            )
+
+    return {
+        "total": total,
+        "page": page,
+        "pageSize": page_size,
+        "highPriorityCount": high_priority_count,
+        "students": [
+            {
+                "id": u.id,
+                "displayName": u.displayName,
+                "registrationNumber": u.registrationNumber,
+                "handle": u.handle,
+                "department": u.department,
+                "role": u.role.value,
+                "strikeCount": u.strikeCount,
+                "isSuspended": u.isSuspended,
+                "requiresSuperAdminReview": u.strikeCount >= 3 and not u.isSuspended,
+                "pinkSlips": slips_by_user.get(u.id, []),
+                "appeals": appeals_by_user.get(u.id, []),
+            }
+            for u in students
+        ],
+    }
 
 
 @router.get("/display-name-requests")

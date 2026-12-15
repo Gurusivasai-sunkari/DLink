@@ -13,6 +13,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -97,6 +98,7 @@ class User(Base):
         Index("User_role_idx", "role"),
         Index("User_isSuspended_idx", "isSuspended"),
         Index("User_onboardingCompleted_idx", "onboardingCompleted"),
+        Index("User_strikeCount_isSuspended_idx", "strikeCount", "isSuspended"),
     )
 
 
@@ -340,6 +342,8 @@ class Report(Base):
         UniqueConstraint("reporterId", "targetType", "targetId", name="Report_reporterId_targetType_targetId_key"),
         Index("Report_status_createdAt_idx", "status", "createdAt"),
         Index("Report_targetType_targetId_idx", "targetType", "targetId"),
+        Index("Report_reportedUserId_idx", "reportedUserId"),
+        Index("Report_communityId_idx", "communityId"),
     )
 
 
@@ -771,6 +775,9 @@ class PinkSlip(Base):
     reason: Mapped[str] = mapped_column(Text, nullable=False)
     status: Mapped[str] = mapped_column(String(20), default="ACTIVE", nullable=False)
     reportId: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    targetType: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    targetId: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    incidentKey: Mapped[str | None] = mapped_column(String(120), nullable=True)
     expiresAt: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     reversedById: Mapped[str | None] = mapped_column(ForeignKey("User.id", ondelete="SET NULL"), nullable=True)
     reversedReason: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -784,6 +791,22 @@ class PinkSlip(Base):
     __table_args__ = (
         Index("PinkSlip_userId_status_idx", "userId", "status"),
         Index("PinkSlip_createdAt_idx", "createdAt"),
+        Index("PinkSlip_reportId_idx", "reportId"),
+        Index(
+            "PinkSlip_reportId_active_uidx",
+            "reportId",
+            unique=True,
+            sqlite_where=text("\"reportId\" IS NOT NULL"),
+            postgresql_where=text("\"reportId\" IS NOT NULL"),
+        ),
+        Index(
+            "PinkSlip_userId_incidentKey_active_uidx",
+            "userId",
+            "incidentKey",
+            unique=True,
+            sqlite_where=text("\"incidentKey\" IS NOT NULL"),
+            postgresql_where=text("\"incidentKey\" IS NOT NULL"),
+        ),
     )
 
 

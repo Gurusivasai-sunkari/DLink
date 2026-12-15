@@ -76,11 +76,19 @@ def test_suspended_user_expired_invalid_and_role_enforcement(e2e_db):
     assert client.get("/api/posts", headers={"Authorization": f"Bearer {active_token}"}).status_code == 200
     assert client.get("/api/admin/overview", headers={"Authorization": f"Bearer {active_token}"}).status_code == 403
 
-    # 2. Admin suspends active user with mandatory reason -> previously valid JWT is immediately blocked (403)
+    # 2. Admin is blocked (403) from suspending; Super Admin suspends active user -> JWT immediately blocked (403)
     assert (
         client.patch(
             f"/api/admin/students/{active.id}/suspend",
             headers={"Authorization": f"Bearer {admin_token}"},
+            json={"suspend": True, "reason": "Manual policy violation"},
+        ).status_code
+        == 403
+    )
+    assert (
+        client.patch(
+            f"/api/admin/students/{active.id}/suspend",
+            headers={"Authorization": f"Bearer {super_token}"},
             json={"suspend": True, "reason": "Manual policy violation"},
         ).status_code
         == 200

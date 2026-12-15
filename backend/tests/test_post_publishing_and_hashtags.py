@@ -8,6 +8,7 @@ from sqlalchemy.orm import sessionmaker
 
 from app.database.session import Base, get_db
 from app.main import fastapi_app
+from app.middleware.rate_limit import content_write_rate_limiter
 from app.models import (
     AuditLog,
     Community,
@@ -42,12 +43,14 @@ def pub_db(tmp_path: Path):
         finally:
             db.close()
 
+    content_write_rate_limiter._hits.clear()
     fastapi_app.dependency_overrides[get_db] = _override_db
     db = TestingSession()
     try:
         yield db
     finally:
         db.close()
+        content_write_rate_limiter._hits.clear()
         fastapi_app.dependency_overrides.clear()
         engine.dispose()
 
@@ -420,3 +423,135 @@ def test_post_view_idempotency_and_remaining_auth_paths(pub_db):
     edit_res = client.patch(f"/api/posts/{pid}", headers=author_h, json={"content": "Updated club poll"})
     assert edit_res.status_code == 200
     assert edit_res.json()["post"]["isSharedToCampus"] is False
+
+
+def test_avatar_allowlist_chat_author_and_community_identity_permissions(pub_db):
+    admin, admin_h = _make_user(pub_db, "av_adm", role=UserRole.ADMIN)
+    super_admin, sa_h = _make_user(pub_db, "av_sa", role=UserRole.SUPER_ADMIN)
+    student, stu_h = _make_user(pub_db, "av_stu", role=UserRole.STUDENT)
+    client = TestClient(fastapi_app)
+
+    # 1. All 26 avatar IDs (including new expressive Doodles avatar_25 & avatar_26) are accepted
+    for aid in ("avatar_01", "avatar_10", "avatar_24", "avatar_25", "avatar_26"):
+        r = client.patch("/api/users/me", headers=stu_h, json={"avatarId": aid})
+        assert r.status_code == 200, r.text
+        assert r.json()["user"]["avatarId"] == aid
+
+    # 2. Students cannot create or update communities
+    assert (
+        client.post(
+            "/api/communities",
+            headers=stu_h,
+            json={"name": "Rogue", "description": "Test desc", "category": "CLUB"},
+        ).status_code
+        == 403
+    )
+
+    # 3. Admin can create & edit community with logoUrl and coverUrl
+    c_res = client.post(
+        "/api/communities",
+        headers=admin_h,
+        json={
+            "name": "Design Guild",
+            "description": "Campus design community",
+            "category": "CLUB",
+            "logoUrl": "https://api.dicebear.com/9.x/icons/svg?seed=creative-studio-art&backgroundColor=3f4e42&radius=22",
+            "coverUrl": "from-[#3F4E42] to-[#5C7060]",
+        },
+    )
+    assert c_res.status_code == 201, c_res.text
+    cid = c_res.json()["community"]["id"]
+    assert "dicebear.com" in c_res.json()["community"]["logoUrl"]
+
+    assert (
+        client.patch(
+            f"/api/communities/{cid}",
+            headers=stu_h,
+            json={"name": "Hacked"},
+        ).status_code
+        == 403
+    )
+
+    # 4. Student joins community, sends non-anonymous + anonymous chat messages; avatarId exposed only on non-anonymous
+    assert client.post(f"/api/communities/{cid}/join", headers=stu_h).status_code == 200
+    assert client.post(f"/api/communities/{cid}/messages", headers=stu_h, json={"text": "Hello!", "isAnonymous": False}).status_code == 201
+    assert client.post(f"/api/communities/{cid}/messages", headers=stu_h, json={"text": "Anon!", "isAnonymous": True}).status_code == 201
+
+    msgs = client.get(f"/api/communities/{cid}/messages", headers=stu_h).json()["messages"]
+    assert msgs[0]["author"]["avatarId"] == "avatar_26"
+    assert msgs[1]["author"] is None
+
+    # 5. SUPER_ADMIN can also create & edit communities and both portals see the same records
+    sa_c_res = client.post(
+        "/api/communities",
+        headers=sa_h,
+        json={
+            "name": "Robotics Lab",
+            "description": "Autonomous campus robotics",
+            "category": "CLUB",
+            "logoUrl": "https://api.dicebear.com/9.x/icons/svg?seed=robotics-lab&backgroundColor=2b4257&radius=22",
+            "coverUrl": "from-[#2B4257] to-[#4A6B82]",
+        },
+    )
+    assert sa_c_res.status_code == 201, sa_c_res.text
+    sa_cid = sa_c_res.json()["community"]["id"]
+    assert "dicebear.com" in sa_c_res.json()["community"]["logoUrl"]
+    assert sa_c_res.json()["community"]["coverUrl"] == "from-[#2B4257] to-[#4A6B82]"
+
+    sa_patch = client.patch(
+        f"/api/communities/{cid}",
+        headers=sa_h,
+        json={"description": "Updated by Super Admin"},
+    )
+    assert sa_patch.status_code == 200, sa_patch.text
+    assert sa_patch.json()["community"]["description"] == "Updated by Super Admin"
+
+    adm_list = [c["id"] for c in client.get("/api/communities", headers=admin_h).json()["communities"]]
+    sa_list = [c["id"] for c in client.get("/api/communities", headers=sa_h).json()["communities"]]
+    assert cid in adm_list and sa_cid in adm_list
+    assert cid in sa_list and sa_cid in sa_list
+
+
+def test_fun_zone_suggestion_persistence_and_admin_queue(pub_db):
+    _sa, sa_h = _make_user(pub_db, "fz_sa", role=UserRole.SUPER_ADMIN)
+    _stu, stu_h = _make_user(pub_db, "fz_stu", role=UserRole.STUDENT)
+    client = TestClient(fastapi_app)
+
+    # Whitespace-only suggestions rejected
+    assert client.post("/api/fun-zone/qotd/suggest", headers=stu_h, json={"prompt": "    "}).status_code in {400, 422}
+
+    # Student submits QOTD & Battle suggestions -> persisted with isActive=False
+    q_res = client.post(
+        "/api/fun-zone/qotd/suggest",
+        headers=stu_h,
+        json={"prompt": "Best midnight snack spot near Vedavati?", "isAnonymous": True},
+    )
+    assert q_res.status_code == 201, q_res.text
+    qid = q_res.json()["question"]["id"]
+    assert q_res.json()["question"]["isActive"] is False
+
+    b_res = client.post(
+        "/api/fun-zone/battles/suggest",
+        headers=stu_h,
+        json={"title": "Study Spot", "leftLabel": "Library Floor 3", "rightLabel": "Hostel Lounge", "isAnonymous": False},
+    )
+    assert b_res.status_code == 201, b_res.text
+    bid = b_res.json()["battle"]["id"]
+    assert b_res.json()["battle"]["isActive"] is False
+
+    # Student cannot access queue or activate suggestions
+    assert client.get("/api/admin/fun-zone/queue", headers=stu_h).status_code == 403
+    assert client.post(f"/api/admin/fun-zone/qotd/{qid}/activate", headers=stu_h).status_code == 403
+    assert client.post(f"/api/admin/fun-zone/battles/{bid}/activate", headers=stu_h).status_code == 403
+
+    # Super Admin sees both in queue and can activate them
+    queue = client.get("/api/admin/fun-zone/queue", headers=sa_h)
+    assert queue.status_code == 200
+    assert qid in [q["id"] for q in queue.json()["qotds"]]
+    assert bid in [b["id"] for b in queue.json()["battles"]]
+
+    act_q = client.post(f"/api/admin/fun-zone/qotd/{qid}/activate", headers=sa_h)
+    assert act_q.status_code == 200 and act_q.json()["question"]["isActive"] is True
+
+    act_b = client.post(f"/api/admin/fun-zone/battles/{bid}/activate", headers=sa_h)
+    assert act_b.status_code == 200 and act_b.json()["battle"]["isActive"] is True
