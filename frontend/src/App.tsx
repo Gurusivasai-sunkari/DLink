@@ -429,26 +429,28 @@ export function App() {
         setHasMorePosts(postsRes.value.posts.length === 20);
       } else {
         const reason = postsRes.reason;
-        setBackendError(reason instanceof Error ? reason.message : 'Unable to load campus feed from backend.');
+        setBackendError(reason instanceof Error ? reason.message : 'Unable to load campus feed.');
       }
       if (commRes.status === 'fulfilled') {
         const mappedComms = commRes.value.communities.map(mapBackendCommunity);
         setCommunities(mappedComms);
         const joined = mappedComms.filter((c) => c.isJoined);
         joined.forEach((c) => realtimeClient.joinCommunity(c.id));
-        const msgResults = await Promise.allSettled(
+        // Fetch community messages in the background without blocking primary feed loading.
+        Promise.allSettled(
           joined.slice(0, 8).map((c) => apiClient.listCommunityMessages(c.id))
-        );
-        if (epoch !== sessionEpoch.current) return;
-        const loadedMsgs: CommunityMessage[] = [];
-        msgResults.forEach((r) => {
-          if (r.status === 'fulfilled') {
-            loadedMsgs.push(...r.value.messages.map(mapBackendMessage));
+        ).then((msgResults) => {
+          if (epoch !== sessionEpoch.current) return;
+          const loadedMsgs: CommunityMessage[] = [];
+          msgResults.forEach((r) => {
+            if (r.status === 'fulfilled') {
+              loadedMsgs.push(...r.value.messages.map(mapBackendMessage));
+            }
+          });
+          if (loadedMsgs.length > 0) {
+            setCommunityMessages(loadedMsgs);
           }
         });
-        if (loadedMsgs.length > 0) {
-          setCommunityMessages(loadedMsgs);
-        }
       }
       if (doubtsRes.status === 'fulfilled') {
         setDoubts(doubtsRes.value.doubts.map(mapBackendDoubt));
@@ -462,6 +464,9 @@ export function App() {
       if (creativeRes.status === 'fulfilled') {
         setOpenMic(creativeRes.value.entries.map(mapBackendOpenMic));
       }
+
+      // Primary feed/study/fun-zone hydration complete; unblock skeletons immediately.
+      setBackendLoading(false);
 
       if (isAdminRole(activeRole)) {
         const isSuper = activeRole === 'super_admin';
@@ -2188,16 +2193,6 @@ export function App() {
         showToast(demoActive ? 'Exited development preview' : 'Signed out', 'info');
       }}
     >
-      {backendLoading && (
-        <div className="mb-3 rounded-xl border border-sky-200 bg-sky-50 px-3 py-2 text-xs text-sky-800">
-          Syncing campus data from DLink backend...
-        </div>
-      )}
-      {backendError && (
-        <div className="mb-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
-          Backend sync notice: {backendError}
-        </div>
-      )}
       <Suspense fallback={<PageFallback />}>
       {activeSection === 'home' && (
         <HomePage

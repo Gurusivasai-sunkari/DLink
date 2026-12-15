@@ -80,21 +80,29 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     throw new Error('VITE_API_URL must use HTTPS.');
   }
   const token = authStorage.getToken();
+  const controller = new AbortController();
+  const timeoutId = window.setTimeout(() => controller.abort(), 8000);
   let res: Response;
   try {
     res = await fetch(`${API_BASE}${path}`, {
       ...init,
+      signal: init.signal ?? controller.signal,
       headers: {
         'Content-Type': 'application/json',
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
         ...(init.headers || {}),
       },
     });
-  } catch {
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new ApiError('Request timed out. Please try again.', 408);
+    }
     throw new ApiError(
-      `Cannot reach the DLink backend server (${API_BASE}). Make sure the backend is running.`,
+      `Cannot reach the DLink server (${API_BASE}). Make sure it is running.`,
       0
     );
+  } finally {
+    window.clearTimeout(timeoutId);
   }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
