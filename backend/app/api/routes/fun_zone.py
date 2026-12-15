@@ -31,6 +31,18 @@ class QotdResponseRequest(BaseModel):
     isAnonymous: bool = False
 
 
+class SuggestQotdRequest(BaseModel):
+    prompt: str = Field(min_length=4, max_length=400)
+    isAnonymous: bool = False
+
+
+class SuggestBattleRequest(BaseModel):
+    title: str = Field(default="Which would you pick?", min_length=1, max_length=200)
+    leftLabel: str = Field(min_length=1, max_length=120)
+    rightLabel: str = Field(min_length=1, max_length=120)
+    isAnonymous: bool = False
+
+
 class CreateMemeRequest(BaseModel):
     tag: str = Field(default="SRM AP Campus Meme", min_length=1, max_length=80)
     caption: str = Field(min_length=1, max_length=600)
@@ -135,6 +147,8 @@ def _serialize_battle(b: CampusBattle, user_id: str) -> dict:
         },
         "totalVotes": total,
         "voted": my_vote,
+        "isActive": b.isActive,
+        "createdAt": b.createdAt.isoformat(),
     }
 
 
@@ -156,7 +170,7 @@ def get_qotd(
         .all()
     )
     return {
-        "question": {"id": q.id, "prompt": q.prompt},
+        "question": {"id": q.id, "prompt": q.prompt, "createdAt": q.createdAt.isoformat()},
         "responseCount": len(responses),
         "responses": [
             {
@@ -210,6 +224,29 @@ def submit_qotd_response(
             "createdAt": resp.createdAt.isoformat(),
         },
         "heldForReview": decision.flagged,
+    }
+
+
+@router.post("/qotd/suggest", status_code=status.HTTP_201_CREATED, dependencies=[Depends(content_write_rate_limiter)])
+def suggest_qotd(
+    body: SuggestQotdRequest,
+    _auth: AuthPayload = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    q = DailyQuestion(
+        prompt=body.prompt.strip(),
+        isActive=False,
+    )
+    db.add(q)
+    db.commit()
+    db.refresh(q)
+    return {
+        "question": {
+            "id": q.id,
+            "prompt": q.prompt,
+            "isActive": q.isActive,
+            "createdAt": q.createdAt.isoformat(),
+        }
     }
 
 
@@ -338,6 +375,24 @@ def list_battles(
 ):
     battles = _ensure_default_battles(db)
     return {"battles": [_serialize_battle(b, auth.user_id) for b in battles]}
+
+
+@router.post("/battles/suggest", status_code=status.HTTP_201_CREATED, dependencies=[Depends(content_write_rate_limiter)])
+def suggest_battle(
+    body: SuggestBattleRequest,
+    auth: AuthPayload = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    b = CampusBattle(
+        title=body.title.strip() or "Which would you pick?",
+        leftLabel=body.leftLabel.strip(),
+        rightLabel=body.rightLabel.strip(),
+        isActive=False,
+    )
+    db.add(b)
+    db.commit()
+    db.refresh(b)
+    return {"battle": _serialize_battle(b, auth.user_id)}
 
 
 @router.post("/battles/{battle_id}/vote")

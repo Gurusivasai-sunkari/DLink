@@ -12,10 +12,12 @@ from app.models import (
     Announcement,
     Appeal,
     AuditLog,
+    CampusBattle,
     Comment,
     Community,
     CommunityMember,
     CommunityMessage,
+    DailyQuestion,
     DisplayNameRequest,
     GovernanceSetting,
     KeywordSeverity,
@@ -1420,6 +1422,155 @@ def update_governance_settings(
             action="GOVERNANCE_SETTINGS_UPDATED",
             targetId="governance",
             details=f"Updated governance settings: {', '.join(sorted(body.settings.keys()))}",
+        )
+    )
+    db.commit()
+    return {"ok": True}
+
+
+@router.get("/fun-zone/queue")
+def list_fun_zone_queue(db: Session = Depends(get_db)):
+    qotds = (
+        db.query(DailyQuestion)
+        .options(selectinload(DailyQuestion.responses))
+        .order_by(DailyQuestion.createdAt.desc())
+        .all()
+    )
+    battles = (
+        db.query(CampusBattle)
+        .options(selectinload(CampusBattle.votes))
+        .order_by(CampusBattle.createdAt.desc())
+        .all()
+    )
+    return {
+        "qotds": [
+            {
+                "id": q.id,
+                "prompt": q.prompt,
+                "isActive": q.isActive,
+                "responseCount": len(q.responses),
+                "createdAt": q.createdAt.isoformat(),
+            }
+            for q in qotds
+        ],
+        "battles": [
+            {
+                "id": b.id,
+                "title": b.title,
+                "leftLabel": b.leftLabel,
+                "rightLabel": b.rightLabel,
+                "isActive": b.isActive,
+                "leftVotes": sum(1 for v in b.votes if v.side == "left"),
+                "rightVotes": sum(1 for v in b.votes if v.side == "right"),
+                "totalVotes": len(b.votes),
+                "createdAt": b.createdAt.isoformat(),
+            }
+            for b in battles
+        ],
+    }
+
+
+@router.post("/fun-zone/qotd/{question_id}/activate")
+def activate_fun_zone_qotd(
+    question_id: str,
+    auth: AuthPayload = Depends(require_roles(*ADMIN_ROLES)),
+    db: Session = Depends(get_db),
+):
+    target = db.query(DailyQuestion).filter(DailyQuestion.id == question_id).first()
+    if target is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Question not found.")
+    db.query(DailyQuestion).update({DailyQuestion.isActive: False})
+    target.isActive = True
+    db.add(
+        AuditLog(
+            adminId=auth.user_id,
+            action="FUN_ZONE_QOTD_ACTIVATED",
+            targetId=target.id,
+            details=f"Set live QOTD: {target.prompt[:120]}",
+        )
+    )
+    db.commit()
+    db.refresh(target)
+    return {
+        "question": {
+            "id": target.id,
+            "prompt": target.prompt,
+            "isActive": target.isActive,
+            "createdAt": target.createdAt.isoformat(),
+        }
+    }
+
+
+@router.delete("/fun-zone/qotd/{question_id}")
+def delete_fun_zone_qotd(
+    question_id: str,
+    auth: AuthPayload = Depends(require_roles(*ADMIN_ROLES)),
+    db: Session = Depends(get_db),
+):
+    target = db.query(DailyQuestion).filter(DailyQuestion.id == question_id).first()
+    if target is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Question not found.")
+    db.delete(target)
+    db.add(
+        AuditLog(
+            adminId=auth.user_id,
+            action="FUN_ZONE_QOTD_DELETED",
+            targetId=question_id,
+            details=f"Deleted QOTD: {target.prompt[:120]}",
+        )
+    )
+    db.commit()
+    return {"ok": True}
+
+
+@router.post("/fun-zone/battles/{battle_id}/activate")
+def activate_fun_zone_battle(
+    battle_id: str,
+    auth: AuthPayload = Depends(require_roles(*ADMIN_ROLES)),
+    db: Session = Depends(get_db),
+):
+    target = db.query(CampusBattle).filter(CampusBattle.id == battle_id).first()
+    if target is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Battle not found.")
+    target.isActive = True
+    db.add(
+        AuditLog(
+            adminId=auth.user_id,
+            action="FUN_ZONE_BATTLE_ACTIVATED",
+            targetId=target.id,
+            details=f"Set live Campus Battle: {target.leftLabel} vs {target.rightLabel}",
+        )
+    )
+    db.commit()
+    db.refresh(target)
+    return {
+        "battle": {
+            "id": target.id,
+            "title": target.title,
+            "leftLabel": target.leftLabel,
+            "rightLabel": target.rightLabel,
+            "isActive": target.isActive,
+            "createdAt": target.createdAt.isoformat(),
+        }
+    }
+
+
+@router.delete("/fun-zone/battles/{battle_id}")
+def delete_fun_zone_battle(
+    battle_id: str,
+    auth: AuthPayload = Depends(require_roles(*ADMIN_ROLES)),
+    db: Session = Depends(get_db),
+):
+    target = db.query(CampusBattle).filter(CampusBattle.id == battle_id).first()
+    if target is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Battle not found.")
+    db.delete(target)
+    db.add(
+        AuditLog(
+            adminId=auth.user_id,
+            action="FUN_ZONE_BATTLE_DELETED",
+            targetId=battle_id,
+            details=f"Deleted Campus Battle: {target.leftLabel} vs {target.rightLabel}",
         )
     )
     db.commit()
