@@ -46,6 +46,7 @@ import {
 } from './features/auth/roleAccess';
 import { checkContentModeration } from './utils/moderationEngine';
 import {
+  ApiError,
   apiClient,
   isBackendConfigured,
   resolvePrivateMediaUrl,
@@ -648,10 +649,19 @@ export function App() {
         );
         setCheckingSession(false);
       })
-      .catch(() => {
+      .catch((err) => {
         if (cancelled) return;
-        endSession();
-        clearAllUserState();
+        if (err instanceof ApiError && err.status === 401) {
+          endSession();
+          clearAllUserState();
+          navigate('home', undefined, true);
+          return;
+        }
+        // Preserve saved token on transient network/server errors; allow user to continue or retry.
+        setBackendError(
+          err instanceof Error ? err.message : 'Unable to verify session with backend.'
+        );
+        setCheckingSession(false);
       });
 
     return () => {
@@ -2168,6 +2178,9 @@ export function App() {
       onToggleAdminMode={() => setAdminMode((v) => !v)}
       onGoogleSignIn={handleGoogleSignIn}
       onSignOut={() => {
+        if (hasBackendAuth()) {
+          apiClient.logout().catch(() => {});
+        }
         setAdminMode(false);
         endSession();
         clearAllUserState();

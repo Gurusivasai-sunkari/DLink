@@ -12,15 +12,8 @@ if (import.meta.env.PROD && !import.meta.env.VITE_API_URL?.trim()) {
   throw new Error('VITE_API_URL is required in production.');
 }
 
-const AUTH_TOKEN_KEY = 'dlink_auth_token';
-
-// Remove the long-lived token and editable role left by earlier versions.
-try {
-  window.localStorage.removeItem(AUTH_TOKEN_KEY);
-  window.localStorage.removeItem('dlink_auth_role');
-} catch {
-  // Ignore storage errors
-}
+const AUTH_TOKEN_KEY = 'dlink_token';
+const LEGACY_AUTH_TOKEN_KEY = 'dlink_auth_token';
 
 export function isDemoModeEnabled(): boolean {
   return Boolean(import.meta.env.DEV && import.meta.env.VITE_ENABLE_DEMO_MODE === 'true');
@@ -32,25 +25,44 @@ export function isLocalDevHost(): boolean {
   return host === 'localhost' || host === '127.0.0.1';
 }
 
-// sessionStorage ends with the tab. It is still readable by injected scripts (XSS).
+// Persist JWT across page reloads and tabs using localStorage.
 export const authStorage = {
   getToken(): string | null {
     try {
-      return window.sessionStorage.getItem(AUTH_TOKEN_KEY);
+      const token = window.localStorage.getItem(AUTH_TOKEN_KEY);
+      if (token) return token;
+
+      // Migrate any token stored under the legacy sessionStorage key.
+      const legacy =
+        window.localStorage.getItem(LEGACY_AUTH_TOKEN_KEY) ||
+        window.sessionStorage.getItem(LEGACY_AUTH_TOKEN_KEY);
+      if (legacy) {
+        window.localStorage.setItem(AUTH_TOKEN_KEY, legacy);
+        window.localStorage.removeItem(LEGACY_AUTH_TOKEN_KEY);
+        window.sessionStorage.removeItem(LEGACY_AUTH_TOKEN_KEY);
+        return legacy;
+      }
+      return null;
     } catch {
       return null;
     }
   },
   setSession(token: string) {
     try {
-      window.sessionStorage.setItem(AUTH_TOKEN_KEY, token);
+      window.localStorage.setItem(AUTH_TOKEN_KEY, token);
+      window.localStorage.removeItem(LEGACY_AUTH_TOKEN_KEY);
+      window.sessionStorage.removeItem(LEGACY_AUTH_TOKEN_KEY);
     } catch {
       // Ignore storage errors
     }
   },
   clearSession() {
     try {
+      window.localStorage.removeItem(AUTH_TOKEN_KEY);
+      window.localStorage.removeItem(LEGACY_AUTH_TOKEN_KEY);
+      window.localStorage.removeItem('dlink_auth_role');
       window.sessionStorage.removeItem(AUTH_TOKEN_KEY);
+      window.sessionStorage.removeItem(LEGACY_AUTH_TOKEN_KEY);
     } catch {
       // Ignore storage errors
     }
