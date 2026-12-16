@@ -266,7 +266,9 @@ export const HomePage: React.FC<HomePageProps> = ({
             <p className="text-sm font-semibold text-[#0F172A]">
               Could not load campus feed
             </p>
-            <p className="mt-1 text-xs text-[#64748B]">{loadError}</p>
+            <p className="mt-1 text-xs text-[#64748B]">
+              Please check your connection and try again.
+            </p>
             {onRetry && (
               <button
                 type="button"
@@ -343,6 +345,7 @@ export const HomePage: React.FC<HomePageProps> = ({
               onAuthorClick={onAuthorClick}
               onTagClick={onTagClick}
               onOpenDetail={onOpenPostDetail}
+              romanticConfessionCard={feedFilter === 'confessions'}
             />
           ))
         )}
