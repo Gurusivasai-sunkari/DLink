@@ -325,19 +325,47 @@ def test_replies_chat_study_funzone_and_private_access(env):
     h1 = {"Authorization": f"Bearer {ids['t1']}"}
     h2 = {"Authorization": f"Bearer {ids['t2']}"}
 
-    # Post + Reply with 2 attachments
+    # Post + Reply: 2 images on a single reply rejected, 1 image accepted, 4 separate 1-image replies accepted
     post_res = client.post("/api/posts", json={"category": "general", "content": "Root"}, headers=h1)
     post_id = post_res.json()["post"]["id"]
     rep_mids = [_upload_verified_media(client, ids["t1"], pub, purpose="reply_image") for _ in range(2)]
+    rep_two = client.post(
+        f"/api/posts/{post_id}/comments",
+        json={"content": "Too many pics", "mediaIds": rep_mids},
+        headers=h1,
+    )
+    assert rep_two.status_code == 400
+
     rep_res = client.post(
         f"/api/posts/{post_id}/comments",
-        json={"content": "Reply with pics", "mediaIds": rep_mids},
+        json={"content": "Reply with pic", "mediaIds": [rep_mids[0]]},
         headers=h1,
     )
     assert rep_res.status_code == 201
-    assert len(rep_res.json()["comment"]["attachments"]) == 2
+    assert len(rep_res.json()["comment"]["attachments"]) == 1
+    first_reply_id = rep_res.json()["comment"]["id"]
+
+    # Additional separate 1-image replies (including nested reply) succeed
+    nested_res = client.post(
+        f"/api/posts/{post_id}/comments",
+        json={"content": "", "parentId": first_reply_id, "mediaIds": [rep_mids[1]]},
+        headers=h1,
+    )
+    assert nested_res.status_code == 201
+    assert len(nested_res.json()["comment"]["attachments"]) == 1
+
+    extra_mids = [_upload_verified_media(client, ids["t1"], pub, purpose="reply_image") for _ in range(2)]
+    for idx, mid in enumerate(extra_mids):
+        r_extra = client.post(
+            f"/api/posts/{post_id}/comments",
+            json={"content": f"Extra reply {idx}", "mediaIds": [mid]},
+            headers=h1,
+        )
+        assert r_extra.status_code == 201
+
     detail = client.get(f"/api/posts/{post_id}", headers=h1).json()["post"]
-    assert len(detail["comments"][0]["attachments"]) == 2
+    assert len(detail["comments"][0]["attachments"]) == 1
+    assert len(detail["comments"][0]["replies"][0]["attachments"]) == 1
 
     # Community chat message with 2 private attachments; non-member u2 cannot access
     chat_mids = [_upload_verified_media(client, ids["t1"], priv, purpose="chat_attachment") for _ in range(2)]

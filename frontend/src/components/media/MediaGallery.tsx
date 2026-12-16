@@ -8,6 +8,7 @@ interface MediaGalleryProps {
   imageUrls?: string[];
   altPrefix?: string;
   compact?: boolean;
+  chatPreview?: boolean;
   isDetail?: boolean;
   disableLightbox?: boolean;
 }
@@ -17,7 +18,8 @@ export const MediaGallery: React.FC<MediaGalleryProps> = ({
   imageUrls,
   altPrefix = 'Attachment',
   compact = false,
-  isDetail = false,
+  chatPreview = false,
+  isDetail: _isDetail = false,
   disableLightbox = false,
 }) => {
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
@@ -47,7 +49,11 @@ export const MediaGallery: React.FC<MediaGalleryProps> = ({
 
   if (items.length === 0) return null;
 
-  const containerWidth = compact ? 'w-full max-w-[260px] sm:max-w-[280px]' : 'w-full';
+  const containerWidth = chatPreview
+    ? 'w-full max-w-[200px] sm:max-w-[220px]'
+    : compact
+      ? 'w-full max-w-[260px] sm:max-w-[280px]'
+      : 'w-full';
 
   const renderTile = (
     item: { url: string; origUrl: string; variant: 'feed' | 'thumb' | 'original' },
@@ -91,53 +97,48 @@ export const MediaGallery: React.FC<MediaGalleryProps> = ({
   };
 
   const singleItem = items[0];
-  const singleAspectStyle =
-    singleItem?.width && singleItem?.height && singleItem.width > 0 && singleItem.height > 0
-      ? { aspectRatio: `${singleItem.width} / ${singleItem.height}` }
-      : undefined;
 
-  const singleMaxHeightClass = compact
-    ? 'max-h-[240px] sm:max-h-[280px]'
-    : isDetail
-      ? 'max-h-[380px] sm:max-h-[460px]'
-      : 'max-h-[340px] sm:max-h-[460px]';
+  const singleMaxHeightClass = chatPreview
+    ? 'max-h-[180px] sm:max-h-[210px]'
+    : compact
+      ? 'max-h-[260px]'
+      : 'max-h-[460px]';
 
-  const singleFrameClass = compact
-    ? 'flex w-full justify-center overflow-hidden rounded-xl border border-black/10 dark:border-white/10 bg-neutral-100/80 dark:bg-white/[0.04]'
-    : 'flex w-full justify-center overflow-hidden rounded-2xl border border-black/[0.08] dark:border-white/10 bg-neutral-100/80 dark:bg-white/[0.04]';
+  const singleFrameClass =
+    'w-fit max-w-full overflow-hidden rounded-[16px] border border-black/[0.08] shadow-[0_6px_18px_rgba(0,0,0,0.09)]';
 
   return (
     <>
       <div className={`${containerWidth} mt-2.5`}>
         {items.length === 1 && (
-          <div className={singleFrameClass}>
-            {disableLightbox ? (
-              <PrivateMediaImage
-                src={singleItem.url}
-                alt={`${altPrefix} 1`}
-                variant="feed"
-                style={singleAspectStyle}
-                onClick={(e) => e.stopPropagation()}
-                className={`block w-auto max-w-full h-auto ${singleMaxHeightClass} object-contain`}
-              />
-            ) : (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setLightboxIndex(0);
-                }}
-                className="block w-full focus:outline-none focus-visible:ring-2 focus-visible:ring-[#526457] cursor-pointer"
-              >
+          <div className="flex w-full justify-center">
+            <div className={singleFrameClass}>
+              {disableLightbox ? (
                 <PrivateMediaImage
                   src={singleItem.url}
                   alt={`${altPrefix} 1`}
                   variant="feed"
-                  style={singleAspectStyle}
-                  className={`w-full ${singleMaxHeightClass} object-contain mx-auto`}
+                  onClick={(e) => e.stopPropagation()}
+                  className={`block ${singleMaxHeightClass} w-auto max-w-full object-cover`}
                 />
-              </button>
-            )}
+              ) : (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setLightboxIndex(0);
+                  }}
+                  className="block focus:outline-none focus-visible:ring-2 focus-visible:ring-[#526457] cursor-pointer"
+                >
+                  <PrivateMediaImage
+                    src={singleItem.url}
+                    alt={`${altPrefix} 1`}
+                    variant="feed"
+                    className={`block ${singleMaxHeightClass} w-auto max-w-full object-cover`}
+                  />
+                </button>
+              )}
+            </div>
           </div>
         )}
 
@@ -145,7 +146,7 @@ export const MediaGallery: React.FC<MediaGalleryProps> = ({
           <div
             className={
               disableLightbox
-                ? 'grid grid-cols-2 gap-0.5 overflow-hidden rounded-2xl border border-black/[0.08] dark:border-white/10 bg-black/[0.06] dark:bg-white/[0.08]'
+                ? 'grid grid-cols-2 gap-0.5 overflow-hidden rounded-[16px] border border-black/[0.08] shadow-[0_6px_18px_rgba(0,0,0,0.09)] bg-black/[0.06]'
                 : 'grid grid-cols-2 gap-1.5'
             }
           >
@@ -159,7 +160,7 @@ export const MediaGallery: React.FC<MediaGalleryProps> = ({
           <div
             className={
               disableLightbox
-                ? `grid grid-cols-2 grid-rows-2 gap-0.5 overflow-hidden rounded-2xl border border-black/[0.08] dark:border-white/10 bg-black/[0.06] dark:bg-white/[0.08] ${
+                ? `grid grid-cols-2 grid-rows-2 gap-0.5 overflow-hidden rounded-[16px] border border-black/[0.08] shadow-[0_6px_18px_rgba(0,0,0,0.09)] bg-black/[0.06] ${
                     compact ? 'h-[168px]' : 'h-[260px] sm:h-[304px]'
                   }`
                 : `grid grid-cols-2 grid-rows-2 gap-1.5 ${
@@ -177,7 +178,7 @@ export const MediaGallery: React.FC<MediaGalleryProps> = ({
           <div
             className={
               disableLightbox
-                ? 'grid grid-cols-2 gap-0.5 overflow-hidden rounded-2xl border border-black/[0.08] dark:border-white/10 bg-black/[0.06] dark:bg-white/[0.08]'
+                ? 'grid grid-cols-2 gap-0.5 overflow-hidden rounded-[16px] border border-black/[0.08] shadow-[0_6px_18px_rgba(0,0,0,0.09)] bg-black/[0.06]'
                 : 'grid grid-cols-2 gap-1.5'
             }
           >

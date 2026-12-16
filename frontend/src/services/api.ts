@@ -516,7 +516,7 @@ export const apiClient = {
     communityId: string,
     payload: { text: string; isAnonymous: boolean; imageUrl?: string; mediaIds?: string[]; fileName?: string; replyToId?: string }
   ) {
-    return request<{ id: string; attachments?: any[]; heldForReview: boolean }>(`/api/communities/${encodeURIComponent(communityId)}/messages`, {
+    return request<{ id: string; isOwnMessage?: boolean; attachments?: any[]; heldForReview: boolean }>(`/api/communities/${encodeURIComponent(communityId)}/messages`, {
       method: 'POST',
       body: JSON.stringify(payload),
     });
@@ -572,6 +572,17 @@ export const apiClient = {
     return request<{ id: string; solved: boolean }>(`/api/study/doubts/${encodeURIComponent(doubtId)}/solved`, {
       method: 'PATCH',
     });
+  },
+  deleteDoubt(doubtId: string) {
+    return request<{ ok: boolean }>(`/api/study/doubts/${encodeURIComponent(doubtId)}`, {
+      method: 'DELETE',
+    });
+  },
+  deleteDoubtAnswer(doubtId: string, answerId: string) {
+    return request<{ ok: boolean }>(
+      `/api/study/doubts/${encodeURIComponent(doubtId)}/answers/${encodeURIComponent(answerId)}`,
+      { method: 'DELETE' }
+    );
   },
   listNotes() {
     return request<{ notes: StudyNote[] }>('/api/study/notes');

@@ -61,7 +61,7 @@ def list_doubts(
     department: str | None = None,
     semester: str | None = None,
     subject: str | None = None,
-    _auth: AuthPayload = Depends(get_current_user),
+    auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     q = db.query(StudyDoubt).options(
@@ -90,6 +90,7 @@ def list_doubts(
                 "title": d.title,
                 "details": d.details,
                 "isAnonymous": d.isAnonymous,
+                "isOwnDoubt": d.authorId == auth.user_id,
                 "solved": d.solved,
                 "attachments": doubt_att_map.get(d.id, []),
                 "createdAt": d.createdAt.isoformat(),
@@ -105,6 +106,7 @@ def list_doubts(
                     {
                         "id": a.id,
                         "isAnonymous": a.isAnonymous,
+                        "isOwnAnswer": a.authorId == auth.user_id,
                         "content": a.content,
                         "upvotes": a.upvotes,
                         "isAccepted": a.isAccepted,
@@ -294,6 +296,51 @@ async def toggle_doubt_solved(
         rooms=["campus:global"],
     )
     return {"id": doubt.id, "solved": doubt.solved}
+
+
+@router.delete("/doubts/{doubt_id}")
+def delete_doubt(
+    doubt_id: str,
+    auth: AuthPayload = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    doubt = db.query(StudyDoubt).filter(StudyDoubt.id == doubt_id).first()
+    if doubt is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Doubt not found.")
+    is_mod = auth.role in {UserRole.ADMIN, UserRole.SUPER_ADMIN, UserRole.MODERATOR}
+    if doubt.authorId != auth.user_id and not is_mod:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You can only delete your own doubts.",
+        )
+    db.delete(doubt)
+    db.commit()
+    return {"ok": True}
+
+
+@router.delete("/doubts/{doubt_id}/answers/{answer_id}")
+def delete_doubt_answer(
+    doubt_id: str,
+    answer_id: str,
+    auth: AuthPayload = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    ans = (
+        db.query(DoubtAnswer)
+        .filter(DoubtAnswer.id == answer_id, DoubtAnswer.doubtId == doubt_id)
+        .first()
+    )
+    if ans is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Answer not found.")
+    is_mod = auth.role in {UserRole.ADMIN, UserRole.SUPER_ADMIN, UserRole.MODERATOR}
+    if ans.authorId != auth.user_id and not is_mod:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You can only delete your own answers.",
+        )
+    db.delete(ans)
+    db.commit()
+    return {"ok": True}
 
 
 @router.get("/notes")

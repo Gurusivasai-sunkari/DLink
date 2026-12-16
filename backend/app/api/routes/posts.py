@@ -213,7 +213,7 @@ class CreateCommentRequest(BaseModel):
     content: str = Field(default="", max_length=1500)
     isAnonymous: bool = False
     parentId: str | None = Field(default=None, max_length=64)
-    mediaIds: list[str] = Field(default_factory=list, max_length=MAX_ATTACHMENTS_PER_ITEM)
+    mediaIds: list[str] = Field(default_factory=list, max_length=1)
 
     @field_validator("content")
     @classmethod
@@ -1424,6 +1424,12 @@ async def create_comment(
 
     target_type = "reply" if parent_id else "comment"
     decision = moderation_pipeline.evaluate(db, body.content, target_type)
+
+    if len(body.mediaIds) > 1:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Maximum 1 image attachment allowed per reply.",
+        )
 
     claimed_assets = (
         validate_and_claim_media_ids(db, body.mediaIds, user_id=auth.user_id, target_type="comment")

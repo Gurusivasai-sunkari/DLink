@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { motion, useReducedMotion } from 'framer-motion';
-import { CornerDownLeft, FileText, Flag, MoreVertical } from 'lucide-react';
+import { CornerDownLeft, FileText, Flag, MoreVertical, Trash2 } from 'lucide-react';
 import type { CommunityMessage } from '../../types';
 import { MediaGallery } from '../media/MediaGallery';
 import { UserAvatar } from '../UserAvatar';
@@ -148,29 +148,48 @@ const ChatMessageItemInner: React.FC<ChatMessageItemProps> = ({
                 className="absolute right-0 top-7 z-20 w-44 rounded-xl border border-black/[0.08] bg-white p-1 text-[#18181B] shadow-lg"
                 onMouseLeave={() => setMenuOpen(false)}
               >
-                <button
-                  type="button"
-                  disabled={alreadyReported}
-                  onClick={() => {
-                    setMenuOpen(false);
-                    onReport(msg);
-                  }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-rose-600 hover:bg-rose-50 disabled:opacity-50 cursor-pointer"
-                >
-                  <Flag className="h-3.5 w-3.5" />
-                  {alreadyReported ? 'Reported' : 'Report Message'}
-                </button>
-                {isStaff && onDelete && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMenuOpen(false);
-                      onDelete(msg.id);
-                    }}
-                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 cursor-pointer"
-                  >
-                    Remove (Moderator)
-                  </button>
+                {isMine ? (
+                  onDelete && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onDelete(msg.id);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-rose-600 hover:bg-rose-50 cursor-pointer"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      Delete Message
+                    </button>
+                  )
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      disabled={alreadyReported}
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onReport(msg);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-rose-600 hover:bg-rose-50 disabled:opacity-50 cursor-pointer"
+                    >
+                      <Flag className="h-3.5 w-3.5" />
+                      {alreadyReported ? 'Reported' : 'Report Message'}
+                    </button>
+                    {isStaff && onDelete && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMenuOpen(false);
+                          onDelete(msg.id);
+                        }}
+                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 cursor-pointer"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        Remove (Moderator)
+                      </button>
+                    )}
+                  </>
                 )}
               </div>
             )}
@@ -208,6 +227,7 @@ const ChatMessageItemInner: React.FC<ChatMessageItemProps> = ({
             imageUrls={msg.imageUrl ? [msg.imageUrl] : []}
             altPrefix="Chat attachment"
             compact
+            chatPreview
           />
         )}
 

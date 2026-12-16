@@ -455,14 +455,23 @@ def _issue_pink_slip_tx(
 
 @router.get("/overview")
 def admin_overview(db: Session = Depends(get_db)):
+    from sqlalchemy import select
+
+    row = db.execute(
+        select(
+            select(func.count(User.id)).where(User.role == UserRole.STUDENT).scalar_subquery(),
+            select(func.count(Report.id)).where(Report.status == ReportStatus.PENDING).scalar_subquery(),
+            select(func.count(Post.id)).where(Post.moderationStatus == ModerationStatus.PENDING_REVIEW).scalar_subquery(),
+            select(func.count(ModerationKeyword.id)).scalar_subquery(),
+            select(func.count(Appeal.id)).where(Appeal.status == "Pending").scalar_subquery(),
+        )
+    ).one()
     return {
-        "studentCount": db.query(User).filter(User.role == UserRole.STUDENT).count(),
-        "pendingReports": db.query(Report).filter(Report.status == ReportStatus.PENDING).count(),
-        "pendingPosts": db.query(Post)
-        .filter(Post.moderationStatus == ModerationStatus.PENDING_REVIEW)
-        .count(),
-        "keywordCount": db.query(ModerationKeyword).count(),
-        "pendingAppeals": db.query(Appeal).filter(Appeal.status == "Pending").count(),
+        "studentCount": int(row[0] or 0),
+        "pendingReports": int(row[1] or 0),
+        "pendingPosts": int(row[2] or 0),
+        "keywordCount": int(row[3] or 0),
+        "pendingAppeals": int(row[4] or 0),
     }
 
 
@@ -1711,18 +1720,34 @@ def governance_overview(db: Session = Depends(get_db)):
             .all()
         )
     }
+    from sqlalchemy import select
+
+    extra_counts = db.execute(
+        select(
+            select(func.count(DisplayNameRequest.id))
+            .where(DisplayNameRequest.status == "PENDING")
+            .scalar_subquery(),
+            select(func.count(PinkSlip.id))
+            .where(PinkSlip.status == "ACTIVE")
+            .scalar_subquery(),
+            select(func.count(Appeal.id))
+            .where(Appeal.status == "Pending")
+            .scalar_subquery(),
+            select(func.count(ModerationKeyword.id))
+            .where(ModerationKeyword.isEnabled.is_(True))
+            .scalar_subquery(),
+        )
+    ).one()
     return {
         "pendingReports": report_counts.get(ReportStatus.PENDING, 0),
         "escalatedReports": report_counts.get(ReportStatus.ESCALATED, 0),
         "resolvedReports": report_counts.get(ReportStatus.RESOLVED, 0),
         "activeAdmins": staff_counts.get(UserRole.ADMIN, 0),
         "activeModerators": staff_counts.get(UserRole.MODERATOR, 0) + staff_counts.get(UserRole.COMMUNITY_MODERATOR, 0),
-        "pendingDisplayNameRequests": db.query(DisplayNameRequest)
-        .filter(DisplayNameRequest.status == "PENDING")
-        .count(),
-        "activePinkSlips": db.query(PinkSlip).filter(PinkSlip.status == "ACTIVE").count(),
-        "pendingAppeals": db.query(Appeal).filter(Appeal.status == "Pending").count(),
-        "dictionaryCount": db.query(ModerationKeyword).filter(ModerationKeyword.isEnabled.is_(True)).count(),
+        "pendingDisplayNameRequests": int(extra_counts[0] or 0),
+        "activePinkSlips": int(extra_counts[1] or 0),
+        "pendingAppeals": int(extra_counts[2] or 0),
+        "dictionaryCount": int(extra_counts[3] or 0),
         "recentActions": [
             {
                 "id": l.id,

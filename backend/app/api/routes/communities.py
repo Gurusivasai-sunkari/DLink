@@ -261,7 +261,7 @@ def list_communities(
     status_code=status.HTTP_201_CREATED,
     dependencies=[Depends(require_roles(UserRole.ADMIN, UserRole.SUPER_ADMIN))],
 )
-def create_community(
+async def create_community(
     body: CreateCommunityRequest,
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -311,14 +311,21 @@ def create_community(
     )
     db.commit()
     db.refresh(comm)
-    return {"community": _serialize_community_summary(comm, 0, None)}
+    payload = _serialize_community_summary(comm, 0, None)
+    if comm.isActive and not comm.isArchived:
+        await emit_realtime_event(
+            "community:created",
+            {"community": payload},
+            rooms=["campus:global"],
+        )
+    return {"community": payload}
 
 
 @router.patch(
     "/{community_id}",
     dependencies=[Depends(require_roles(UserRole.ADMIN, UserRole.SUPER_ADMIN))],
 )
-def update_community(
+async def update_community(
     community_id: str,
     body: UpdateCommunityRequest,
     auth: AuthPayload = Depends(get_current_user),
@@ -385,7 +392,13 @@ def update_community(
         .filter(CommunityMember.communityId == comm.id, CommunityMember.userId == auth.user_id)
         .first()
     )
-    return {"community": _serialize_community_summary(comm, member_count, my_m)}
+    summary = _serialize_community_summary(comm, member_count, my_m)
+    await emit_realtime_event(
+        "community:updated",
+        {"community": _serialize_community_summary(comm, member_count, None)},
+        rooms=["campus:global"],
+    )
+    return {"community": summary}
 
 
 @router.get("/{community_id}")
@@ -770,6 +783,7 @@ def list_community_messages(
                 "id": m.id,
                 "communityId": m.communityId,
                 "isAnonymous": m.isAnonymous,
+                "isOwnMessage": m.authorId == auth.user_id,
                 "author": None
                 if m.isAnonymous
                 else {"id": m.author.id, "displayName": m.author.displayName, "avatarId": m.author.avatarId},
@@ -864,6 +878,7 @@ async def send_community_message(
 
     return {
         "id": msg.id,
+        "isOwnMessage": True,
         "attachments": serialized_attachments,
         "heldForReview": decision.flagged,
     }
@@ -896,27 +911,31 @@ def react_community_message(
     return {"reactions": reactions}
 
 
-@router.delete(
-    "/{community_id}/messages/{message_id}",
-    dependencies=[
-        Depends(
-            require_roles(
-                UserRole.COMMUNITY_MODERATOR,
-                UserRole.MODERATOR,
-                UserRole.ADMIN,
-                UserRole.SUPER_ADMIN,
-            )
-        )
-    ],
-)
-def delete_community_message(
+@router.delete("/{community_id}/messages/{message_id}")
+async def delete_community_message(
     community_id: str,
     message_id: str,
     reason: str = Query(default="Inappropriate chat message", max_length=300),
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    if auth.role in {UserRole.COMMUNITY_MODERATOR, UserRole.MODERATOR}:
+    msg = (
+        db.query(CommunityMessage)
+        .filter(
+            CommunityMessage.id == message_id,
+            CommunityMessage.communityId == community_id,
+        )
+        .first()
+    )
+    if msg is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Message not found.")
+
+    is_author = msg.authorId == auth.user_id
+    if is_author:
+        _require_community_access(db, community_id, auth)
+    elif auth.role in {UserRole.ADMIN, UserRole.SUPER_ADMIN}:
+        pass
+    elif auth.role in {UserRole.COMMUNITY_MODERATOR, UserRole.MODERATOR}:
         mod_membership = (
             db.query(CommunityMember)
             .filter(
@@ -932,40 +951,42 @@ def delete_community_message(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Moderator privileges are restricted to explicitly assigned communities.",
             )
-
-    msg = (
-        db.query(CommunityMessage)
-        .filter(
-            CommunityMessage.id == message_id,
-            CommunityMessage.communityId == community_id,
+    else:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You can only delete your own messages.",
         )
-        .first()
-    )
-    if msg is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Message not found.")
 
-    clean_reason = clean_text(reason, max_length=300) or "Inappropriate chat message"
+    clean_reason = clean_text(reason, max_length=300) or (
+        "Deleted by author" if is_author else "Inappropriate chat message"
+    )
     msg.moderationStatus = ModerationStatus.REMOVED
     cleanup_ids = (
         prepare_media_cleanup(db, [msg.imageUrl], exclude_message_id=msg.id)
         if msg.imageUrl
         else []
     )
-    db.add(
-        AuditLog(
-            adminId=auth.user_id,
-            action="MESSAGE_REMOVED",
-            targetId=message_id,
-            details=f"Removed chat message in community {community_id}: {clean_reason}",
-            metadataJson={
-                "moderatorId": auth.user_id,
-                "communityId": community_id,
-                "messageId": message_id,
-                "reason": clean_reason,
-                "originalContentRef": (msg.text or "")[:160],
-            },
+    if not is_author:
+        db.add(
+            AuditLog(
+                adminId=auth.user_id,
+                action="MESSAGE_REMOVED",
+                targetId=message_id,
+                details=f"Removed chat message in community {community_id}: {clean_reason}",
+                metadataJson={
+                    "moderatorId": auth.user_id,
+                    "communityId": community_id,
+                    "messageId": message_id,
+                    "reason": clean_reason,
+                    "originalContentRef": (msg.text or "")[:160],
+                },
+            )
         )
-    )
     db.commit()
     execute_media_cleanup(db, cleanup_ids)
+    await emit_realtime_event(
+        "community:message:deleted",
+        {"communityId": community_id, "messageId": msg.id},
+        rooms=[f"community:{community_id}"],
+    )
     return {"ok": True}

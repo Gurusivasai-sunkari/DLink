@@ -101,6 +101,7 @@ export const PostDetailPage: React.FC<PostDetailPageProps> = ({
   const [replyText, setReplyText] = useState('');
   const [replyAnon, setReplyAnon] = useState(user.defaultAnonymous);
   const [replyImages, setReplyImages] = useState<PendingAttachmentItem[]>([]);
+  const [replyImageNotice, setReplyImageNotice] = useState<string | null>(null);
   const [replyingTo, setReplyingTo] = useState<{
     parentCommentId: string;
     replyToAuthor: string;
@@ -123,7 +124,7 @@ export const PostDetailPage: React.FC<PostDetailPageProps> = ({
     }, 280);
   }, [isExiting, onBack, prefersReducedMotion]);
 
-  const MAX_REPLY_IMAGES = 4;
+  const MAX_REPLY_IMAGES = 1;
   const isUploadingReplyImages = replyImages.some(
     (it) => it.status === 'compressing' || it.status === 'uploading'
   );
@@ -207,10 +208,22 @@ export const PostDetailPage: React.FC<PostDetailPageProps> = ({
   };
 
   const handleSelectReplyImages = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const remaining = Math.max(0, MAX_REPLY_IMAGES - replyImages.length);
-    const files = Array.from(e.target.files ?? []).slice(0, remaining);
+    const selectedFiles = Array.from(e.target.files ?? []);
     e.target.value = '';
-    if (!files.length) return;
+    if (!selectedFiles.length) return;
+
+    const remaining = Math.max(0, MAX_REPLY_IMAGES - replyImages.length);
+    if (remaining === 0) {
+      setReplyImageNotice('Only 1 image is allowed per reply.');
+      return;
+    }
+    if (selectedFiles.length > remaining) {
+      setReplyImageNotice('Only 1 image is allowed per reply. Extra images were ignored.');
+    } else {
+      setReplyImageNotice(null);
+    }
+
+    const files = selectedFiles.slice(0, remaining);
     const newItems: PendingAttachmentItem[] = files.map((file) => ({
       localId: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       file,
@@ -230,6 +243,7 @@ export const PostDetailPage: React.FC<PostDetailPageProps> = ({
     if (item.mediaId && isBackendConfigured() && authStorage.getToken()) {
       void apiClient.deleteMedia(item.mediaId).catch(() => {});
     }
+    setReplyImageNotice(null);
     setReplyImages((prev) => prev.filter((x) => x.localId !== item.localId));
   };
 
@@ -281,6 +295,7 @@ export const PostDetailPage: React.FC<PostDetailPageProps> = ({
         });
         setReplyText('');
         setReplyImages([]);
+        setReplyImageNotice(null);
         setReplyingTo(null);
         if (replyTextareaRef.current) {
           replyTextareaRef.current.style.height = 'auto';
@@ -529,9 +544,9 @@ export const PostDetailPage: React.FC<PostDetailPageProps> = ({
                   </button>
                 </div>
               )}
-              {replyImages.some((x) => x.status === 'error' && x.error) && (
+              {(replyImageNotice || replyImages.some((x) => x.status === 'error' && x.error)) && (
                 <p className="mb-2 rounded-xl border border-rose-200 bg-rose-50/90 px-3 py-1.5 text-[11px] text-rose-700">
-                  {replyImages.find((x) => x.status === 'error')?.error}
+                  {replyImages.find((x) => x.status === 'error')?.error || replyImageNotice}
                 </p>
               )}
 
@@ -663,7 +678,6 @@ export const PostDetailPage: React.FC<PostDetailPageProps> = ({
                     ref={replyImageInputRef}
                     type="file"
                     accept="image/jpeg,image/png,image/webp"
-                    multiple
                     disabled={isSubmittingReply || replyImages.length >= MAX_REPLY_IMAGES}
                     onChange={handleSelectReplyImages}
                     className="hidden"

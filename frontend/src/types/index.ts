@@ -117,6 +117,7 @@ export interface CommunityPost {
   communityName?: string;
   category: PostCategory;
   isAnonymous: boolean;
+  isOwnDoubt?: boolean;
   isArchived?: boolean;
   /** Only populated for authorized admin moderation or author's own edit check */
   realAuthorId?: string;
@@ -227,6 +228,7 @@ export interface CommunityMessage {
   communityId: string;
   author?: CommunityMessageAuthor;
   isAnonymous: boolean;
+  isOwnMessage?: boolean;
   text: string;
   imageUrl?: string;
   attachments?: MediaAttachmentItem[];
@@ -284,6 +286,7 @@ export interface CampusEvent {
 export interface DoubtAnswer {
   id: string;
   isAnonymous: boolean;
+  isOwnAnswer?: boolean;
   author?: PublicAuthor;
   content: string;
   timestamp: string;
@@ -332,6 +335,7 @@ export interface StudyDoubt {
   details: string;
   tags?: string[];
   isAnonymous: boolean;
+  isOwnDoubt?: boolean;
   isArchived?: boolean;
   authorId?: string;
   author?: PublicAuthor;

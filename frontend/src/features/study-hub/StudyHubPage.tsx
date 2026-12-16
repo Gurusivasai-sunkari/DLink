@@ -11,6 +11,7 @@ import {
   MoreHorizontal,
   Plus,
   Share2,
+  Trash2,
 } from 'lucide-react';
 import type {
   StudyCategory,
@@ -116,6 +117,8 @@ interface StudyHubPageProps {
   onUpvoteAnswer: (doubtId: string, answerId: string) => void;
   onMarkUsefulAnswer: (doubtId: string, answerId: string) => void;
   onToggleDoubtSolved: (doubtId: string) => void;
+  onDeleteDoubt?: (doubtId: string) => void;
+  onDeleteDoubtAnswer?: (doubtId: string, answerId: string) => void;
   onToggleSaveNote?: (noteId: string) => void;
   onDownloadNote?: (noteId: string) => void;
   onReportNote?: (note: StudyNote) => void;
@@ -138,6 +141,8 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
   onUpvoteAnswer,
   onMarkUsefulAnswer,
   onToggleDoubtSolved,
+  onDeleteDoubt,
+  onDeleteDoubtAnswer,
   onReportContent,
 }) => {
   const [activeTab, setActiveTab] = useState<StudyTab>(
@@ -459,21 +464,35 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
                         </button>
                         {openMenuId === menuKey && (
                           <div className="absolute right-0 top-full mt-1 w-36 rounded-xl border border-[#E7E3DC] bg-white p-1 shadow-lg z-20">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                handleReportItem(
-                                  'Post',
-                                  exp.id,
-                                  `${exp.title} (${exp.category})`,
-                                  exp.isAnonymous
-                                )
-                              }
-                              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-rose-600 hover:bg-rose-50"
-                            >
-                              <Flag className="h-3.5 w-3.5" />
-                              Report
-                            </button>
+                            {exp.author?.id === user.id ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setOpenMenuId(null);
+                                  setExperiences((prev) => prev.filter((item) => item.id !== exp.id));
+                                }}
+                                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-rose-600 hover:bg-rose-50 cursor-pointer"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                                Delete
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleReportItem(
+                                    'Post',
+                                    exp.id,
+                                    `${exp.title} (${exp.category})`,
+                                    exp.isAnonymous
+                                  )
+                                }
+                                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-rose-600 hover:bg-rose-50 cursor-pointer"
+                              >
+                                <Flag className="h-3.5 w-3.5" />
+                                Report
+                              </button>
+                            )}
                           </div>
                         )}
                       </div>
@@ -585,8 +604,9 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
             filteredDoubts.map((doubt) => {
               const expanded = expandedDoubtId === doubt.id;
               const isDoubtAuthor = Boolean(
-                (doubt.authorId && doubt.authorId === user.id) ||
-                  (doubt.author?.id && doubt.author.id === user.id)
+                doubt.isOwnDoubt ||
+                  (doubt.authorId && doubt.authorId === user.id) ||
+                  (!doubt.isAnonymous && doubt.author?.id === user.id)
               );
               const menuKey = `doubt-${doubt.id}`;
               const sortedAnswers = [...doubt.answers].sort((a, b) => {
@@ -642,21 +662,37 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
                       </button>
                       {openMenuId === menuKey && (
                         <div className="absolute right-0 top-full mt-1 w-36 rounded-xl border border-[#E7E3DC] bg-white p-1 shadow-lg z-20">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              handleReportItem(
-                                'Post',
-                                doubt.id,
-                                doubt.title,
-                                doubt.isAnonymous
-                              )
-                            }
-                            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-rose-600 hover:bg-rose-50"
-                          >
-                            <Flag className="h-3.5 w-3.5" />
-                            Report
-                          </button>
+                          {isDoubtAuthor ? (
+                            onDeleteDoubt && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setOpenMenuId(null);
+                                  onDeleteDoubt(doubt.id);
+                                }}
+                                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-rose-600 hover:bg-rose-50 cursor-pointer"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                                Delete
+                              </button>
+                            )
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleReportItem(
+                                  'Post',
+                                  doubt.id,
+                                  doubt.title,
+                                  doubt.isAnonymous
+                                )
+                              }
+                              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-rose-600 hover:bg-rose-50 cursor-pointer"
+                            >
+                              <Flag className="h-3.5 w-3.5" />
+                              Report
+                            </button>
+                          )}
                         </div>
                       )}
                     </div>
@@ -789,21 +825,37 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
                                 </button>
                                 {openMenuId === ansMenuKey && (
                                   <div className="absolute right-0 top-full mt-1 w-32 rounded-xl border border-[#E7E3DC] bg-white p-1 shadow-lg z-20">
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        handleReportItem(
-                                          'Comment',
-                                          ans.id,
-                                          ans.content.slice(0, 100),
-                                          ans.isAnonymous
-                                        )
-                                      }
-                                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-rose-600 hover:bg-rose-50"
-                                    >
-                                      <Flag className="h-3.5 w-3.5" />
-                                      Report
-                                    </button>
+                                    {Boolean(ans.isOwnAnswer || (!ans.isAnonymous && ans.author?.id === user.id)) ? (
+                                      onDeleteDoubtAnswer && (
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setOpenMenuId(null);
+                                            onDeleteDoubtAnswer(doubt.id, ans.id);
+                                          }}
+                                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-rose-600 hover:bg-rose-50 cursor-pointer"
+                                        >
+                                          <Trash2 className="h-3.5 w-3.5" />
+                                          Delete
+                                        </button>
+                                      )
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          handleReportItem(
+                                            'Comment',
+                                            ans.id,
+                                            ans.content.slice(0, 100),
+                                            ans.isAnonymous
+                                          )
+                                        }
+                                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-rose-600 hover:bg-rose-50 cursor-pointer"
+                                      >
+                                        <Flag className="h-3.5 w-3.5" />
+                                        Report
+                                      </button>
+                                    )}
                                   </div>
                                 )}
                               </div>

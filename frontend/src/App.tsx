@@ -971,6 +971,40 @@ export function App() {
           .then((res) => setDoubts(res.doubts.map(mapBackendDoubt)))
           .catch(() => {});
       }),
+      realtimeClient.subscribe<{ community: any }>('community:created', (ev) => {
+        if (!isMountedRef.current || !ev?.community?.id) return;
+        const mapped = mapBackendCommunity(ev.community);
+        setCommunities((prev) =>
+          prev.some((c) => c.id === mapped.id)
+            ? prev.map((c) => (c.id === mapped.id ? { ...c, ...mapped, isJoined: c.isJoined } : c))
+            : [mapped, ...prev]
+        );
+      }),
+      realtimeClient.subscribe<{ community: any }>('community:updated', (ev) => {
+        if (!isMountedRef.current || !ev?.community?.id) return;
+        const raw = ev.community;
+        if (raw.isActive === false || raw.isArchived === true) {
+          setCommunities((prev) => prev.filter((c) => c.id !== raw.id));
+          return;
+        }
+        const mapped = mapBackendCommunity(raw);
+        setCommunities((prev) =>
+          prev.some((c) => c.id === mapped.id)
+            ? prev.map((c) => (c.id === mapped.id ? { ...c, ...mapped, isJoined: c.isJoined } : c))
+            : [mapped, ...prev]
+        );
+      }),
+      realtimeClient.subscribe<{ communityId: string; messageId: string }>(
+        'community:message:deleted',
+        (ev) => {
+          if (!isMountedRef.current || !ev?.messageId) return;
+          setCommunityMessages((prev) =>
+            prev.map((m) =>
+              m.id === ev.messageId ? { ...m, moderationStatus: 'removed' } : m
+            )
+          );
+        }
+      ),
       realtimeClient.subscribe('study:note_created', () => {
         if (!isMountedRef.current || !hasBackendAuth()) return;
         void apiClient
@@ -1027,6 +1061,14 @@ export function App() {
               .then((res) => {
                 if (isMountedRef.current) {
                   setNotifications(res.notifications.map(mapBackendNotification));
+                }
+              })
+              .catch(() => undefined);
+            void apiClient
+              .listCommunities()
+              .then((res) => {
+                if (isMountedRef.current) {
+                  setCommunities(res.communities.map(mapBackendCommunity));
                 }
               })
               .catch(() => undefined);
@@ -2579,6 +2621,7 @@ export function App() {
               avatarId: user.avatarId ?? null,
             },
         isAnonymous,
+        isOwnMessage: true,
         text,
         imageUrl,
         attachments: attachments && attachments.length > 0 ? attachments : undefined,
@@ -3306,14 +3349,30 @@ export function App() {
             onReportCommunityMessage={handleReportCommunityMessage}
             onDeleteCommunityMessage={(msgId) => {
               const target = communityMessages.find((m) => m.id === msgId);
+              if (!target) return;
+              const prevMessages = communityMessages;
+              const isOwn = Boolean(
+                target.isOwnMessage || (!target.isAnonymous && target.author?.id === user.id)
+              );
               setCommunityMessages((prev) =>
                 prev.map((m) => (m.id === msgId ? { ...m, moderationStatus: 'removed' } : m))
               );
-              if (hasBackendAuth() && target) {
-                apiClient.deleteCommunityMessage(target.communityId, msgId).catch(() => {});
+              if (hasBackendAuth()) {
+                apiClient
+                  .deleteCommunityMessage(target.communityId, msgId)
+                  .then(() => {
+                    if (!isOwn) {
+                      appendAuditLog('MESSAGE_REMOVED', msgId, 'Removed community chat message');
+                    }
+                    showToast(isOwn ? 'Message deleted' : 'Message removed by moderator', isOwn ? 'info' : 'warning');
+                  })
+                  .catch((err) => {
+                    setCommunityMessages(prevMessages);
+                    showToast(err instanceof Error ? err.message : 'Unable to delete message', 'warning');
+                  });
+                return;
               }
-              appendAuditLog('MESSAGE_REMOVED', msgId, 'Removed community chat message');
-              showToast('Message removed by moderator', 'warning');
+              showToast(isOwn ? 'Message deleted' : 'Message removed by moderator', isOwn ? 'info' : 'warning');
             }}
             onAdminModeratePost={handleAdminModeratePost}
             onOpenComposer={openComposer}
@@ -3354,7 +3413,8 @@ export function App() {
                     isAnonymous: d.isAnonymous,
                   })
                   .then((res) => {
-                    setDoubts((prev) => [mapBackendDoubt(res.doubt), ...prev]);
+                    const mapped = mapBackendDoubt(res.doubt);
+                    setDoubts((prev) => [{ ...mapped, isOwnDoubt: true }, ...prev]);
                     showToast(d.isAnonymous ? 'Doubt posted anonymously!' : 'Doubt posted!');
                   })
                   .catch((err) => showToast(err instanceof Error ? err.message : 'Failed to post doubt', 'warning'));
@@ -3379,6 +3439,7 @@ export function App() {
                                 {
                                   id: a.id,
                                   isAnonymous,
+                                  isOwnAnswer: true,
                                   author: isAnonymous
                                     ? undefined
                                     : {
@@ -3514,6 +3575,42 @@ export function App() {
             setDoubts((prev) =>
               prev.map((d) => (d.id === doubtId ? { ...d, solved: !d.solved } : d))
             );
+          }}
+          onDeleteDoubt={(doubtId) => {
+            const prevDoubts = doubts;
+            setDoubts((prev) => prev.filter((d) => d.id !== doubtId));
+            if (hasBackendAuth()) {
+              apiClient
+                .deleteDoubt(doubtId)
+                .then(() => showToast('Doubt deleted'))
+                .catch((err) => {
+                  setDoubts(prevDoubts);
+                  showToast(err instanceof Error ? err.message : 'Failed to delete doubt', 'warning');
+                });
+              return;
+            }
+            showToast('Doubt deleted');
+          }}
+          onDeleteDoubtAnswer={(doubtId, answerId) => {
+            const prevDoubts = doubts;
+            setDoubts((prev) =>
+              prev.map((d) =>
+                d.id === doubtId
+                  ? { ...d, answers: d.answers.filter((a) => a.id !== answerId) }
+                  : d
+              )
+            );
+            if (hasBackendAuth()) {
+              apiClient
+                .deleteDoubtAnswer(doubtId, answerId)
+                .then(() => showToast('Answer deleted'))
+                .catch((err) => {
+                  setDoubts(prevDoubts);
+                  showToast(err instanceof Error ? err.message : 'Failed to delete answer', 'warning');
+                });
+              return;
+            }
+            showToast('Answer deleted');
           }}
           onToggleSaveNote={(noteId) => {
             setNotes((prev) =>
@@ -3707,6 +3804,8 @@ export function App() {
           posts={visiblePosts}
           notes={notes}
           onToggleLike={handleToggleLike}
+          onReactPost={handleReactPost}
+          onOpenPostDetail={openPostDetail}
           onToggleBookmark={handleToggleBookmark}
           onShare={handleSharePost}
           onVotePoll={handleVotePoll}
@@ -3741,6 +3840,8 @@ export function App() {
           isBackendAuth={hasBackendAuth()}
           onUpdateProfile={(next) => persistProfileUpdate(next, 'Profile updated')}
           onToggleLike={handleToggleLike}
+          onReactPost={handleReactPost}
+          onOpenPostDetail={openPostDetail}
           onToggleBookmark={handleToggleBookmark}
           onToggleArchivePost={handleToggleArchivePost}
           onDeletePost={handleDeletePost}

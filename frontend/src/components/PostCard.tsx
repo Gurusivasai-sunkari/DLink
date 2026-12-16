@@ -466,7 +466,7 @@ const CommentNode: React.FC<CommentNodeProps> = ({
 
         {showCommentAttachments && comment.attachments && comment.attachments.length > 0 && (
           <MediaGallery
-            attachments={comment.attachments}
+            attachments={comment.attachments.slice(0, 1)}
             altPrefix="Reply attachment"
             compact
             disableLightbox
@@ -586,7 +586,7 @@ const CommentNode: React.FC<CommentNodeProps> = ({
               items={replyAttachments}
               onChange={onSetReplyAttachments}
               purpose="reply_image"
-              maxItems={4}
+              maxItems={1}
               compact
               label="Image"
               disabled={isSubmittingReply}
@@ -964,8 +964,8 @@ export const PostCard: React.FC<PostCardProps> = ({
         isConfession
           ? 'relative overflow-visible p-4 sm:p-5 transition-all duration-200'
           : hideInlineCommentComposer
-            ? 'rounded-2xl border border-[#E7E3DC] bg-[#F5F2EC] p-4 sm:p-5'
-            : 'rounded-2xl border border-[#E7E3DC] bg-[#F5F2EC] p-3.5 sm:p-4 transition-colors duration-150 hover:border-[#D6D0C5]',
+            ? 'rounded-2xl border border-black/[0.06] bg-[#FCFBF9] p-4 sm:p-5 shadow-[0_2px_10px_rgba(0,0,0,0.03)]'
+            : 'rounded-2xl border border-black/[0.06] bg-[#FCFBF9] p-3.5 sm:p-4 shadow-[0_2px_10px_rgba(0,0,0,0.03)] transition-colors duration-150 hover:border-black/[0.12]',
         cardCanOpenDetail && 'cursor-pointer'
       )}
     >
@@ -1921,7 +1921,7 @@ export const PostCard: React.FC<PostCardProps> = ({
                   items={commentAttachments}
                   onChange={setCommentAttachments}
                   purpose="reply_image"
-                  maxItems={4}
+                  maxItems={1}
                   compact
                   label="Image"
                   disabled={isSubmittingComment}

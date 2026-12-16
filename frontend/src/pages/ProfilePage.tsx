@@ -37,6 +37,8 @@ interface ProfilePageProps {
   isBackendAuth?: boolean;
   onUpdateProfile: (next: UserProfile) => void | Promise<boolean>;
   onToggleLike: (postId: string) => void;
+  onReactPost?: (postId: string, type: import('../types').ReactionType) => void;
+  onOpenPostDetail?: (postId: string) => void;
   onToggleBookmark: (postId: string) => void;
   onToggleArchivePost?: (postId: string) => void;
   onDeletePost?: (postId: string) => void;
@@ -126,6 +128,8 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
   isBackendAuth = false,
   onUpdateProfile,
   onToggleLike,
+  onReactPost,
+  onOpenPostDetail,
   onToggleBookmark,
   onToggleArchivePost,
   onDeletePost,
@@ -479,6 +483,9 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                   currentUserDisplayName={user.displayName}
                   defaultAnonymous={user.defaultAnonymous}
                   onToggleLike={onToggleLike}
+                  onReactPost={onReactPost}
+                  onOpenDetail={onOpenPostDetail}
+                  isFeedPreview={true}
                   onToggleBookmark={onToggleBookmark}
                   onShare={onShare}
                   onVotePoll={onVotePoll}
@@ -787,6 +794,9 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                   currentUserDisplayName={user.displayName}
                   defaultAnonymous={user.defaultAnonymous}
                   onToggleLike={onToggleLike}
+                  onReactPost={onReactPost}
+                  onOpenDetail={onOpenPostDetail}
+                  isFeedPreview={true}
                   onToggleBookmark={onToggleBookmark}
                   onShare={onShare}
                   onVotePoll={onVotePoll}
@@ -839,6 +849,9 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                   currentUserDisplayName={user.displayName}
                   defaultAnonymous={user.defaultAnonymous}
                   onToggleLike={onToggleLike}
+                  onReactPost={onReactPost}
+                  onOpenDetail={onOpenPostDetail}
+                  isFeedPreview={true}
                   onToggleBookmark={onToggleBookmark}
                   onShare={onShare}
                   onVotePoll={onVotePoll}
@@ -889,6 +902,9 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                 currentUserDisplayName={user.displayName}
                 defaultAnonymous={user.defaultAnonymous}
                 onToggleLike={onToggleLike}
+                onReactPost={onReactPost}
+                onOpenDetail={onOpenPostDetail}
+                isFeedPreview={true}
                 onToggleBookmark={onToggleBookmark}
                 onShare={onShare}
                 onVotePoll={onVotePoll}

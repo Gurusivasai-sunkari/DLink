@@ -162,6 +162,7 @@ export function mapBackendMessage(raw: any): CommunityMessage {
     id: raw.id,
     communityId: raw.communityId,
     isAnonymous: Boolean(raw.isAnonymous),
+    isOwnMessage: typeof raw.isOwnMessage === 'boolean' ? raw.isOwnMessage : undefined,
     author: raw.isAnonymous || !raw.author
       ? undefined
       : {
@@ -194,6 +195,7 @@ export function mapBackendDoubt(raw: any): StudyDoubt {
     title: raw.title,
     details: raw.details,
     isAnonymous: Boolean(raw.isAnonymous),
+    isOwnDoubt: typeof raw.isOwnDoubt === 'boolean' ? raw.isOwnDoubt : undefined,
     isArchived: Boolean(raw.isArchived),
     authorId: raw.authorId || raw.author?.id || undefined,
     author: raw.isAnonymous ? undefined : mapAuthor(raw.author),
@@ -203,6 +205,7 @@ export function mapBackendDoubt(raw: any): StudyDoubt {
       ? raw.answers.map((a: any) => ({
           id: a.id,
           isAnonymous: Boolean(a.isAnonymous),
+          isOwnAnswer: typeof a.isOwnAnswer === 'boolean' ? a.isOwnAnswer : undefined,
           author: a.isAnonymous ? undefined : mapAuthor(a.author),
           content: a.content,
           timestamp: formatTimeLabel(a.createdAt),

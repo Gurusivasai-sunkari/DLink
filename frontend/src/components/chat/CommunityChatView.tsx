@@ -221,7 +221,9 @@ const CommunityMessagePanel: React.FC<CommunityMessagePanelProps> = memo(
             </div>
           ) : (
             messages.map((msg, idx) => {
-              const isMine = msg.author?.id === userId && !msg.isAnonymous;
+              const isMine = Boolean(
+                msg.isOwnMessage || (!msg.isAnonymous && msg.author?.id === userId)
+              );
               const prev = idx > 0 ? messages[idx - 1] : null;
               const isGroupedWithPrev = Boolean(
                 prev &&
@@ -661,7 +663,7 @@ export const CommunityChatView: React.FC<CommunityChatViewProps> = ({
         </div>
 
         {/* Bottom Composer Docked Above the Switcher */}
-        <div className="relative z-20 shrink-0 border-t border-black/[0.06] bg-white/95">
+        <div className="relative z-20 shrink-0 px-2.5 py-2 bg-transparent">
           <div className="mx-auto w-full max-w-3xl">
             {!community.isJoined ? (
               <div className="flex flex-col items-center justify-between gap-3 bg-[#FAF9F6] p-4 sm:flex-row">

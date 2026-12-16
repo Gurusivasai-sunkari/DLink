@@ -9,6 +9,8 @@ interface SavedPageProps {
   posts: CommunityPost[];
   notes: StudyNote[];
   onToggleLike: (postId: string) => void;
+  onReactPost?: (postId: string, type: import('../types').ReactionType) => void;
+  onOpenPostDetail?: (postId: string) => void;
   onToggleBookmark: (postId: string) => void;
   onShare: (postId: string) => void;
   onVotePoll: (postId: string, optionId: string) => void;
@@ -41,6 +43,8 @@ export const SavedPage: React.FC<SavedPageProps> = ({
   posts,
   notes,
   onToggleLike,
+  onReactPost,
+  onOpenPostDetail,
   onToggleBookmark,
   onShare,
   onVotePoll,
@@ -110,6 +114,9 @@ export const SavedPage: React.FC<SavedPageProps> = ({
                 currentUserDisplayName={user.displayName}
                 defaultAnonymous={user.defaultAnonymous}
                 onToggleLike={onToggleLike}
+                onReactPost={onReactPost}
+                onOpenDetail={onOpenPostDetail}
+                isFeedPreview={true}
                 onToggleBookmark={onToggleBookmark}
                 onShare={onShare}
                 onVotePoll={onVotePoll}

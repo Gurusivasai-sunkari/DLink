@@ -215,7 +215,7 @@ const ChatComposerInner: React.FC<ChatComposerProps> = ({
   return (
     <form
       onSubmit={handleSubmit}
-      className="shrink-0 space-y-2 border-t border-[#E7E3DC] bg-white px-3.5 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
+      className="shrink-0 space-y-2 rounded-[28px] border border-black/10 bg-white/75 px-3 py-2 shadow-[0_8px_32px_rgba(0,0,0,0.08)] backdrop-blur-xl transition-all duration-200"
     >
       <AnimatePresence initial={false}>
         {replyTarget && (
