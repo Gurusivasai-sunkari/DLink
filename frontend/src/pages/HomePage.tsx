@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { motion, useReducedMotion } from 'framer-motion';
 import { Plus } from 'lucide-react';
 import type {
   CommunityPost,
@@ -9,7 +10,11 @@ import type {
   UserProfile,
 } from '../types';
 import { isAdminRole } from '../features/auth/roleAccess';
-import { PostCard } from '../components/PostCard';
+import {
+  PostCard,
+  playConfessionSound,
+  spawnRomanticBurst,
+} from '../components/PostCard';
 import { HaveFunWidget } from '../components/HaveFunWidget';
 import { useSharedNavVisible } from '../layouts/AppLayout';
 import { cn } from '../utils/cn';
@@ -20,7 +25,7 @@ const FEED_FILTERS: { id: FeedFilter; label: string }[] = [
   { id: 'for_you', label: 'For You' },
   { id: 'latest', label: 'Latest' },
   { id: 'opinions', label: 'Opinions' },
-  { id: 'confessions', label: 'Confessions' },
+  { id: 'confessions', label: '💝 Confessions' },
 ];
 
 interface HomePageProps {
@@ -138,38 +143,81 @@ export const HomePage: React.FC<HomePageProps> = ({
     return [...filtered].sort((a, b) => b.createdAtMs - a.createdAtMs);
   }, [posts, isAdmin, feedFilter, activeTag]);
 
+  const prefersReducedMotion = useReducedMotion();
+
   return (
     <div className="space-y-4 pb-20">
-      {/* Official Full-Width Underline Tab Bar (4 Focused Tabs) */}
+      {/* Compact Dark Sliding Pill/Bubble Toggle (4 Focused Tabs) */}
       <nav
         aria-label="Home feed filters"
         className={cn(
-          'sticky top-14 z-20 overflow-hidden rounded-t-2xl border-b border-slate-100 bg-white/90 px-1 backdrop-blur-md will-change-transform transition-transform duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none',
+          'sticky top-14 z-20 py-1 will-change-transform transition-transform duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none',
           isNavVisible ? 'translate-y-0' : '-translate-y-14'
         )}
       >
-        <div className="grid grid-cols-4">
-          {FEED_FILTERS.map((tab) => {
-            const active = feedFilter === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => {
-                  setFeedFilter(tab.id);
-                  onFilterChange?.(tab.id);
-                }}
-                className={cn(
-                  'relative border-b-2 px-1 py-3 text-center text-[11px] sm:text-sm font-semibold truncate transition-colors cursor-pointer',
-                  active
-                    ? 'border-[#6366F1] text-[#0F172A]'
-                    : 'border-transparent text-[#64748B] hover:text-[#0F172A]'
-                )}
-              >
-                {tab.label}
-              </button>
-            );
-          })}
+        <div className="relative flex justify-center">
+          <div
+            role="tablist"
+            aria-label="Home feed filters"
+            className="relative flex w-full max-w-full sm:w-auto items-center gap-1 overflow-x-auto whitespace-nowrap no-scrollbar rounded-full border border-black/[0.08] bg-[#F5F3EE] p-1"
+          >
+            {FEED_FILTERS.map((tab) => {
+              const active = feedFilter === tab.id;
+              const isConfessionsTab = tab.id === 'confessions';
+              return (
+                <button
+                  key={tab.id}
+                  role="tab"
+                  type="button"
+                  aria-selected={active}
+                  onClick={(e) => {
+                    setFeedFilter(tab.id);
+                    onFilterChange?.(tab.id);
+                    if (isConfessionsTab) {
+                      spawnRomanticBurst(
+                        e,
+                        ['🌸', '🌺', '🌷', '🌹', '💮', '✨'],
+                        22
+                      );
+                      void playConfessionSound('tab');
+                    }
+                  }}
+                  className={cn(
+                    'relative z-10 shrink-0 rounded-full px-3.5 sm:px-4 py-1.5 text-xs sm:text-[13px] transition-colors cursor-pointer whitespace-nowrap',
+                    active
+                      ? 'text-white font-bold'
+                      : 'text-[#52525B] font-semibold hover:text-[#18181B]'
+                  )}
+                >
+                  {active && (
+                    <motion.span
+                      layoutId="home-feed-segment"
+                      transition={
+                        prefersReducedMotion
+                          ? { duration: 0 }
+                          : { type: 'spring', stiffness: 460, damping: 34 }
+                      }
+                      style={
+                        isConfessionsTab
+                          ? {
+                              background:
+                                'linear-gradient(135deg, #FF3E6C 0%, #FF758F 100%)',
+                              boxShadow:
+                                '0 8px 24px -4px rgba(255, 62, 108, 0.55)',
+                            }
+                          : undefined
+                      }
+                      className={cn(
+                        'absolute inset-0 -z-10 rounded-full',
+                        !isConfessionsTab && 'bg-[#20211F] shadow-xs'
+                      )}
+                    />
+                  )}
+                  <span>{tab.label}</span>
+                </button>
+              );
+            })}
+          </div>
         </div>
       </nav>
 
@@ -247,7 +295,7 @@ export const HomePage: React.FC<HomePageProps> = ({
               type="button"
               onClick={() => onOpenComposer()}
               disabled={user.isSuspended}
-              className="mt-4 inline-flex items-center gap-1.5 rounded-xl bg-[#2563EB] px-4 py-2 text-xs font-semibold text-white transition hover:bg-[#1D4ED8] disabled:opacity-40"
+              className="mt-4 inline-flex items-center gap-1.5 rounded-xl bg-[#20211F] px-4 py-2 text-xs font-semibold text-white transition hover:bg-[#333532] disabled:opacity-40 cursor-pointer"
             >
               <Plus className="h-3.5 w-3.5" />
               Create Post
@@ -304,7 +352,7 @@ export const HomePage: React.FC<HomePageProps> = ({
         disabled={user.isSuspended}
         aria-label="Create new post"
         title={user.isSuspended ? 'Account suspended from posting' : 'Create new post'}
-        className="fixed bottom-20 right-4 lg:bottom-8 lg:right-8 z-30 flex h-14 w-14 items-center justify-center rounded-full bg-gradient-to-r from-[#6366F1] to-[#7C3AED] text-white shadow-[0_10px_25px_-5px_rgba(99,102,241,0.5)] hover:opacity-95 disabled:opacity-40 transition-all duration-200 active:scale-[0.98] cursor-pointer"
+        className="fixed bottom-20 right-4 lg:bottom-8 lg:right-8 z-30 flex h-14 w-14 items-center justify-center rounded-full bg-[#20211F] text-white shadow-lg hover:bg-[#333532] hover:scale-105 disabled:opacity-40 transition-all duration-200 active:scale-95 cursor-pointer"
       >
         <Plus className="h-6 w-6 stroke-[2.4]" />
       </button>

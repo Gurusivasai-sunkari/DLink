@@ -436,25 +436,25 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
                   type="button"
                   onClick={() => handleNavClick(item.id)}
                   className={cn(
-                    'relative flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium transition-all duration-200 active:scale-[0.98]',
+                    'relative flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm transition-all duration-200 active:scale-[0.98]',
                     active
-                      ? 'text-[#6366F1] font-semibold'
-                      : 'text-[#475569] hover:bg-white/80 hover:text-[#0F172A]'
+                      ? 'text-[#20211F] font-bold'
+                      : 'text-[#77766F] font-medium hover:bg-white/80 hover:text-[#20211F]'
                   )}
                 >
                   {active && (
                     <motion.span
                       layoutId="desktop-nav-active"
-                      className="absolute inset-0 rounded-xl border border-slate-100 bg-white/95 backdrop-blur-md shadow-[0_4px_20px_-4px_rgba(99,102,241,0.08)]"
+                      className="absolute inset-0 rounded-xl border border-slate-100 bg-white/95 backdrop-blur-md shadow-xs"
                       transition={{ type: 'spring', stiffness: 380, damping: 30 }}
                     />
                   )}
                   <Icon
                     className={cn(
                       'relative z-10 h-[18px] w-[18px] shrink-0',
-                      active ? 'text-[#6366F1]' : 'text-[#64748B]'
+                      active ? 'text-[#20211F]' : 'text-[#77766F]'
                     )}
-                    strokeWidth={active ? 2.2 : 1.9}
+                    strokeWidth={active ? 2.4 : 1.9}
                   />
                   <span className="relative z-10 truncate">{item.label}</span>
                   {isFunZone && funZoneBadgeText && (
@@ -480,18 +480,24 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
                     type="button"
                     onClick={() => handleNavClick(item.id)}
                     className={cn(
-                      'flex w-full items-center justify-between rounded-xl px-3.5 py-2 text-xs font-medium transition',
+                      'flex w-full items-center justify-between rounded-xl px-3.5 py-2 text-xs transition',
                       active
-                        ? 'bg-white/95 border border-slate-100 text-[#6366F1] font-semibold shadow-xs'
-                        : 'text-[#475569] hover:bg-white/80 hover:text-[#0F172A]'
+                        ? 'bg-white/95 border border-slate-100 text-[#20211F] font-bold shadow-xs'
+                        : 'text-[#77766F] font-medium hover:bg-white/80 hover:text-[#20211F]'
                     )}
                   >
                     <span className="flex items-center gap-3">
-                      <Icon className="h-4 w-4 shrink-0" />
+                      <Icon
+                        className={cn(
+                          'h-4 w-4 shrink-0',
+                          active ? 'text-[#20211F]' : 'text-[#77766F]'
+                        )}
+                        strokeWidth={active ? 2.4 : 1.9}
+                      />
                       <span>{item.label}</span>
                     </span>
                     {item.id === 'saved' && savedCount > 0 && (
-                      <span className="rounded-full bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-[#6366F1]">
+                      <span className="rounded-full bg-[#F5F2EC] px-1.5 py-0.5 text-[10px] font-bold text-[#20211F]">
                         {savedCount}
                       </span>
                     )}
@@ -534,21 +540,21 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
                 type="button"
                 onClick={() => handleNavClick(item.id)}
                 className={cn(
-                  'relative flex flex-col items-center justify-center gap-1 rounded-xl text-[11px] font-medium transition active:scale-95',
-                  active ? 'text-[#6366F1] font-semibold' : 'text-[#64748B]'
+                  'relative flex flex-col items-center justify-center gap-1 rounded-xl text-[11px] transition active:scale-95',
+                  active ? 'text-[#20211F] font-bold' : 'text-[#77766F] font-medium'
                 )}
               >
                 {active && (
                   <motion.span
                     layoutId="mobile-nav-pill"
-                    className="absolute top-1 h-1 w-8 rounded-full bg-gradient-to-r from-[#6366F1] to-[#7C3AED]"
+                    className="absolute top-1 h-1 w-8 rounded-full bg-[#20211F]"
                     transition={{ type: 'spring', stiffness: 420, damping: 32 }}
                   />
                 )}
                 <span className="relative inline-flex items-center justify-center">
                   <Icon
-                    className={cn('h-5 w-5', active && 'text-[#6366F1]')}
-                    strokeWidth={active ? 2.3 : 1.85}
+                    className={cn('h-5 w-5', active ? 'text-[#20211F]' : 'text-[#77766F]')}
+                    strokeWidth={active ? 2.4 : 1.85}
                   />
                   {isFunZone && funZoneBadgeText && (
                     <span className="absolute -right-3 -top-1.5 bg-[#FF5A36] text-white text-[10px] font-bold px-1.5 py-0.5 rounded-full leading-none shadow-sm ring-2 ring-white">

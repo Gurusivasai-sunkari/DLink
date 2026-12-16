@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { motion } from 'framer-motion';
 import {
   Bookmark,
   Check,
@@ -7,6 +8,7 @@ import {
   CornerDownRight,
   Edit3,
   Heart,
+  Lock,
   MessageCircle,
   MoreHorizontal,
   Send,
@@ -31,6 +33,245 @@ import {
 } from '../features/anonymous-system/IdentityBadge';
 import { CAMPUS_REACTIONS, getReactionDef } from '../utils/reactions';
 import { cn } from '../utils/cn';
+
+let sharedAudioCtx: AudioContext | null = null;
+function getAudioContext(): AudioContext | null {
+  if (typeof window === 'undefined') return null;
+  const Ctor =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext?: typeof AudioContext })
+      .webkitAudioContext;
+  if (!Ctor) return null;
+  if (!sharedAudioCtx) {
+    sharedAudioCtx = new Ctor();
+  }
+  return sharedAudioCtx;
+}
+
+interface SoundProfile {
+  notes: number[];
+  gap: number;
+  duration: number;
+  volume: number;
+  wave?: OscillatorType;
+}
+
+const SOUND_2: SoundProfile = {
+  notes: [659.25, 830.61, 987.77, 1318.51],
+  gap: 0.09,
+  duration: 0.85,
+  volume: 0.25,
+};
+
+const SOUND_7: SoundProfile = {
+  notes: [987.77, 1174.66, 1318.51, 1567.98, 1760, 2093],
+  gap: 0.05,
+  duration: 0.75,
+  volume: 0.18,
+};
+
+const SOUND_13: SoundProfile = {
+  notes: [587.33, 880.0, 1174.66, 1479.98],
+  gap: 0.075,
+  duration: 0.95,
+  volume: 0.24,
+};
+
+const SOUND_17: SoundProfile = {
+  notes: [1174.66, 1396.91, 1760, 2093, 2349.32],
+  gap: 0.04,
+  duration: 0.75,
+  volume: 0.18,
+};
+
+const SOUND_21: SoundProfile = {
+  notes: [329.63, 415.3, 493.88, 659.25, 830.61],
+  gap: 0.035,
+  duration: 1.3,
+  volume: 0.23,
+};
+
+const SOUND_23: SoundProfile = {
+  notes: [440, 554.37, 659.25, 880, 1108.73, 1318.51],
+  gap: 0.05,
+  duration: 0.95,
+  volume: 0.24,
+  wave: 'triangle',
+};
+
+const SOUND_24: SoundProfile = {
+  notes: [1046.5, 1318.51, 1567.98],
+  gap: 0.055,
+  duration: 0.7,
+  volume: 0.24,
+  wave: 'sine',
+};
+
+const SOUND_25: SoundProfile = {
+  notes: [1318.51, 1174.66, 1567.98, 1760, 2093],
+  gap: 0.06,
+  duration: 0.85,
+  volume: 0.2,
+  wave: 'sine',
+};
+
+const SOUND_26: SoundProfile = {
+  notes: [392, 493.88, 587.33, 783.99, 987.77],
+  gap: 0.065,
+  duration: 1.0,
+  volume: 0.25,
+  wave: 'triangle',
+};
+
+const SOUND_27: SoundProfile = {
+  notes: [523.25, 659.25, 783.99, 987.77, 1318.51],
+  gap: 0.055,
+  duration: 1.1,
+  volume: 0.23,
+  wave: 'sine',
+};
+
+const LIKE_SOUNDS: SoundProfile[] = [
+  SOUND_2,
+  SOUND_7,
+  SOUND_13,
+  SOUND_17,
+  SOUND_21,
+  SOUND_23,
+  SOUND_24,
+  SOUND_25,
+  SOUND_26,
+  SOUND_27,
+];
+
+export async function playConfessionSound(
+  type: 'tab' | 'reveal' | 'like' | 'emoji' | 'rose'
+): Promise<void> {
+  try {
+    const audioCtx = getAudioContext();
+    if (!audioCtx) return;
+    await audioCtx.resume();
+
+    let profile: SoundProfile;
+    if (type === 'tab') {
+      profile = SOUND_7;
+    } else if (type === 'reveal') {
+      profile = SOUND_2;
+    } else if (type === 'like') {
+      profile = LIKE_SOUNDS[Math.floor(Math.random() * LIKE_SOUNDS.length)];
+    } else if (type === 'emoji') {
+      profile = SOUND_17;
+    } else {
+      profile = SOUND_21;
+    }
+
+    const now = audioCtx.currentTime;
+    profile.notes.forEach((freq, idx) => {
+      const start = now + idx * profile.gap;
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = profile.wave ?? 'sine';
+      osc.frequency.setValueAtTime(freq, start);
+      gain.gain.setValueAtTime(0.0001, start);
+      gain.gain.linearRampToValueAtTime(profile.volume, start + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0001, start + profile.duration);
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+      osc.start(start);
+      osc.stop(start + profile.duration + 0.03);
+    });
+  } catch {
+    // Ignore autoplay/audio context errors
+  }
+}
+
+export interface RomanticBurstOptions {
+  minSize?: number;
+  maxSize?: number;
+  spreadX?: number;
+  minY?: number;
+  maxY?: number;
+  duration?: number;
+}
+
+export function spawnRomanticBurst(
+  eventOrEl: React.MouseEvent | HTMLElement | null,
+  emojis: string[],
+  count = 22,
+  options?: RomanticBurstOptions
+): void {
+  if (typeof document === 'undefined' || emojis.length === 0) return;
+
+  let x = window.innerWidth / 2;
+  let y = window.innerHeight / 2;
+
+  if (eventOrEl) {
+    if ('clientX' in eventOrEl) {
+      if (eventOrEl.clientX > 0 || eventOrEl.clientY > 0) {
+        x = eventOrEl.clientX;
+        y = eventOrEl.clientY;
+      } else if (eventOrEl.currentTarget instanceof HTMLElement) {
+        const rect = eventOrEl.currentTarget.getBoundingClientRect();
+        x = rect.left + rect.width / 2;
+        y = rect.top + rect.height / 2;
+      }
+    } else if (eventOrEl instanceof HTMLElement) {
+      const rect = eventOrEl.getBoundingClientRect();
+      x = rect.left + rect.width / 2;
+      y = rect.top + rect.height / 2;
+    }
+  }
+
+  const minSize = options?.minSize ?? 20;
+  const maxSize = options?.maxSize ?? 28;
+  const spreadX = options?.spreadX ?? 280;
+  const minY = options?.minY ?? -260;
+  const maxY = options?.maxY ?? -120;
+  const baseDuration = options?.duration ?? 1300;
+
+  for (let i = 0; i < count; i++) {
+    const span = document.createElement('span');
+    span.textContent = emojis[Math.floor(Math.random() * emojis.length)];
+    const size = minSize + Math.random() * (maxSize - minSize);
+    span.style.cssText = `
+      position: fixed;
+      left: ${x}px;
+      top: ${y}px;
+      font-size: ${size}px;
+      line-height: 1;
+      pointer-events: none;
+      z-index: 99999;
+      user-select: none;
+      transform: translate(-50%, -50%);
+    `;
+    document.body.appendChild(span);
+
+    const dx = (Math.random() - 0.5) * spreadX;
+    const dy = minY + Math.random() * (maxY - minY);
+    const rot = (Math.random() - 0.5) * 110;
+    const duration = baseDuration + Math.random() * 500;
+
+    try {
+      const anim = span.animate(
+        [
+          { transform: 'translate(-50%, -50%) scale(0.4) rotate(0deg)', opacity: 1 },
+          {
+            transform: `translate(calc(-50% + ${dx}px), calc(-50% + ${dy}px)) scale(1.35) rotate(${rot}deg)`,
+            opacity: 0,
+          },
+        ],
+        {
+          duration,
+          easing: 'cubic-bezier(0.16, 1, 0.3, 1)',
+          fill: 'forwards',
+        }
+      );
+      anim.onfinish = () => span.remove();
+    } catch {
+      setTimeout(() => span.remove(), duration);
+    }
+  }
+}
 
 const CATEGORY_META: Record<PostCategory, { label: string; style: string }> = {
   campus_voice: {
@@ -523,6 +764,19 @@ export const PostCard: React.FC<PostCardProps> = ({
     setEditing(false);
   };
 
+  const isConfession = post.category === 'confession';
+  const [revealed, setRevealed] = useState(false);
+  const [likeBurstKey, setLikeBurstKey] = useState(0);
+  const [confessionReactions, setConfessionReactions] = useState<
+    Record<'😍' | '🥺' | '😭' | '🔥', { count: number; active: boolean }>
+  >({
+    '😍': { count: 0, active: false },
+    '🥺': { count: 0, active: false },
+    '😭': { count: 0, active: false },
+    '🔥': { count: 0, active: false },
+  });
+  const [roseSent, setRoseSent] = useState(false);
+
   const catMeta = CATEGORY_META[post.category] ?? CATEGORY_META.campus_voice;
   const visibleComments = post.comments.filter((c) =>
     isAdminView ? c.moderationStatus !== 'removed' : c.moderationStatus === 'published'
@@ -531,10 +785,148 @@ export const PostCard: React.FC<PostCardProps> = ({
 
   return (
     <article
+      style={
+        isConfession
+          ? {
+              borderRadius: '32px 12px 32px 12px',
+              background:
+                'linear-gradient(135deg, #FFE4EC 0%, #FFF2F6 50%, #FFDCE7 100%)',
+              border: '2px solid rgba(255, 77, 121, 0.78)',
+              boxShadow: '0 14px 34px -6px rgba(255, 77, 121, 0.32)',
+            }
+          : undefined
+      }
       className={cn(
-        'rounded-2xl border border-slate-100 bg-white/95 backdrop-blur-md p-4 sm:p-5 shadow-[0_4px_20px_-4px_rgba(99,102,241,0.08)] transition-all duration-200 hover:border-indigo-100'
+        isConfession
+          ? 'relative overflow-visible p-4 sm:p-5 transition-all duration-200'
+          : 'rounded-2xl border border-slate-100 bg-white/95 backdrop-blur-md p-4 sm:p-5 shadow-[0_4px_20px_-4px_rgba(99,102,241,0.08)] transition-all duration-200 hover:border-indigo-100'
       )}
     >
+      {isConfession && (
+        <>
+          {/* Custom SVG Botanical Cherry Blossom Vine — Top-Left Corner */}
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 128 128"
+            fill="none"
+            className="pointer-events-none absolute -top-3.5 -left-3.5 z-10 h-24 w-24 sm:h-28 sm:w-28 drop-shadow-xs"
+          >
+            {/* Curved botanical stem */}
+            <path
+              d="M14 96 C 14 48, 30 22, 86 14"
+              stroke="#FF5C8A"
+              strokeWidth="1.8"
+              strokeLinecap="round"
+              opacity="0.82"
+            />
+            <path
+              d="M28 42 C 20 30, 14 22, 12 14"
+              stroke="#FF5C8A"
+              strokeWidth="1.35"
+              strokeLinecap="round"
+              opacity="0.7"
+            />
+            {/* Sage-green leaves */}
+            <path d="M52 20 C 58 10, 70 10, 72 18 C 64 22, 56 22, 52 20 Z" fill="#84A98C" opacity="0.85" />
+            <path d="M18 66 C 8 60, 8 48, 16 46 C 21 53, 21 61, 18 66 Z" fill="#84A98C" opacity="0.82" />
+            <path d="M36 30 C 38 20, 48 16, 52 22 C 46 28, 40 30, 36 30 Z" fill="#84A98C" opacity="0.78" />
+            {/* Main Cherry Blossom at curve */}
+            <g transform="translate(26, 28)">
+              <ellipse cx="0" cy="-10" rx="6.5" ry="9" fill="#FFB3C6" />
+              <ellipse cx="9.5" cy="-3" rx="6.5" ry="9" transform="rotate(72 9.5 -3)" fill="#FFB3C6" />
+              <ellipse cx="6" cy="8" rx="6.5" ry="9" transform="rotate(144 6 8)" fill="#FFB3C6" />
+              <ellipse cx="-6" cy="8" rx="6.5" ry="9" transform="rotate(-144 -6 8)" fill="#FFB3C6" />
+              <ellipse cx="-9.5" cy="-3" rx="6.5" ry="9" transform="rotate(-72 -9.5 -3)" fill="#FFB3C6" />
+              <circle cx="0" cy="0" r="6" fill="#FF758F" opacity="0.85" />
+              <circle cx="0" cy="0" r="2.6" fill="#FFD166" />
+              <circle cx="-2.2" cy="-2" r="0.9" fill="#FFD166" />
+              <circle cx="2.4" cy="-1.5" r="0.9" fill="#FFD166" />
+              <circle cx="0.5" cy="2.6" r="0.9" fill="#FFD166" />
+            </g>
+            {/* Secondary Blossom right */}
+            <g transform="translate(66, 16) scale(0.68)">
+              <ellipse cx="0" cy="-10" rx="6.5" ry="9" fill="#FFB3C6" />
+              <ellipse cx="9.5" cy="-3" rx="6.5" ry="9" transform="rotate(72 9.5 -3)" fill="#FFB3C6" />
+              <ellipse cx="6" cy="8" rx="6.5" ry="9" transform="rotate(144 6 8)" fill="#FFB3C6" />
+              <ellipse cx="-6" cy="8" rx="6.5" ry="9" transform="rotate(-144 -6 8)" fill="#FFB3C6" />
+              <ellipse cx="-9.5" cy="-3" rx="6.5" ry="9" transform="rotate(-72 -9.5 -3)" fill="#FFB3C6" />
+              <circle cx="0" cy="0" r="5" fill="#FF758F" opacity="0.85" />
+              <circle cx="0" cy="0" r="2.2" fill="#FFD166" />
+            </g>
+            {/* Rosebud lower-left */}
+            <g transform="translate(15, 72) scale(0.6)">
+              <ellipse cx="0" cy="-9" rx="6" ry="8.5" fill="#FF758F" />
+              <ellipse cx="8" cy="-2" rx="6" ry="8.5" transform="rotate(68 8 -2)" fill="#FFB3C6" />
+              <ellipse cx="-8" cy="-2" rx="6" ry="8.5" transform="rotate(-68 -8 -2)" fill="#FFB3C6" />
+              <circle cx="0" cy="0" r="2.5" fill="#FFD166" />
+            </g>
+            {/* 4-point sparkles */}
+            <path d="M96 14 L97.5 18 L101.5 19.5 L97.5 21 L96 25 L94.5 21 L90.5 19.5 L94.5 18 Z" fill="#FF5C8A" opacity="0.8" />
+            <path d="M46 46 L47 48.5 L49.5 49.5 L47 50.5 L46 53 L45 50.5 L42.5 49.5 L45 48.5 Z" fill="#FFD166" opacity="0.9" />
+          </svg>
+
+          {/* Custom SVG Botanical Cherry Blossom & Rosebud Vine — Bottom-Right Corner */}
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 128 128"
+            fill="none"
+            className="pointer-events-none absolute -bottom-3.5 -right-3.5 z-10 h-24 w-24 sm:h-28 sm:w-28 drop-shadow-xs"
+          >
+            {/* Curved botanical stem */}
+            <path
+              d="M114 32 C 114 80, 98 106, 42 114"
+              stroke="#FF5C8A"
+              strokeWidth="1.8"
+              strokeLinecap="round"
+              opacity="0.82"
+            />
+            <path
+              d="M100 86 C 108 98, 114 106, 116 114"
+              stroke="#FF5C8A"
+              strokeWidth="1.35"
+              strokeLinecap="round"
+              opacity="0.7"
+            />
+            {/* Sage-green leaves */}
+            <path d="M76 108 C 70 118, 58 118, 56 110 C 64 106, 72 106, 76 108 Z" fill="#84A98C" opacity="0.85" />
+            <path d="M110 62 C 120 68, 120 80, 112 82 C 107 75, 107 67, 110 62 Z" fill="#84A98C" opacity="0.82" />
+            <path d="M92 98 C 90 108, 80 112, 76 106 C 82 100, 88 98, 92 98 Z" fill="#84A98C" opacity="0.78" />
+            {/* Main Cherry Blossom at curve */}
+            <g transform="translate(102, 100)">
+              <ellipse cx="0" cy="-10" rx="6.5" ry="9" fill="#FFB3C6" />
+              <ellipse cx="9.5" cy="-3" rx="6.5" ry="9" transform="rotate(72 9.5 -3)" fill="#FFB3C6" />
+              <ellipse cx="6" cy="8" rx="6.5" ry="9" transform="rotate(144 6 8)" fill="#FFB3C6" />
+              <ellipse cx="-6" cy="8" rx="6.5" ry="9" transform="rotate(-144 -6 8)" fill="#FFB3C6" />
+              <ellipse cx="-9.5" cy="-3" rx="6.5" ry="9" transform="rotate(-72 -9.5 -3)" fill="#FFB3C6" />
+              <circle cx="0" cy="0" r="6" fill="#FF758F" opacity="0.85" />
+              <circle cx="0" cy="0" r="2.6" fill="#FFD166" />
+              <circle cx="-2.2" cy="-2" r="0.9" fill="#FFD166" />
+              <circle cx="2.4" cy="-1.5" r="0.9" fill="#FFD166" />
+              <circle cx="0.5" cy="2.6" r="0.9" fill="#FFD166" />
+            </g>
+            {/* Secondary Blossom bottom-left */}
+            <g transform="translate(62, 112) scale(0.68)">
+              <ellipse cx="0" cy="-10" rx="6.5" ry="9" fill="#FFB3C6" />
+              <ellipse cx="9.5" cy="-3" rx="6.5" ry="9" transform="rotate(72 9.5 -3)" fill="#FFB3C6" />
+              <ellipse cx="6" cy="8" rx="6.5" ry="9" transform="rotate(144 6 8)" fill="#FFB3C6" />
+              <ellipse cx="-6" cy="8" rx="6.5" ry="9" transform="rotate(-144 -6 8)" fill="#FFB3C6" />
+              <ellipse cx="-9.5" cy="-3" rx="6.5" ry="9" transform="rotate(-72 -9.5 -3)" fill="#FFB3C6" />
+              <circle cx="0" cy="0" r="5" fill="#FF758F" opacity="0.85" />
+              <circle cx="0" cy="0" r="2.2" fill="#FFD166" />
+            </g>
+            {/* Rosebud upper-right */}
+            <g transform="translate(113, 54) scale(0.6)">
+              <ellipse cx="0" cy="-9" rx="6" ry="8.5" fill="#FF758F" />
+              <ellipse cx="8" cy="-2" rx="6" ry="8.5" transform="rotate(68 8 -2)" fill="#FFB3C6" />
+              <ellipse cx="-8" cy="-2" rx="6" ry="8.5" transform="rotate(-68 -8 -2)" fill="#FFB3C6" />
+              <circle cx="0" cy="0" r="2.5" fill="#FFD166" />
+            </g>
+            {/* 4-point sparkles */}
+            <path d="M32 114 L33.5 110 L37.5 108.5 L33.5 107 L32 103 L30.5 107 L26.5 108.5 L30.5 110 Z" fill="#FF5C8A" opacity="0.8" />
+            <path d="M82 82 L83 79.5 L85.5 78.5 L83 77.5 L82 75 L81 77.5 L78.5 78.5 L81 79.5 Z" fill="#FFD166" opacity="0.9" />
+          </svg>
+        </>
+      )}
       {/* Header */}
       <div className="flex items-start justify-between gap-2.5">
         <div className="min-w-0 flex-1">
@@ -688,6 +1080,179 @@ export const PostCard: React.FC<PostCardProps> = ({
               (post.content.length > 240 ||
                 (post.content.match(/\n/g)?.length ?? 0) >= 4);
             const canOpenDetail = Boolean(isFeedPreview && !previewMode && onOpenDetail);
+
+            if (isConfession) {
+              return (
+                <div className="relative space-y-2.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {revealed && (
+                      <span className="inline-flex items-center rounded-full border border-[#FF5C8A]/45 bg-white/85 px-2.5 py-0.5 text-[10px] font-bold text-[#E11D48] shadow-2xs">
+                        💖 REVEALED
+                      </span>
+                    )}
+                    {post.confessionTargetName && (
+                      <span className="inline-flex items-center rounded-full border border-[#FF5C8A]/40 bg-white/80 px-2.5 py-0.5 text-[11px] font-medium text-rose-700">
+                        About: {post.confessionTargetName}
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Unified Confession Body (No inner grey/white box) */}
+                  <div className="relative py-2">
+                    {!revealed ? (
+                      <div className="relative min-h-[96px] pt-4">
+                        <span className="pointer-events-none absolute -top-2 right-0 rotate-[6deg] rounded-lg border border-[#FF4D79]/50 bg-white/95 px-2.5 py-0.5 text-[9.5px] font-extrabold tracking-wide text-[#E11D48] shadow-xs">
+                          TOP SECRET 👀 WHO IS IT?
+                        </span>
+
+                        <div
+                          style={{
+                            filter: 'blur(6px)',
+                            userSelect: 'none',
+                            opacity: 0.65,
+                          }}
+                          className="pointer-events-none space-y-1.5"
+                        >
+                          {post.title && (
+                            <h3 className="font-display text-[15px] sm:text-base font-bold leading-snug text-[#20211F]">
+                              {post.title}
+                            </h3>
+                          )}
+                          <p className="text-[13.5px] sm:text-sm leading-relaxed text-[#1E293B] whitespace-pre-line break-words">
+                            {post.content}
+                          </p>
+                        </div>
+
+                        <div className="absolute inset-0 z-10 flex items-center justify-center">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              setRevealed(true);
+                              spawnRomanticBurst(
+                                e,
+                                ['🌸', '🌺', '🌷', '🌹', '💖', '❤️', '💕', '✨'],
+                                40,
+                                {
+                                  minSize: 30,
+                                  maxSize: 46,
+                                  spreadX: 560,
+                                  minY: -240,
+                                  maxY: 140,
+                                  duration: 1800,
+                                }
+                              );
+                              void playConfessionSound('reveal');
+                            }}
+                            className="relative inline-flex items-center gap-2 rounded-full bg-gradient-to-r from-[#3B0A1E] via-[#590D22] to-[#3B0A1E] px-4 py-2 pr-7 text-xs font-bold text-white shadow-[0_12px_26px_-6px_rgba(89,13,34,0.65)] hover:brightness-110 active:scale-95 transition-all cursor-pointer"
+                          >
+                            <span>✨ Tap to Reveal Secret ✨</span>
+                            <span className="absolute -right-2.5 flex h-7 w-7 items-center justify-center rounded-full border-2 border-white bg-[#FF3E6C] text-white shadow-[0_0_12px_rgba(255,62,108,0.75)]">
+                              <Lock className="h-3 w-3" />
+                            </span>
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="relative pb-1">
+                        <motion.div
+                          initial={{ opacity: 0.4, scale: 0.96, filter: 'blur(8px)' }}
+                          animate={{ opacity: 1, scale: 1, filter: 'blur(0px)' }}
+                          transition={{ type: 'spring', stiffness: 320, damping: 24 }}
+                          onClick={canOpenDetail ? () => onOpenDetail!(post.id) : undefined}
+                          className={canOpenDetail ? 'cursor-pointer space-y-2' : 'space-y-2'}
+                        >
+                          {post.title && (
+                            <h3 className="font-display text-[15px] sm:text-base font-bold leading-snug text-[#20211F]">
+                              {post.title}
+                            </h3>
+                          )}
+                          <p
+                            className={cn(
+                              'text-[13.5px] sm:text-sm leading-relaxed text-[#1E293B] whitespace-pre-line break-words',
+                              isLongPost && 'line-clamp-5'
+                            )}
+                          >
+                            {post.content}
+                          </p>
+                          {isLongPost && onOpenDetail && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onOpenDetail(post.id);
+                              }}
+                              className="inline-flex items-center text-xs font-semibold text-rose-700 hover:underline cursor-pointer"
+                            >
+                              Read more
+                            </button>
+                          )}
+                        </motion.div>
+
+                        <div className="mt-3 flex justify-end pr-2">
+                          <div className="relative inline-flex items-center">
+                            {/* Subtle floating petal SVG accents around Send Rose pill */}
+                            <svg
+                              aria-hidden="true"
+                              viewBox="0 0 24 24"
+                              fill="none"
+                              className="pointer-events-none absolute -top-2.5 -left-3 h-4 w-4 text-[#FF5C8A]"
+                            >
+                              <path
+                                d="M12 4 C16 8, 16 14, 10 18 C6 14, 8 8, 12 4 Z"
+                                fill="currentColor"
+                                opacity="0.7"
+                              />
+                            </svg>
+                            <svg
+                              aria-hidden="true"
+                              viewBox="0 0 24 24"
+                              fill="none"
+                              className="pointer-events-none absolute -bottom-2 -right-3 h-3.5 w-3.5 text-[#FF85A1]"
+                            >
+                              <path
+                                d="M14 5 C18 9, 16 15, 10 17 C8 12, 10 7, 14 5 Z"
+                                fill="currentColor"
+                                opacity="0.75"
+                              />
+                            </svg>
+
+                            <button
+                              type="button"
+                              disabled={roseSent}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                if (roseSent) return;
+                                setRoseSent(true);
+                                spawnRomanticBurst(
+                                  e,
+                                  ['🌹', '🌸', '🌺', '💖', '✨'],
+                                  34
+                                );
+                                void playConfessionSound('rose');
+                              }}
+                              style={{
+                                background:
+                                  'linear-gradient(135deg, #FF4D79 0%, #FF85A1 100%)',
+                                border: '1.5px solid rgba(255, 255, 255, 0.85)',
+                                boxShadow: '0 6px 18px -2px rgba(255, 77, 121, 0.48)',
+                              }}
+                              className={cn(
+                                'rotate-[-3deg] rounded-full px-3.5 py-1.5 text-xs font-bold text-white transition inline-flex items-center gap-1',
+                                roseSent
+                                  ? 'cursor-default opacity-95'
+                                  : 'cursor-pointer hover:scale-105 active:scale-95'
+                              )}
+                            >
+                              <span>{roseSent ? '🌹 Rose Sent 💖' : '🌹 Send Rose'}</span>
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            }
 
             return (
               <div
@@ -888,7 +1453,79 @@ export const PostCard: React.FC<PostCardProps> = ({
         <div className="relative mt-3 flex flex-nowrap items-center justify-between gap-1.5 border-t border-slate-100 pt-2">
           {/* Scrollable Reaction Pills (never wraps or overflows card) */}
           <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-            {topReactions.length > 0 ? (
+            {isConfession ? (
+              <>
+                <div className="relative inline-flex shrink-0">
+                  <motion.button
+                    type="button"
+                    whileTap={{ scale: 0.85 }}
+                    animate={likeBurstKey > 0 ? { scale: [1, 1.25, 1] } : undefined}
+                    transition={{ duration: 0.3 }}
+                    onClick={(e) => {
+                      setLikeBurstKey((k) => k + 1);
+                      spawnRomanticBurst(
+                        e,
+                        ['🌸', '🌺', '🌷', '🌹', '💖', '❤️', '💕', '✨'],
+                        24
+                      );
+                      void playConfessionSound('like');
+                      onToggleLike(post.id);
+                    }}
+                    className={cn(
+                      'inline-flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-bold transition cursor-pointer',
+                      post.likedByMe
+                        ? 'border-[#FF3E6C] bg-[#FF3E6C] text-white shadow-xs'
+                        : 'border-[#FF4D79]/45 bg-white/95 text-[#E11D48] hover:bg-rose-50'
+                    )}
+                    aria-label={`Like confession: ${post.likes}`}
+                    title="Like"
+                  >
+                    <span className="leading-none">{post.likedByMe ? '🤍' : '❤️'}</span>
+                    <span className="tabular-nums">{post.likes}</span>
+                  </motion.button>
+                </div>
+
+                {revealed &&
+                  (['😍', '🥺', '😭', '🔥'] as const).map((emoji) => {
+                    const rxState = confessionReactions[emoji];
+                    return (
+                      <div key={emoji} className="relative inline-flex shrink-0">
+                        <motion.button
+                          type="button"
+                          whileTap={{ scale: 0.85 }}
+                          onClick={(e) => {
+                            void playConfessionSound('emoji');
+                            spawnRomanticBurst(e, [emoji, '💖', '🌸', '✨'], 16);
+                            setConfessionReactions((prev) => {
+                              const curr = prev[emoji];
+                              return {
+                                ...prev,
+                                [emoji]: {
+                                  active: !curr.active,
+                                  count: curr.active
+                                    ? Math.max(0, curr.count - 1)
+                                    : curr.count + 1,
+                                },
+                              };
+                            });
+                          }}
+                          className={cn(
+                            'inline-flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold shadow-sm transition cursor-pointer',
+                            rxState.active
+                              ? 'border-[#FF4D79] bg-rose-50 text-[#E11D48]'
+                              : 'border-[#FF4D79]/40 bg-white/95 text-[#374151] hover:bg-rose-50'
+                          )}
+                        >
+                          <span className="leading-none">{emoji}</span>
+                          {rxState.count > 0 && (
+                            <span className="tabular-nums">{rxState.count}</span>
+                          )}
+                        </motion.button>
+                      </div>
+                    );
+                  })}
+              </>
+            ) : topReactions.length > 0 ? (
               topReactions.map(([type, count]) => {
                 const def = getReactionDef(type);
                 if (!def) return null;
@@ -949,7 +1586,7 @@ export const PostCard: React.FC<PostCardProps> = ({
 
           {/* Fixed Right Action Cluster: Picker + Comment + Share + Bookmark */}
           <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
-            {onReactPost && (
+            {!isConfession && onReactPost && (
               <div className="relative">
                 <button
                   type="button"

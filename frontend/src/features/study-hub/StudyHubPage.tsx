@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { motion, useReducedMotion } from 'framer-motion';
 import {
   ArrowBigUp,
   Award,
@@ -322,48 +323,67 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
     setAskModalOpen(false);
   };
 
+  const prefersReducedMotion = useReducedMotion();
+
   return (
     <div className="space-y-4 overflow-x-hidden">
-      {/* 2-Tab Switcher in Exact Order: Study Experience | Doubt Hub */}
-      <div className="grid grid-cols-2 gap-1 rounded-2xl border border-[#E7E3DC] bg-[#EBE6DC]/70 p-1">
-        {[
-          {
-            id: 'experiences' as const,
-            label: 'Study Experience',
-            icon: BookOpen,
-          },
-          {
-            id: 'doubts' as const,
-            label: 'Doubt Hub',
-            icon: HelpCircle,
-          },
-        ].map((tab) => {
-          const Icon = tab.icon;
-          const active = activeTab === tab.id;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => setActiveTab(tab.id)}
-              className={cn(
-                'inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-2.5 text-xs font-semibold transition cursor-pointer',
-                active
-                  ? 'bg-white text-[#20211F] shadow-xs'
-                  : 'text-[#77766F] hover:text-[#20211F]'
-              )}
-            >
-              <Icon className="h-3.5 w-3.5 shrink-0" />
-              <span className="truncate">{tab.label}</span>
-            </button>
-          );
-        })}
+      {/* Compact Dark Sliding Pill/Bubble Toggle: Study Experience | Doubt Hub */}
+      <div className="flex justify-center px-1">
+        <div
+          role="tablist"
+          aria-label="Study Experience and Doubt Hub"
+          className="relative grid w-full max-w-[340px] sm:max-w-sm mx-auto grid-cols-2 rounded-full border border-black/[0.08] bg-[#F5F3EE] p-1"
+        >
+          {[
+            {
+              id: 'experiences' as const,
+              label: 'Study Experience',
+              icon: BookOpen,
+            },
+            {
+              id: 'doubts' as const,
+              label: 'Doubt Hub',
+              icon: HelpCircle,
+            },
+          ].map((tab) => {
+            const Icon = tab.icon;
+            const active = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                role="tab"
+                type="button"
+                aria-selected={active}
+                onClick={() => setActiveTab(tab.id)}
+                className={cn(
+                  'relative z-10 inline-flex items-center justify-center gap-1.5 rounded-full px-2.5 py-1.5 text-xs sm:text-sm font-semibold transition-colors cursor-pointer',
+                  active ? 'text-white' : 'text-[#52525B] hover:text-[#18181B]'
+                )}
+              >
+                {active && (
+                  <motion.span
+                    layoutId="studyhub-main-segment"
+                    transition={
+                      prefersReducedMotion
+                        ? { duration: 0 }
+                        : { type: 'spring', stiffness: 460, damping: 34 }
+                    }
+                    className="absolute inset-0 -z-10 rounded-full bg-[#20211F] shadow-xs"
+                  />
+                )}
+                <Icon className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">{tab.label}</span>
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       {/* TAB 1: STUDY EXPERIENCE */}
       {activeTab === 'experiences' && (
         <div className="space-y-3.5 animate-fade-up">
           <div className="flex items-center justify-between gap-2">
-            <div className="flex-1 min-w-0 overflow-x-auto no-scrollbar">
+            <div className="flex flex-1 min-w-0 items-center gap-4 overflow-x-auto whitespace-nowrap no-scrollbar">
               <BouncingDotTabs
                 labels={['All', ...EXPERIENCE_CATEGORIES]}
                 activeIndex={Math.max(
@@ -398,10 +418,10 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
                 setComposerAnchorRect(e.currentTarget.getBoundingClientRect());
                 setExpModalOpen(true);
               }}
-              className="group inline-flex h-8 min-w-8 shrink-0 items-center justify-center rounded-full bg-[#4F46E5] px-2 text-xs font-semibold text-white hover:bg-[#4338CA] transition-colors cursor-pointer"
+              className="group fixed bottom-24 right-5 z-40 md:static inline-flex h-11 w-11 md:h-8 md:w-auto md:min-w-8 shrink-0 items-center justify-center rounded-full bg-[#20211F] md:px-2 text-xs font-semibold text-white shadow-lg md:shadow-xs hover:bg-[#333532] hover:scale-105 active:scale-95 transition-all cursor-pointer"
             >
-              <Plus className="h-4 w-4 shrink-0" />
-              <span className="overflow-hidden whitespace-nowrap max-w-0 opacity-0 ml-0 transition-all duration-200 ease-out [@media(hover:hover)]:group-hover:max-w-[150px] [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:group-hover:ml-1.5 [@media(hover:hover)]:group-hover:pr-1.5">
+              <Plus className="h-5 w-5 md:h-4 md:w-4 shrink-0 text-white" />
+              <span className="hidden md:inline-block overflow-hidden whitespace-nowrap max-w-0 opacity-0 ml-0 transition-all duration-200 ease-out [@media(hover:hover)]:group-hover:max-w-[150px] [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:group-hover:ml-1.5 [@media(hover:hover)]:group-hover:pr-1.5">
                 Share Experience
               </span>
             </button>
@@ -527,7 +547,7 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
         <div className="space-y-3.5 animate-fade-up">
           <div className="flex items-center justify-between gap-2">
             {/* 3 Simple Status Filter Chips: All | Unanswered | Solved */}
-            <div className="flex-1 min-w-0 overflow-x-auto no-scrollbar">
+            <div className="flex flex-1 min-w-0 items-center gap-4 overflow-x-auto whitespace-nowrap no-scrollbar">
               <BouncingDotTabs
                 labels={['All', 'Unanswered', 'Solved']}
                 activeIndex={Math.max(
@@ -563,10 +583,10 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
                 setComposerAnchorRect(e.currentTarget.getBoundingClientRect());
                 setAskModalOpen(true);
               }}
-              className="group inline-flex h-8 min-w-8 shrink-0 items-center justify-center rounded-full bg-[#4F46E5] px-2 text-xs font-semibold text-white hover:bg-[#4338CA] transition-colors cursor-pointer"
+              className="group fixed bottom-24 right-5 z-40 md:static inline-flex h-11 w-11 md:h-8 md:w-auto md:min-w-8 shrink-0 items-center justify-center rounded-full bg-[#20211F] md:px-2 text-xs font-semibold text-white shadow-lg md:shadow-xs hover:bg-[#333532] hover:scale-105 active:scale-95 transition-all cursor-pointer"
             >
-              <Plus className="h-4 w-4 shrink-0" />
-              <span className="overflow-hidden whitespace-nowrap max-w-0 opacity-0 ml-0 transition-all duration-200 ease-out [@media(hover:hover)]:group-hover:max-w-[150px] [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:group-hover:ml-1.5 [@media(hover:hover)]:group-hover:pr-1.5">
+              <Plus className="h-5 w-5 md:h-4 md:w-4 shrink-0 text-white" />
+              <span className="hidden md:inline-block overflow-hidden whitespace-nowrap max-w-0 opacity-0 ml-0 transition-all duration-200 ease-out [@media(hover:hover)]:group-hover:max-w-[150px] [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:group-hover:ml-1.5 [@media(hover:hover)]:group-hover:pr-1.5">
                 Ask Doubt
               </span>
             </button>
