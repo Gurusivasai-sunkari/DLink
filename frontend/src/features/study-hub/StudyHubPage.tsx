@@ -28,6 +28,7 @@ import { ShareSheetModal } from '../../components/ShareSheetModal';
 import BouncingDotTabs from '../../components/ui/BouncingDotTabs';
 import { GlassComposerPopover } from '../../components/ui/GlassComposerPopover';
 import LabelInput from '../../components/ui/LabelInput';
+import { useKeyboardOpen } from '../../hooks/useKeyboardOpen';
 import { useLocalStorage } from '../../hooks/useLocalStorage';
 import { isBackendConfigured } from '../../services/api';
 import { authStorage } from '../../features/auth/mockAuth';
@@ -329,9 +330,10 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
   };
 
   const prefersReducedMotion = useReducedMotion();
+  const isKeyboardOpen = useKeyboardOpen();
 
   return (
-    <div className="space-y-4 overflow-x-hidden">
+    <div className="space-y-4 overflow-x-hidden pb-24">
       {/* Compact Dark Sliding Pill/Bubble Toggle: Study Experience | Doubt Hub */}
       <div className="flex justify-center px-1">
         <div
@@ -387,49 +389,33 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
       {/* TAB 1: STUDY EXPERIENCE */}
       {activeTab === 'experiences' && (
         <div className="space-y-3.5 animate-fade-up">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex flex-1 min-w-0 items-center gap-4 overflow-x-auto whitespace-nowrap no-scrollbar">
-              <BouncingDotTabs
-                labels={['All', ...EXPERIENCE_CATEGORIES]}
-                activeIndex={Math.max(
-                  0,
-                  (['All', ...EXPERIENCE_CATEGORIES] as const).indexOf(expFilter)
-                )}
-                onChange={(idx) => {
-                  const cats = ['All', ...EXPERIENCE_CATEGORIES] as const;
-                  const chosen = cats[idx];
-                  if (chosen) setExpFilter(chosen);
-                }}
-                background="transparent"
-                activeColor="#18181B"
-                inactiveColor="#71717A"
-                dotColor="#3F4E42"
-                size={8}
-                arc={32}
-                advanced={{ wordGap: 14 }}
-                font={{
-                  fontFamily: '"Inter", system-ui, sans-serif',
-                  fontWeight: 600,
-                  fontSize: 13,
-                  letterSpacing: '-0.01em',
-                  lineHeight: '1.2em',
-                }}
-              />
-            </div>
-            <button
-              type="button"
-              aria-label="Share Experience"
-              onClick={(e) => {
-                setComposerAnchorRect(e.currentTarget.getBoundingClientRect());
-                setExpModalOpen(true);
+          <div className="w-full px-4 py-1 overflow-x-auto whitespace-nowrap no-scrollbar">
+            <BouncingDotTabs
+              labels={['All', ...EXPERIENCE_CATEGORIES]}
+              activeIndex={Math.max(
+                0,
+                (['All', ...EXPERIENCE_CATEGORIES] as const).indexOf(expFilter)
+              )}
+              onChange={(idx) => {
+                const cats = ['All', ...EXPERIENCE_CATEGORIES] as const;
+                const chosen = cats[idx];
+                if (chosen) setExpFilter(chosen);
               }}
-              className="group fixed bottom-24 right-5 z-40 md:static inline-flex h-11 w-11 md:h-8 md:w-auto md:min-w-8 shrink-0 items-center justify-center rounded-full bg-[#20211F] md:px-2 text-xs font-semibold text-white shadow-lg md:shadow-xs hover:bg-[#333532] hover:scale-105 active:scale-95 transition-all cursor-pointer"
-            >
-              <Plus className="h-5 w-5 md:h-4 md:w-4 shrink-0 text-white" />
-              <span className="hidden md:inline-block overflow-hidden whitespace-nowrap max-w-0 opacity-0 ml-0 transition-all duration-200 ease-out [@media(hover:hover)]:group-hover:max-w-[150px] [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:group-hover:ml-1.5 [@media(hover:hover)]:group-hover:pr-1.5">
-                Share Experience
-              </span>
-            </button>
+              background="transparent"
+              activeColor="#18181B"
+              inactiveColor="#71717A"
+              dotColor="#3F4E42"
+              size={8}
+              arc={32}
+              advanced={{ wordGap: 14 }}
+              font={{
+                fontFamily: '"Inter", system-ui, sans-serif',
+                fontWeight: 600,
+                fontSize: 13,
+                letterSpacing: '-0.01em',
+                lineHeight: '1.2em',
+              }}
+            />
           </div>
 
           {filteredExperiences.length === 0 ? (
@@ -550,51 +536,34 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
       {/* TAB 2: DOUBT HUB */}
       {activeTab === 'doubts' && (
         <div className="space-y-3.5 animate-fade-up">
-          <div className="flex items-center justify-between gap-2">
-            {/* 3 Simple Status Filter Chips: All | Unanswered | Solved */}
-            <div className="flex flex-1 min-w-0 items-center gap-4 overflow-x-auto whitespace-nowrap no-scrollbar">
-              <BouncingDotTabs
-                labels={['All', 'Unanswered', 'Solved']}
-                activeIndex={Math.max(
-                  0,
-                  (['All', 'Unanswered', 'Solved'] as const).indexOf(doubtStatus)
-                )}
-                onChange={(idx) => {
-                  const statuses = ['All', 'Unanswered', 'Solved'] as const;
-                  const chosen = statuses[idx];
-                  if (chosen) setDoubtStatus(chosen);
-                }}
-                background="transparent"
-                activeColor="#18181B"
-                inactiveColor="#71717A"
-                dotColor="#3F4E42"
-                size={8}
-                arc={32}
-                advanced={{ wordGap: 14 }}
-                font={{
-                  fontFamily: '"Inter", system-ui, sans-serif',
-                  fontWeight: 600,
-                  fontSize: 13,
-                  letterSpacing: '-0.01em',
-                  lineHeight: '1.2em',
-                }}
-              />
-            </div>
-
-            <button
-              type="button"
-              aria-label="Ask Doubt"
-              onClick={(e) => {
-                setComposerAnchorRect(e.currentTarget.getBoundingClientRect());
-                setAskModalOpen(true);
+          {/* 3 Simple Status Filter Chips: All | Unanswered | Solved */}
+          <div className="w-full px-4 py-1 overflow-x-auto whitespace-nowrap no-scrollbar">
+            <BouncingDotTabs
+              labels={['All', 'Unanswered', 'Solved']}
+              activeIndex={Math.max(
+                0,
+                (['All', 'Unanswered', 'Solved'] as const).indexOf(doubtStatus)
+              )}
+              onChange={(idx) => {
+                const statuses = ['All', 'Unanswered', 'Solved'] as const;
+                const chosen = statuses[idx];
+                if (chosen) setDoubtStatus(chosen);
               }}
-              className="group fixed bottom-24 right-5 z-40 md:static inline-flex h-11 w-11 md:h-8 md:w-auto md:min-w-8 shrink-0 items-center justify-center rounded-full bg-[#20211F] md:px-2 text-xs font-semibold text-white shadow-lg md:shadow-xs hover:bg-[#333532] hover:scale-105 active:scale-95 transition-all cursor-pointer"
-            >
-              <Plus className="h-5 w-5 md:h-4 md:w-4 shrink-0 text-white" />
-              <span className="hidden md:inline-block overflow-hidden whitespace-nowrap max-w-0 opacity-0 ml-0 transition-all duration-200 ease-out [@media(hover:hover)]:group-hover:max-w-[150px] [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:group-hover:ml-1.5 [@media(hover:hover)]:group-hover:pr-1.5">
-                Ask Doubt
-              </span>
-            </button>
+              background="transparent"
+              activeColor="#18181B"
+              inactiveColor="#71717A"
+              dotColor="#3F4E42"
+              size={8}
+              arc={32}
+              advanced={{ wordGap: 14 }}
+              font={{
+                fontFamily: '"Inter", system-ui, sans-serif',
+                fontWeight: 600,
+                fontSize: 13,
+                letterSpacing: '-0.01em',
+                lineHeight: '1.2em',
+              }}
+            />
           </div>
 
           {filteredDoubts.length === 0 ? (
@@ -889,6 +858,28 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
             })
           )}
         </div>
+      )}
+
+      {/* Bottom-Right Floating Action Button matching Home Feed */}
+      {!isKeyboardOpen && (
+        <button
+          type="button"
+          aria-label={activeTab === 'experiences' ? 'Share Experience' : 'Ask Doubt'}
+          onClick={(e) => {
+            setComposerAnchorRect(e.currentTarget.getBoundingClientRect());
+            if (activeTab === 'experiences') {
+              setExpModalOpen(true);
+            } else {
+              setAskModalOpen(true);
+            }
+          }}
+          className="group fixed bottom-20 right-4 z-30 md:bottom-8 md:right-8 w-12 h-12 md:w-auto md:min-w-12 md:px-0 [@media(hover:hover)]:group-hover:px-4 hover:px-4 rounded-full bg-[#18181B] hover:bg-[#27272A] text-white shadow-[0_8px_24px_rgba(24,24,27,0.22)] flex items-center justify-center transition-transform active:scale-95 cursor-pointer"
+        >
+          <Plus className="h-5 w-5 shrink-0 text-white" />
+          <span className="hidden md:inline-block overflow-hidden whitespace-nowrap max-w-0 opacity-0 ml-0 text-xs font-semibold transition-all duration-200 ease-out [@media(hover:hover)]:group-hover:max-w-[150px] [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:group-hover:ml-2">
+            {activeTab === 'experiences' ? 'Share Experience' : 'Ask Doubt'}
+          </span>
+        </button>
       )}
 
       {/* Share Experience Liquid-Glass Composer */}
