@@ -69,6 +69,7 @@ function mapComment(raw: any): PostComment {
     likedByMe: Boolean(raw.likedByMe),
     moderationStatus: ((raw.moderationStatus || 'PUBLISHED').toLowerCase()) as ModerationStatus,
     reportedBy: [],
+    attachments: Array.isArray(raw.attachments) ? raw.attachments : [],
     replies: Array.isArray(raw.replies) ? raw.replies.map(mapComment) : [],
   };
 }
@@ -80,6 +81,7 @@ export function mapBackendOpenMic(raw: any): OpenMicEntry {
     title: raw.title || '',
     content: raw.content || '',
     imageUrl: raw.imageUrl || undefined,
+    attachments: Array.isArray(raw.attachments) ? raw.attachments : [],
     isAnonymous: Boolean(raw.isAnonymous),
     author: raw.isAnonymous ? undefined : mapAuthor(raw.author),
     likes: Number(raw.likes ?? 0),
@@ -118,6 +120,7 @@ export function mapBackendPost(raw: any, currentUserId?: string): CommunityPost 
     content: raw.content || '',
     imageUrl: imageUrls[0],
     imageUrls,
+    attachments: Array.isArray(raw.attachments) ? raw.attachments : [],
     tags: Array.isArray(raw.tags) ? raw.tags : [],
     timestamp: formatTimeLabel(raw.createdAt),
     createdAtMs: raw.createdAt ? new Date(raw.createdAt).getTime() : Date.now(),
@@ -170,6 +173,7 @@ export function mapBackendMessage(raw: any): CommunityMessage {
         },
     text: raw.text || '',
     imageUrl: raw.imageUrl || undefined,
+    attachments: Array.isArray(raw.attachments) ? raw.attachments : [],
     fileName: raw.fileName || undefined,
     replyTo: raw.replyTo || undefined,
     reactions: raw.reactions || {},

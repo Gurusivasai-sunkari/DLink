@@ -92,8 +92,6 @@ ALLOWED_MEDIA_RULES: dict[str, dict[str, object]] = {
     "image/jpeg": {"extensions": ["jpg", "jpeg"], "max_bytes": 8 * 1024 * 1024, "category": "image"},
     "image/png": {"extensions": ["png"], "max_bytes": 8 * 1024 * 1024, "category": "image"},
     "image/webp": {"extensions": ["webp"], "max_bytes": 8 * 1024 * 1024, "category": "image"},
-    "video/mp4": {"extensions": ["mp4"], "max_bytes": 50 * 1024 * 1024, "category": "video"},
-    "video/webm": {"extensions": ["webm"], "max_bytes": 50 * 1024 * 1024, "category": "video"},
     "application/pdf": {"extensions": ["pdf"], "max_bytes": 15 * 1024 * 1024, "category": "document"},
     "text/markdown": {"extensions": ["md"], "max_bytes": 2 * 1024 * 1024, "category": "document"},
     "text/plain": {"extensions": ["txt"], "max_bytes": 2 * 1024 * 1024, "category": "document"},

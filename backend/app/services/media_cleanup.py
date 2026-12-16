@@ -7,7 +7,9 @@ from sqlalchemy.orm.attributes import flag_modified
 
 from app.integrations.storage.registry import get_media_storage, visibility_for_purpose
 from app.models import (
+    CampusMeme,
     CommunityMessage,
+    CreativeEntry,
     MediaAsset,
     MediaAttachment,
     MediaStatus,
@@ -170,6 +172,14 @@ def is_asset_still_referenced(
     notes = db.query(StudyNote).filter(StudyNote.fileUrl.is_not(None)).all()
     for note in notes:
         if note.fileUrl and (note.fileUrl in refs or note.fileUrl.startswith(access_path)):
+            return True
+
+    for meme in db.query(CampusMeme).filter(CampusMeme.imageUrl.is_not(None)).all():
+        if meme.imageUrl and (meme.imageUrl in refs or meme.imageUrl.startswith(access_path)):
+            return True
+
+    for entry in db.query(CreativeEntry).filter(CreativeEntry.imageUrl.is_not(None)).all():
+        if entry.imageUrl and (entry.imageUrl in refs or entry.imageUrl.startswith(access_path)):
             return True
 
     if db.query(MediaAttachment).filter(MediaAttachment.mediaId == asset.id).first() is not None:

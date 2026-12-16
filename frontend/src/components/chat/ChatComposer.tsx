@@ -4,6 +4,7 @@ import { ImagePlus, Paperclip, Send } from 'lucide-react';
 import type { CommunityMessage } from '../../types';
 import { apiClient, isBackendConfigured } from '../../services/api';
 import { authStorage } from '../../features/auth/mockAuth';
+import { compressImageToWebP } from '../../utils/imageCompress';
 import { IdentitySelectorPill } from '../../features/anonymous-system/IdentityBadge';
 
 interface ChatComposerProps {
@@ -20,7 +21,8 @@ interface ChatComposerProps {
     isAnonymous: boolean,
     replyTo?: CommunityMessage['replyTo'],
     fileName?: string,
-    imageUrl?: string
+    imageUrl?: string,
+    mediaIds?: string[]
   ) => void;
 }
 
@@ -38,20 +40,30 @@ const ChatComposerInner: React.FC<ChatComposerProps> = ({
   const [chatAnon, setChatAnon] = useState(defaultAnonymous);
   const [attachedFile, setAttachedFile] = useState('');
   const [attachedImage, setAttachedImage] = useState('');
+  const [attachedMediaIds, setAttachedMediaIds] = useState<string[]>([]);
   const [uploadingImage, setUploadingImage] = useState(false);
   const [chatUploadError, setChatUploadError] = useState<string | null>(null);
   const prefersReducedMotion = useReducedMotion();
 
   const handleChatImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+    const files = Array.from(e.target.files ?? []).slice(0, 4 - attachedMediaIds.length);
     e.target.value = '';
-    if (!file) return;
+    if (!files.length) return;
     setChatUploadError(null);
     if (isBackendConfigured() && authStorage.getToken()) {
       setUploadingImage(true);
       try {
-        const res = await apiClient.uploadFileDirectToR2(file, 'chat_attachment');
-        setAttachedImage(res.media.accessUrl || res.media.publicUrl || '');
+        for (const file of files) {
+          const compressed = await compressImageToWebP(file, {
+            maxDimension: 2048,
+            quality: 0.82,
+          });
+          const res = await apiClient.uploadFileDirectToR2(compressed, 'chat_attachment');
+          if (!attachedImage) {
+            setAttachedImage(res.media.accessUrl || res.media.publicUrl || '');
+          }
+          setAttachedMediaIds((prev) => [...prev, res.media.id].slice(0, 4));
+        }
       } catch (err) {
         setChatUploadError(
           err instanceof Error
@@ -63,11 +75,15 @@ const ChatComposerInner: React.FC<ChatComposerProps> = ({
       }
       return;
     }
+    const compressed = await compressImageToWebP(files[0], {
+      maxDimension: 2048,
+      quality: 0.82,
+    });
     const reader = new FileReader();
     reader.onload = () => {
       if (typeof reader.result === 'string') setAttachedImage(reader.result);
     };
-    reader.readAsDataURL(file);
+    reader.readAsDataURL(compressed);
   };
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -80,12 +96,14 @@ const ChatComposerInner: React.FC<ChatComposerProps> = ({
       chatAnon,
       replyTarget,
       attachedFile || undefined,
-      attachedImage || undefined
+      attachedImage || undefined,
+      attachedMediaIds.length > 0 ? attachedMediaIds : undefined
     );
     setChatText('');
     onClearReply();
     setAttachedFile('');
     setAttachedImage('');
+    setAttachedMediaIds([]);
     setChatUploadError(null);
   };
 
@@ -161,10 +179,15 @@ const ChatComposerInner: React.FC<ChatComposerProps> = ({
             {attachedImage && (
               <span className="inline-flex items-center gap-1.5 rounded-full border border-[#E7E3DC] bg-[#F5F2EC] px-2.5 py-1 font-medium">
                 <ImagePlus className="h-3 w-3 text-[#526457]" />
-                Image attached
+                {attachedMediaIds.length > 1
+                  ? `${attachedMediaIds.length} images attached`
+                  : 'Image attached'}
                 <button
                   type="button"
-                  onClick={() => setAttachedImage('')}
+                  onClick={() => {
+                    setAttachedImage('');
+                    setAttachedMediaIds([]);
+                  }}
                   className="ml-1 font-bold text-rose-600"
                   aria-label="Remove image"
                 >
@@ -193,7 +216,8 @@ const ChatComposerInner: React.FC<ChatComposerProps> = ({
           <input
             type="file"
             accept="image/*"
-            disabled={disabled || uploadingImage}
+            multiple
+            disabled={disabled || uploadingImage || attachedMediaIds.length >= 4}
             onChange={handleChatImageUpload}
             className="hidden"
           />

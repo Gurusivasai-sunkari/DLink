@@ -192,12 +192,20 @@ async def add_doubt_answer(
         db.flush()
         attach_media_assets(db, claimed_assets, target_type="doubt_answer", target_id=ans.id)
     db.commit()
+    serialized_attachments = [serialize_media_asset(a) for a in claimed_assets]
     await emit_realtime_event(
         "study:doubt_updated",
         {"doubtId": doubt_id, "answerId": ans.id},
         rooms=["campus:global"],
     )
-    return {"answer": {"id": ans.id, "upvotes": ans.upvotes, "isAccepted": ans.isAccepted}}
+    return {
+        "answer": {
+            "id": ans.id,
+            "upvotes": ans.upvotes,
+            "isAccepted": ans.isAccepted,
+            "attachments": serialized_attachments,
+        }
+    }
 
 
 @router.post("/doubts/{doubt_id}/answers/{answer_id}/upvote")

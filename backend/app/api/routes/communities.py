@@ -862,7 +862,11 @@ async def send_community_message(
             room=f"community:{community_id}",
         )
 
-    return {"id": msg.id, "heldForReview": decision.flagged}
+    return {
+        "id": msg.id,
+        "attachments": serialized_attachments,
+        "heldForReview": decision.flagged,
+    }
 
 
 @router.post("/{community_id}/messages/{message_id}/react")

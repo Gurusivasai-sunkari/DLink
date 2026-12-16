@@ -20,6 +20,7 @@ import GlassSelect from './ui/GlassSelect';
 import { cn } from '../utils/cn';
 import { apiClient, isBackendConfigured } from '../services/api';
 import { authStorage } from '../features/auth/mockAuth';
+import { compressImageToWebP } from '../utils/imageCompress';
 
 const CATEGORIES: { id: PostCategory; label: string }[] = [
   { id: 'campus_voice', label: 'General Post' },
@@ -80,6 +81,8 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
   const [selectedTags, setSelectedTags] = useState<string[]>([]);
   const [customTagInput, setCustomTagInput] = useState('');
   const [imageUrls, setImageUrls] = useState<string[]>([]);
+  const [mediaIds, setMediaIds] = useState<string[]>([]);
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [showImagePicker, setShowImagePicker] = useState(false);
   const [showPreview, setShowPreview] = useState(false);
 
@@ -167,13 +170,21 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
     setUploadError(null);
     if (isBackendConfigured() && authStorage.getToken()) {
       setUploadingImages(true);
+      setUploadProgress(0);
       try {
         for (const file of files) {
           try {
-            const res = await apiClient.uploadFileDirectToR2(file, 'post_image');
+            const compressed = await compressImageToWebP(file, {
+              maxDimension: 2048,
+              quality: 0.82,
+            });
+            const res = await apiClient.uploadFileDirectToR2(compressed, 'post_image', {
+              onProgress: (pct) => setUploadProgress(pct),
+            });
             const url = res.media.variants?.feedUrl || res.media.publicUrl;
             if (url) {
               setImageUrls((prev) => [...prev, url].slice(0, 4));
+              setMediaIds((prev) => [...prev, res.media.id].slice(0, 4));
             }
           } catch (err) {
             setUploadError(
@@ -186,17 +197,22 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
         }
       } finally {
         setUploadingImages(false);
+        setUploadProgress(null);
       }
       return;
     }
-    files.forEach((file) => {
+    files.forEach(async (file) => {
+      const compressed = await compressImageToWebP(file, {
+        maxDimension: 2048,
+        quality: 0.82,
+      });
       const reader = new FileReader();
       reader.onload = () => {
         if (typeof reader.result === 'string') {
           setImageUrls((prev) => [...prev, reader.result as string].slice(0, 4));
         }
       };
-      reader.readAsDataURL(file);
+      reader.readAsDataURL(compressed);
     });
   };
 
@@ -231,6 +247,7 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
       content: content.trim() || 'Your post preview will appear here.',
       imageUrl: imageUrls[0],
       imageUrls: imageUrls.length > 0 ? imageUrls : undefined,
+      mediaIds: mediaIds.length > 0 ? mediaIds : undefined,
       tags: selectedTags,
       timestamp: 'Just now',
       createdAtMs: Date.now(),
@@ -583,7 +600,7 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
 
                 {uploadingImages && (
                   <p className="text-[11px] font-medium text-[#526457]">
-                    Uploading and optimizing image...
+                    Uploading and optimizing image{uploadProgress !== null ? ` (${uploadProgress}%)` : '...'}
                   </p>
                 )}
 
@@ -603,9 +620,10 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
                         <img src={url} alt="" className="h-16 w-full object-cover" />
                         <button
                           type="button"
-                          onClick={() =>
-                            setImageUrls((prev) => prev.filter((_, i) => i !== idx))
-                          }
+                          onClick={() => {
+                            setImageUrls((prev) => prev.filter((_, i) => i !== idx));
+                            setMediaIds((prev) => prev.filter((_, i) => i !== idx));
+                          }}
                           className="absolute top-1 right-1 rounded-full bg-slate-900/75 p-0.5 text-white"
                           aria-label="Remove image"
                         >

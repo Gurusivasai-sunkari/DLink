@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { motion, useReducedMotion } from 'framer-motion';
 import { CornerDownLeft, FileText, Flag, MoreVertical } from 'lucide-react';
 import type { CommunityMessage } from '../../types';
-import { PrivateMediaImage } from '../PrivateMediaImage';
+import { MediaGallery } from '../media/MediaGallery';
 import { UserAvatar } from '../UserAvatar';
 import { cn } from '../../utils/cn';
 
@@ -202,15 +202,13 @@ const ChatMessageItemInner: React.FC<ChatMessageItemProps> = ({
           {msg.text}
         </p>
 
-        {msg.imageUrl && (
-          <div className="mt-2">
-            <PrivateMediaImage
-              src={msg.imageUrl}
-              alt="Chat attachment"
-              variant="feed"
-              className="max-h-56 w-full rounded-xl border border-black/[0.08] object-cover"
-            />
-          </div>
+        {((msg.attachments && msg.attachments.length > 0) || msg.imageUrl) && (
+          <MediaGallery
+            attachments={msg.attachments}
+            imageUrls={msg.imageUrl ? [msg.imageUrl] : []}
+            altPrefix="Chat attachment"
+            compact
+          />
         )}
 
         {msg.fileName && (

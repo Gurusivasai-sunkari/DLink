@@ -41,6 +41,7 @@ from app.services.image_concurrency import image_processing_gate
 from app.services.image_processor import process_image_variants
 from app.services.media_cleanup import (
     delete_storage_objects_with_retry_state,
+    is_asset_still_referenced,
     retry_pending_deleted_media_cleanup,
 )
 
@@ -530,10 +531,35 @@ def cleanup_expired_media(db: Session = Depends(get_db)):
         item.status = MediaStatus.DELETED
         cleaned += 1
 
+    orphan_cutoff = datetime.now(timezone.utc) - timedelta(hours=24)
+    unattached_verified = (
+        db.query(MediaAsset)
+        .filter(
+            MediaAsset.status == MediaStatus.VERIFIED,
+            MediaAsset.createdAt < orphan_cutoff,
+        )
+        .limit(200)
+        .all()
+    )
+    orphans_cleaned = 0
+    for item in unattached_verified:
+        if is_asset_still_referenced(db, item):
+            continue
+        try:
+            visibility = visibility_for_purpose(item.purpose)
+        except ValueError:
+            visibility = "public"
+        storage = get_media_storage(visibility)
+        if storage.is_configured():
+            _delete_asset_objects(storage, item)
+        item.status = MediaStatus.DELETED
+        orphans_cleaned += 1
+
     retry_stats = retry_pending_deleted_media_cleanup(db)
     db.commit()
     return {
         "cleaned": cleaned,
+        "orphansCleaned": orphans_cleaned,
         "retried": retry_stats["retried"],
         "retriedSucceeded": retry_stats["succeeded"],
     }

@@ -410,56 +410,17 @@ def test_replies_chat_study_funzone_and_private_access(env):
 
 
 def test_video_validation_rules(env):
-    client, _, pub, _, ids = env
+    client, _, _, _, ids = env
     h1 = {"Authorization": f"Bearer {ids['t1']}"}
 
-    # Valid MP4 & WebM
-    mp4_bytes = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom"
-    mp4_id = _upload_verified_media(
-        client, ids["t1"], pub, purpose="post_image", mime_type="video/mp4", file_name="clip.mp4", payload=mp4_bytes, duration_seconds=12.5
-    )
-    assert mp4_id
-
-    webm_bytes = b"\x1a\x45\xdf\xa3\x9f\x42\x86\x81\x01"
-    webm_id = _upload_verified_media(
-        client, ids["t1"], pub, purpose="post_image", mime_type="video/webm", file_name="clip.webm", payload=webm_bytes, duration_seconds=29.0
-    )
-    assert webm_id
-
-    # Duration > 30s rejected
-    r_dur = client.post(
-        "/api/media/presign",
-        json={"fileName": "long.mp4", "mimeType": "video/mp4", "sizeBytes": 1000, "purpose": "post_image", "durationSeconds": 31.0},
-        headers=h1,
-    )
-    assert r_dur.status_code == 400
-
-    # Oversized (> 50 MB) rejected
-    r_big = client.post(
-        "/api/media/presign",
-        json={"fileName": "big.mp4", "mimeType": "video/mp4", "sizeBytes": 51 * 1024 * 1024, "purpose": "post_image"},
-        headers=h1,
-    )
-    assert r_big.status_code == 400
-
-    # Invalid extension rejected
-    r_ext = client.post(
-        "/api/media/presign",
-        json={"fileName": "clip.avi", "mimeType": "video/mp4", "sizeBytes": 1000, "purpose": "post_image"},
-        headers=h1,
-    )
-    assert r_ext.status_code == 400
-
-    # Spoofed magic bytes rejected on /complete
-    r_pre = client.post(
-        "/api/media/presign",
-        json={"fileName": "fake.mp4", "mimeType": "video/mp4", "sizeBytes": 16, "purpose": "post_image"},
-        headers=h1,
-    )
-    pre = r_pre.json()
-    pub.objects[pre["objectKey"]] = (b"MZ\x90\x00not_an_mp4_file", "video/mp4")
-    r_comp = client.post(f"/api/media/{pre['mediaId']}/complete", headers=h1)
-    assert r_comp.status_code == 400
+    # Video publishing is kept disabled until reliable server-side duration parsing is available.
+    for mime, fname in [("video/mp4", "clip.mp4"), ("video/webm", "clip.webm")]:
+        r = client.post(
+            "/api/media/presign",
+            json={"fileName": fname, "mimeType": mime, "sizeBytes": 1000, "purpose": "post_image"},
+            headers=h1,
+        )
+        assert r.status_code == 400
 
 
 def test_cleanup_on_delete_and_moderation_retention(env):

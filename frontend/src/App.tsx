@@ -2309,6 +2309,7 @@ export function App() {
           title: newPost.title,
           content: newPost.content,
           imageUrls: newPost.imageUrls ?? (newPost.imageUrl ? [newPost.imageUrl] : []),
+          mediaIds: newPost.mediaIds,
           tags: newPost.tags,
           pollJson: newPost.poll ? (newPost.poll as unknown as Record<string, unknown>) : null,
         });
@@ -2524,7 +2525,8 @@ export function App() {
     isAnonymous: boolean,
     replyTo?: CommunityMessage['replyTo'],
     fileName?: string,
-    imageUrl?: string
+    imageUrl?: string,
+    mediaIds?: string[]
   ) => {
     if (hasBackendAuth()) {
       const tempId = `msg-tmp-${Date.now()}`;
@@ -2556,6 +2558,7 @@ export function App() {
           text,
           isAnonymous,
           imageUrl,
+          mediaIds,
           fileName,
           replyToId: replyTo?.id,
         })
@@ -2570,7 +2573,14 @@ export function App() {
               return prev.filter((m) => m.id !== tempId);
             }
             return prev.map((m) =>
-              m.id === tempId ? { ...m, id: res.id, timestamp: 'Just now' } : m
+              m.id === tempId
+                ? {
+                    ...m,
+                    id: res.id,
+                    attachments: res.attachments ?? m.attachments,
+                    timestamp: 'Just now',
+                  }
+                : m
             );
           });
         })

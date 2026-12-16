@@ -342,6 +342,7 @@ export const apiClient = {
     title?: string;
     content: string;
     imageUrls?: string[];
+    mediaIds?: string[];
     tags?: string[];
     pollJson?: Record<string, unknown> | null;
   }) {
@@ -365,7 +366,7 @@ export const apiClient = {
   toggleBookmark(postId: string) {
     return request<{ bookmarked: boolean }>(`/api/posts/${encodeURIComponent(postId)}/bookmark`, { method: 'POST' });
   },
-  addComment(postId: string, payload: { content: string; isAnonymous: boolean; parentId?: string }) {
+  addComment(postId: string, payload: { content: string; isAnonymous: boolean; parentId?: string; mediaIds?: string[] }) {
     return request<{ comment: any; heldForReview: boolean }>(`/api/posts/${encodeURIComponent(postId)}/comments`, {
       method: 'POST',
       body: JSON.stringify(payload),
@@ -513,9 +514,9 @@ export const apiClient = {
   },
   sendCommunityMessage(
     communityId: string,
-    payload: { text: string; isAnonymous: boolean; imageUrl?: string; fileName?: string; replyToId?: string }
+    payload: { text: string; isAnonymous: boolean; imageUrl?: string; mediaIds?: string[]; fileName?: string; replyToId?: string }
   ) {
-    return request<{ id: string; heldForReview: boolean }>(`/api/communities/${encodeURIComponent(communityId)}/messages`, {
+    return request<{ id: string; attachments?: any[]; heldForReview: boolean }>(`/api/communities/${encodeURIComponent(communityId)}/messages`, {
       method: 'POST',
       body: JSON.stringify(payload),
     });
@@ -544,13 +545,14 @@ export const apiClient = {
     title: string;
     details: string;
     isAnonymous: boolean;
+    mediaIds?: string[];
   }) {
     return request<{ doubt: StudyDoubt }>('/api/study/doubts', {
       method: 'POST',
       body: JSON.stringify(payload),
     });
   },
-  addDoubtAnswer(doubtId: string, payload: { content: string; isAnonymous: boolean }) {
+  addDoubtAnswer(doubtId: string, payload: { content: string; isAnonymous: boolean; mediaIds?: string[] }) {
     return request<{ answer: any }>(`/api/study/doubts/${encodeURIComponent(doubtId)}/answers`, {
       method: 'POST',
       body: JSON.stringify(payload),
@@ -582,6 +584,7 @@ export const apiClient = {
     description: string;
     fileType: 'PDF' | 'MD' | 'Deck';
     fileUrl?: string;
+    mediaIds?: string[];
     previewText?: string;
   }) {
     return request<{ note: StudyNote }>('/api/study/notes', {
@@ -638,7 +641,7 @@ export const apiClient = {
   listMemes() {
     return request<{ memes: any[] }>('/api/fun-zone/memes');
   },
-  createMeme(payload: { tag?: string; caption: string; imageUrl?: string; isAnonymous?: boolean }) {
+  createMeme(payload: { tag?: string; caption: string; imageUrl?: string; mediaIds?: string[]; isAnonymous?: boolean }) {
     return request<{ meme: any; heldForReview: boolean }>('/api/fun-zone/memes', {
       method: 'POST',
       body: JSON.stringify(payload),
@@ -673,6 +676,7 @@ export const apiClient = {
     title: string;
     content: string;
     imageUrl?: string;
+    mediaIds?: string[];
     isAnonymous: boolean;
   }) {
     return request<{ entry: any; heldForReview: boolean }>('/api/fun-zone/creative', {
@@ -1065,7 +1069,13 @@ export const apiClient = {
     fileName: string;
     mimeType: string;
     sizeBytes: number;
-    purpose: 'post_image' | 'chat_attachment' | 'study_note';
+    purpose:
+      | 'post_image'
+      | 'reply_image'
+      | 'chat_attachment'
+      | 'study_note'
+      | 'fun_zone'
+      | 'campus_shot';
   }) {
     return request<{
       mediaId: string;
@@ -1080,7 +1090,13 @@ export const apiClient = {
   },
   async uploadFileDirectToR2(
     file: File,
-    purpose: 'post_image' | 'chat_attachment' | 'study_note',
+    purpose:
+      | 'post_image'
+      | 'reply_image'
+      | 'chat_attachment'
+      | 'study_note'
+      | 'fun_zone'
+      | 'campus_shot',
     options?: {
       onProgress?: (percent: number) => void;
       signal?: AbortSignal;

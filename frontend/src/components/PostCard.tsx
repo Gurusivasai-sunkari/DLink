@@ -33,6 +33,7 @@ import {
 } from '../features/anonymous-system/IdentityBadge';
 import { CAMPUS_REACTIONS, getReactionDef } from '../utils/reactions';
 import { cn } from '../utils/cn';
+import { MediaGallery } from './media/MediaGallery';
 
 let sharedAudioCtx: AudioContext | null = null;
 function getAudioContext(): AudioContext | null {
@@ -335,6 +336,7 @@ interface CommentNodeProps {
   onDeleteComment?: (postId: string, commentId: string) => void;
   onReportComment?: () => void;
   onAuthorClick?: (author: PublicAuthor) => void;
+  showCommentAttachments?: boolean;
 }
 
 const CommentNode: React.FC<CommentNodeProps> = ({
@@ -357,6 +359,7 @@ const CommentNode: React.FC<CommentNodeProps> = ({
   onDeleteComment,
   onReportComment,
   onAuthorClick,
+  showCommentAttachments = false,
 }) => {
   const [menuOpen, setMenuOpen] = useState(false);
   const visibleReplies = (comment.replies ?? []).filter((r) =>
@@ -442,6 +445,14 @@ const CommentNode: React.FC<CommentNodeProps> = ({
         )}
         {comment.content}
       </p>
+
+      {showCommentAttachments && comment.attachments && comment.attachments.length > 0 && (
+        <MediaGallery
+          attachments={comment.attachments}
+          altPrefix="Reply attachment"
+          compact
+        />
+      )}
 
       <div className="mt-2 flex flex-wrap items-center gap-2.5 text-[11px] font-medium text-[#77766F]">
         <button
@@ -567,6 +578,7 @@ const CommentNode: React.FC<CommentNodeProps> = ({
               onDeleteComment={onDeleteComment}
               onReportComment={onReportComment}
               onAuthorClick={onAuthorClick}
+              showCommentAttachments={showCommentAttachments}
             />
           ))}
         </div>
@@ -1300,45 +1312,12 @@ export const PostCard: React.FC<PostCardProps> = ({
           })()}
 
           {/* Single or Multiple Images */}
-          {images.length === 1 && (
-            <div className="overflow-hidden rounded-xl border border-[#E7E3DC] bg-slate-100 mt-2">
-              <img
-                src={images[0]}
-                alt={post.title || 'Campus post attachment'}
-                className={cn(
-                  'w-full',
-                  isFeedPreview ? 'max-h-80 object-cover' : 'max-h-[540px] object-contain bg-[#F5F2EC]'
-                )}
-                loading="lazy"
-                referrerPolicy="no-referrer"
-              />
-            </div>
-          )}
-          {images.length > 1 && (
-            <div
-              className={cn(
-                'grid gap-1.5 mt-2 overflow-hidden rounded-xl',
-                images.length === 2 ? 'grid-cols-2' : 'grid-cols-2'
-              )}
-            >
-              {images.slice(0, 4).map((url, idx) => (
-                <div
-                  key={idx}
-                  className={cn(
-                    'overflow-hidden rounded-lg border border-[#E7E3DC] bg-slate-100',
-                    images.length === 3 && idx === 0 && 'col-span-2'
-                  )}
-                >
-                  <img
-                    src={url}
-                    alt={`${post.title || 'Attachment'} ${idx + 1}`}
-                    className="h-44 w-full object-cover"
-                    loading="lazy"
-                    referrerPolicy="no-referrer"
-                  />
-                </div>
-              ))}
-            </div>
+          {(images.length > 0 || (post.attachments && post.attachments.length > 0)) && (
+            <MediaGallery
+              attachments={post.attachments}
+              imageUrls={images}
+              altPrefix={post.title || 'Campus post attachment'}
+            />
           )}
 
           {/* Poll */}
@@ -1759,6 +1738,7 @@ export const PostCard: React.FC<PostCardProps> = ({
                   onDeleteComment={onDeleteComment}
                   onReportComment={() => onReportPost(post)}
                   onAuthorClick={onAuthorClick}
+                  showCommentAttachments={defaultCommentsOpen}
                 />
               ))}
             </div>

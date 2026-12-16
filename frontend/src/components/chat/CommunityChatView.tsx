@@ -277,7 +277,8 @@ interface CommunityChatViewProps {
     isAnonymous: boolean,
     replyTo?: CommunityMessage['replyTo'],
     fileName?: string,
-    imageUrl?: string
+    imageUrl?: string,
+    mediaIds?: string[]
   ) => void;
   onReactMessage: (messageId: string, emoji: string) => void;
   onReportMessage: (msg: CommunityMessage) => void;

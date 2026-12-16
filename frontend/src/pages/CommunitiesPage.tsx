@@ -75,7 +75,8 @@ interface CommunitiesPageProps {
     isAnonymous: boolean,
     replyTo?: CommunityMessage['replyTo'],
     fileName?: string,
-    imageUrl?: string
+    imageUrl?: string,
+    mediaIds?: string[]
   ) => void;
   onReactCommunityMessage: (messageId: string, emoji: string) => void;
   onReportCommunityMessage: (message: CommunityMessage) => void;

@@ -1270,6 +1270,7 @@ async def create_post(
             "tags": post.tags,
             "moderationStatus": post.moderationStatus.value,
             "isAnonymous": post.isAnonymous,
+            "attachments": serialized_attachments,
         },
         "heldForReview": decision.flagged,
     }

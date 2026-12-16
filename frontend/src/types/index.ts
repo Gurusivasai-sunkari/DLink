@@ -64,6 +64,20 @@ export interface PublicAuthor {
   verified?: boolean;
 }
 
+export interface MediaAttachmentItem {
+  id: string;
+  mediaId: string;
+  kind: 'image' | 'video' | 'document';
+  mimeType: string;
+  sizeBytes: number;
+  url: string | null;
+  originalUrl: string | null;
+  thumbnailUrl?: string | null;
+  width?: number | null;
+  height?: number | null;
+  durationSeconds?: number | null;
+}
+
 export interface PostComment {
   id: string;
   isAnonymous: boolean;
@@ -78,6 +92,7 @@ export interface PostComment {
   likedByMe?: boolean;
   moderationStatus: ModerationStatus;
   reportedBy: string[];
+  attachments?: MediaAttachmentItem[];
   replies: PostComment[];
 }
 
@@ -112,6 +127,8 @@ export interface CommunityPost {
   content: string;
   imageUrl?: string;
   imageUrls?: string[];
+  mediaIds?: string[];
+  attachments?: MediaAttachmentItem[];
   tags: string[];
   timestamp: string;
   createdAtMs: number;
@@ -212,6 +229,7 @@ export interface CommunityMessage {
   isAnonymous: boolean;
   text: string;
   imageUrl?: string;
+  attachments?: MediaAttachmentItem[];
   fileName?: string;
   replyTo?: {
     id: string;
@@ -272,6 +290,7 @@ export interface DoubtAnswer {
   upvotes: number;
   upvotedByMe?: boolean;
   isAccepted?: boolean;
+  attachments?: MediaAttachmentItem[];
 }
 
 export type StudyCategory =
@@ -318,6 +337,7 @@ export interface StudyDoubt {
   author?: PublicAuthor;
   timestamp: string;
   solved: boolean;
+  attachments?: MediaAttachmentItem[];
   answers: DoubtAnswer[];
 }
 
@@ -338,6 +358,7 @@ export interface StudyNote {
   fileType: 'PDF' | 'MD' | 'Deck';
   resourceType?: NoteResourceType;
   fileUrl?: string;
+  attachments?: MediaAttachmentItem[];
   pages: number;
   downloads: number;
   saved?: boolean;
@@ -382,6 +403,7 @@ export interface OpenMicEntry {
   title: string;
   content: string;
   imageUrl?: string;
+  attachments?: MediaAttachmentItem[];
   isAnonymous: boolean;
   authorId?: string;
   authorName?: string;
