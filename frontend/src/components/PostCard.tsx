@@ -633,6 +633,7 @@ interface PostCardProps {
   isFeedPreview?: boolean;
   defaultCommentsOpen?: boolean;
   previewMode?: boolean;
+  romanticConfessionCard?: boolean;
 }
 
 export const PostCard: React.FC<PostCardProps> = ({
@@ -661,6 +662,7 @@ export const PostCard: React.FC<PostCardProps> = ({
   isFeedPreview = false,
   defaultCommentsOpen = false,
   previewMode = false,
+  romanticConfessionCard = true,
 }) => {
   const [showComments, setShowComments] = useState(defaultCommentsOpen);
   const [expandedCommentIds, setExpandedCommentIds] = useState<Record<string, boolean>>({});
@@ -764,7 +766,7 @@ export const PostCard: React.FC<PostCardProps> = ({
     setEditing(false);
   };
 
-  const isConfession = post.category === 'confession';
+  const isConfession = post.category === 'confession' && romanticConfessionCard;
   const [revealed, setRevealed] = useState(false);
   const [likeBurstKey, setLikeBurstKey] = useState(0);
   const [confessionReactions, setConfessionReactions] = useState<
