@@ -3,7 +3,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator, model_validator
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy import and_, func, select
 from sqlalchemy.orm import Session, joinedload, selectinload
@@ -210,7 +210,7 @@ class EditPostRequest(BaseModel):
 
 
 class CreateCommentRequest(BaseModel):
-    content: str = Field(min_length=1, max_length=1500)
+    content: str = Field(default="", max_length=1500)
     isAnonymous: bool = False
     parentId: str | None = Field(default=None, max_length=64)
     mediaIds: list[str] = Field(default_factory=list, max_length=MAX_ATTACHMENTS_PER_ITEM)
@@ -218,7 +218,15 @@ class CreateCommentRequest(BaseModel):
     @field_validator("content")
     @classmethod
     def _clean_content(cls, v: str) -> str:
+        if not v or not v.strip():
+            return ""
         return require_text(v, max_length=1500, multiline=True)
+
+    @model_validator(mode="after")
+    def _require_content_or_media(self) -> "CreateCommentRequest":
+        if not self.content and not self.mediaIds:
+            raise ValueError("Reply must include text or at least one image attachment.")
+        return self
 
 
 class ReactRequest(BaseModel):

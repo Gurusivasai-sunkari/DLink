@@ -10,6 +10,8 @@ interface PrivateMediaImageProps {
   alt: string;
   variant?: 'original' | 'feed' | 'thumb';
   className?: string;
+  style?: React.CSSProperties;
+  onClick?: (e: React.MouseEvent<HTMLImageElement>) => void;
 }
 
 export const PrivateMediaImage: React.FC<PrivateMediaImageProps> = ({
@@ -17,6 +19,8 @@ export const PrivateMediaImage: React.FC<PrivateMediaImageProps> = ({
   alt,
   variant = 'feed',
   className = '',
+  style,
+  onClick,
 }) => {
   const isPrivate = Boolean(isPrivateMediaAccessPath(src));
   const [resolvedUrl, setResolvedUrl] = useState<string>(isPrivate ? '' : src);
@@ -76,7 +80,8 @@ export const PrivateMediaImage: React.FC<PrivateMediaImageProps> = ({
   if (loading) {
     return (
       <div
-        className={`h-32 w-full animate-pulse rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] ${className}`}
+        className={`min-h-[8rem] w-full animate-pulse rounded-xl border border-black/[0.07] dark:border-white/10 bg-[#F5F2EC] dark:bg-slate-800/60 ${className}`}
+        style={style}
         aria-label="Loading attachment"
       />
     );
@@ -84,7 +89,10 @@ export const PrivateMediaImage: React.FC<PrivateMediaImageProps> = ({
 
   if (failed || !resolvedUrl) {
     return (
-      <div className="rounded-xl border border-[#E7E3DC] bg-[#FAF8F4] px-3 py-2 text-xs text-[#71717A]">
+      <div
+        className="flex min-h-[5rem] w-full items-center justify-center rounded-xl border border-black/[0.07] dark:border-white/10 bg-[#FAF8F4] dark:bg-slate-900/60 px-3 py-2 text-xs text-[#71717A] dark:text-slate-400"
+        style={style}
+      >
         Attachment unavailable
       </div>
     );
@@ -95,6 +103,9 @@ export const PrivateMediaImage: React.FC<PrivateMediaImageProps> = ({
       src={resolvedUrl}
       alt={alt}
       className={className}
+      style={style}
+      loading="lazy"
+      onClick={onClick}
       onError={handleImageError}
     />
   );

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { motion } from 'framer-motion';
 import {
   Bookmark,
@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import type {
   CommunityPost,
+  MediaAttachmentItem,
   ModerationStatus,
   PostCategory,
   PostComment,
@@ -34,6 +35,10 @@ import {
 import { CAMPUS_REACTIONS, getReactionDef } from '../utils/reactions';
 import { cn } from '../utils/cn';
 import { MediaGallery } from './media/MediaGallery';
+import {
+  MediaAttachmentPicker,
+  type PendingAttachmentItem,
+} from './media/MediaAttachmentPicker';
 
 let sharedAudioCtx: AudioContext | null = null;
 function getAudioContext(): AudioContext | null {
@@ -328,14 +333,19 @@ interface CommentNodeProps {
   replyTarget: { parentCommentId: string; replyToAuthor: string } | null;
   replyText: string;
   replyAnon: boolean;
+  replyAttachments: PendingAttachmentItem[];
+  isSubmittingReply: boolean;
   onSetReplyTarget: (target: { parentCommentId: string; replyToAuthor: string } | null) => void;
   onSetReplyText: (text: string) => void;
   onSetReplyAnon: (anon: boolean) => void;
+  onSetReplyAttachments: React.Dispatch<React.SetStateAction<PendingAttachmentItem[]>>;
   onReplySubmit: (e: React.FormEvent) => void;
   onToggleCommentLike: (postId: string, commentId: string) => void;
   onDeleteComment?: (postId: string, commentId: string) => void;
   onReportComment?: () => void;
   onAuthorClick?: (author: PublicAuthor) => void;
+  hideInlineCommentComposer?: boolean;
+  onSelectReplyTarget?: (target: { parentCommentId: string; replyToAuthor: string } | null) => void;
   showCommentAttachments?: boolean;
 }
 
@@ -351,14 +361,19 @@ const CommentNode: React.FC<CommentNodeProps> = ({
   replyTarget,
   replyText,
   replyAnon,
+  replyAttachments,
+  isSubmittingReply,
   onSetReplyTarget,
   onSetReplyText,
   onSetReplyAnon,
+  onSetReplyAttachments,
   onReplySubmit,
   onToggleCommentLike,
   onDeleteComment,
   onReportComment,
   onAuthorClick,
+  hideInlineCommentComposer = false,
+  onSelectReplyTarget,
   showCommentAttachments = false,
 }) => {
   const [menuOpen, setMenuOpen] = useState(false);
@@ -437,22 +452,27 @@ const CommentNode: React.FC<CommentNodeProps> = ({
           </div>
         )}
       </div>
-      <p className="mt-2 break-words text-xs leading-relaxed text-[#1E293B]">
-        {comment.replyToAuthor && (
-          <span className="mr-1.5 inline-flex items-center rounded-md bg-[#EDF1EE] px-1.5 py-0.5 text-[10px] font-semibold text-[#526457]">
-            @{comment.replyToAuthor}
-          </span>
+      <div className="mt-2 space-y-1.5">
+        {(comment.content.trim().length > 0 || comment.replyToAuthor) && (
+          <p className="break-words text-[14px] leading-[1.45] text-neutral-900">
+            {comment.replyToAuthor && (
+              <span className="mr-1.5 inline-flex items-center rounded-md bg-[#EDF1EE] px-1.5 py-0.5 text-[11px] font-semibold text-[#526457]">
+                @{comment.replyToAuthor}
+              </span>
+            )}
+            {comment.content}
+          </p>
         )}
-        {comment.content}
-      </p>
 
-      {showCommentAttachments && comment.attachments && comment.attachments.length > 0 && (
-        <MediaGallery
-          attachments={comment.attachments}
-          altPrefix="Reply attachment"
-          compact
-        />
-      )}
+        {showCommentAttachments && comment.attachments && comment.attachments.length > 0 && (
+          <MediaGallery
+            attachments={comment.attachments}
+            altPrefix="Reply attachment"
+            compact
+            disableLightbox
+          />
+        )}
+      </div>
 
       <div className="mt-2 flex flex-wrap items-center gap-2.5 text-[11px] font-medium text-[#77766F]">
         <button
@@ -472,7 +492,18 @@ const CommentNode: React.FC<CommentNodeProps> = ({
 
         <button
           type="button"
-          onClick={() =>
+          onClick={() => {
+            if (onSelectReplyTarget) {
+              onSelectReplyTarget(
+                isReplyingHere
+                  ? null
+                  : {
+                      parentCommentId: comment.id,
+                      replyToAuthor: commentAuthorLabel,
+                    }
+              );
+              return;
+            }
             onSetReplyTarget(
               isReplyingHere
                 ? null
@@ -480,9 +511,9 @@ const CommentNode: React.FC<CommentNodeProps> = ({
                   parentCommentId: comment.id,
                   replyToAuthor: commentAuthorLabel,
                 }
-            )
-          }
-          className="inline-flex items-center gap-1 py-0.5 hover:text-[#526457] transition"
+            );
+          }}
+          className="inline-flex items-center gap-1 py-0.5 hover:text-[#526457] transition cursor-pointer"
         >
           <CornerDownRight className="h-3 w-3" />
           Reply
@@ -516,7 +547,7 @@ const CommentNode: React.FC<CommentNodeProps> = ({
         )}
       </div>
 
-      {isReplyingHere && (
+      {!hideInlineCommentComposer && isReplyingHere && (
         <form
           onSubmit={onReplySubmit}
           className="mt-2.5 space-y-2 border-t border-[#E7E3DC] pt-2.5 animate-fade-up"
@@ -535,17 +566,32 @@ const CommentNode: React.FC<CommentNodeProps> = ({
             />
             <button
               type="submit"
-              disabled={!replyText.trim()}
-              className="shrink-0 rounded-lg bg-[#526457] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#435348] disabled:opacity-40"
+              disabled={
+                isSubmittingReply ||
+                replyAttachments.some((a) => a.status === 'compressing' || a.status === 'uploading' || a.status === 'error') ||
+                (!replyText.trim() && !replyAttachments.some((a) => a.status === 'done'))
+              }
+              className="shrink-0 rounded-lg bg-[#526457] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#435348] disabled:opacity-40 cursor-pointer"
             >
-              Send
+              {isSubmittingReply ? 'Sending...' : 'Send'}
             </button>
           </div>
-          <IdentitySelectorPill
-            displayName={currentUserDisplayName}
-            isAnonymous={replyAnon}
-            onChange={onSetReplyAnon}
-          />
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <IdentitySelectorPill
+              displayName={currentUserDisplayName}
+              isAnonymous={replyAnon}
+              onChange={onSetReplyAnon}
+            />
+            <MediaAttachmentPicker
+              items={replyAttachments}
+              onChange={onSetReplyAttachments}
+              purpose="reply_image"
+              maxItems={4}
+              compact
+              label="Image"
+              disabled={isSubmittingReply}
+            />
+          </div>
         </form>
       )}
 
@@ -570,15 +616,20 @@ const CommentNode: React.FC<CommentNodeProps> = ({
               replyTarget={replyTarget}
               replyText={replyText}
               replyAnon={replyAnon}
+              replyAttachments={replyAttachments}
+              isSubmittingReply={isSubmittingReply}
               onSetReplyTarget={onSetReplyTarget}
               onSetReplyText={onSetReplyText}
               onSetReplyAnon={onSetReplyAnon}
+              onSetReplyAttachments={onSetReplyAttachments}
               onReplySubmit={onReplySubmit}
               onToggleCommentLike={onToggleCommentLike}
               onDeleteComment={onDeleteComment}
               onReportComment={onReportComment}
               onAuthorClick={onAuthorClick}
               showCommentAttachments={showCommentAttachments}
+              hideInlineCommentComposer={hideInlineCommentComposer}
+              onSelectReplyTarget={onSelectReplyTarget}
             />
           ))}
         </div>
@@ -627,13 +678,21 @@ interface PostCardProps {
   onToggleBookmark: (postId: string) => void;
   onShare: (postId: string) => void;
   onVotePoll: (postId: string, optionId: string) => void;
-  onAddComment: (postId: string, content: string, isAnonymous: boolean) => void | Promise<boolean>;
+  onAddComment: (
+    postId: string,
+    content: string,
+    isAnonymous: boolean,
+    mediaIds?: string[],
+    attachments?: MediaAttachmentItem[]
+  ) => void | Promise<boolean>;
   onAddReply: (
     postId: string,
     parentCommentId: string,
     content: string,
     isAnonymous: boolean,
-    replyToAuthor?: string
+    replyToAuthor?: string,
+    mediaIds?: string[],
+    attachments?: MediaAttachmentItem[]
   ) => void | Promise<boolean>;
   onDeleteComment?: (postId: string, commentId: string) => void;
   onToggleCommentLike: (postId: string, commentId: string) => void;
@@ -644,6 +703,9 @@ interface PostCardProps {
   onOpenDetail?: (postId: string) => void;
   isFeedPreview?: boolean;
   defaultCommentsOpen?: boolean;
+  onSelectReplyTarget?: (target: { parentCommentId: string; replyToAuthor: string } | null) => void;
+  externalReplyTarget?: { parentCommentId: string; replyToAuthor: string } | null;
+  hideInlineCommentComposer?: boolean;
   previewMode?: boolean;
   romanticConfessionCard?: boolean;
 }
@@ -673,6 +735,9 @@ export const PostCard: React.FC<PostCardProps> = ({
   onOpenDetail,
   isFeedPreview = false,
   defaultCommentsOpen = false,
+  hideInlineCommentComposer = false,
+  onSelectReplyTarget,
+  externalReplyTarget,
   previewMode = false,
   romanticConfessionCard = true,
 }) => {
@@ -680,12 +745,26 @@ export const PostCard: React.FC<PostCardProps> = ({
   const [expandedCommentIds, setExpandedCommentIds] = useState<Record<string, boolean>>({});
   const [commentText, setCommentText] = useState('');
   const [commentAnon, setCommentAnon] = useState(defaultAnonymous);
+  const [commentAttachments, setCommentAttachments] = useState<PendingAttachmentItem[]>([]);
+  const [isSubmittingComment, setIsSubmittingComment] = useState(false);
   const [replyTarget, setReplyTarget] = useState<{
     parentCommentId: string;
     replyToAuthor: string;
   } | null>(null);
   const [replyText, setReplyText] = useState('');
   const [replyAnon, setReplyAnon] = useState(defaultAnonymous);
+  const [replyAttachments, setReplyAttachments] = useState<PendingAttachmentItem[]>([]);
+  const [isSubmittingReply, setIsSubmittingReply] = useState(false);
+  useEffect(() => {
+    if (externalReplyTarget?.parentCommentId) {
+      setExpandedCommentIds((prev) =>
+        prev[externalReplyTarget.parentCommentId]
+          ? prev
+          : { ...prev, [externalReplyTarget.parentCommentId]: true }
+      );
+    }
+  }, [externalReplyTarget?.parentCommentId]);
+
   const [menuOpen, setMenuOpen] = useState(false);
   const [reactionTrayOpen, setReactionTrayOpen] = useState(false);
   const [poppingReaction, setPoppingReaction] = useState<string | null>(null);
@@ -726,17 +805,61 @@ export const PostCard: React.FC<PostCardProps> = ({
     topReactions.push([post.myReaction, reactionCounts[post.myReaction] ?? 1]);
   }
 
+  const buildReadyAttachments = (items: PendingAttachmentItem[]): {
+    mediaIds: string[];
+    attachments: MediaAttachmentItem[];
+  } => {
+    const doneItems = items.filter((it) => it.status === 'done');
+    const mediaIds = doneItems
+      .map((it) => it.mediaId)
+      .filter((id): id is string => Boolean(id));
+    const attachments: MediaAttachmentItem[] = doneItems
+      .filter((it) => Boolean(it.url))
+      .map((it, idx) => ({
+        id: it.mediaId || `${it.localId}-${idx}`,
+        mediaId: it.mediaId || it.localId,
+        kind: 'image',
+        mimeType: it.file.type || 'image/webp',
+        sizeBytes: it.file.size,
+        url: it.url || null,
+        originalUrl: it.url || null,
+      }));
+    return { mediaIds, attachments };
+  };
+
   const handleCommentSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmittingComment) return;
+    if (commentAttachments.some((a) => a.status === 'compressing' || a.status === 'uploading' || a.status === 'error')) {
+      return;
+    }
     const trimmed = commentText.trim();
-    if (!trimmed) return;
+    const { mediaIds, attachments } = buildReadyAttachments(commentAttachments);
+    if (!trimmed && attachments.length === 0) return;
+    const savedAttachments = commentAttachments;
+    const finalContent = trimmed;
+    setIsSubmittingComment(true);
     setCommentText('');
+    setCommentAttachments([]);
     setShowComments(true);
-    void Promise.resolve(onAddComment(post.id, trimmed, commentAnon)).then((ok) => {
-      if (ok === false) {
-        setCommentText(trimmed);
-      }
-    });
+    void Promise.resolve(
+      onAddComment(
+        post.id,
+        finalContent,
+        commentAnon,
+        mediaIds.length > 0 ? mediaIds : undefined,
+        attachments.length > 0 ? attachments : undefined
+      )
+    )
+      .then((ok) => {
+        if (ok === false) {
+          setCommentText(trimmed);
+          setCommentAttachments(savedAttachments);
+        }
+      })
+      .finally(() => {
+        setIsSubmittingComment(false);
+      });
   };
 
   const handleToggleExpand = (commentId: string) => {
@@ -745,30 +868,45 @@ export const PostCard: React.FC<PostCardProps> = ({
 
   const handleReplySubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!replyTarget) return;
+    if (!replyTarget || isSubmittingReply) return;
+    if (replyAttachments.some((a) => a.status === 'compressing' || a.status === 'uploading' || a.status === 'error')) {
+      return;
+    }
     const trimmed = replyText.trim();
-    if (!trimmed) return;
+    const { mediaIds, attachments } = buildReadyAttachments(replyAttachments);
+    if (!trimmed && attachments.length === 0) return;
     const savedTarget = replyTarget;
+    const savedAttachments = replyAttachments;
+    const finalContent = trimmed;
+    setIsSubmittingReply(true);
     setExpandedCommentIds((prev) => ({
       ...prev,
       [savedTarget.parentCommentId]: true,
     }));
     setReplyText('');
+    setReplyAttachments([]);
     setReplyTarget(null);
     void Promise.resolve(
       onAddReply(
         post.id,
         savedTarget.parentCommentId,
-        trimmed,
+        finalContent,
         replyAnon,
-        savedTarget.replyToAuthor
+        savedTarget.replyToAuthor,
+        mediaIds.length > 0 ? mediaIds : undefined,
+        attachments.length > 0 ? attachments : undefined
       )
-    ).then((ok) => {
-      if (ok === false) {
-        setReplyTarget(savedTarget);
-        setReplyText(trimmed);
-      }
-    });
+    )
+      .then((ok) => {
+        if (ok === false) {
+          setReplyTarget(savedTarget);
+          setReplyText(trimmed);
+          setReplyAttachments(savedAttachments);
+        }
+      })
+      .finally(() => {
+        setIsSubmittingReply(false);
+      });
   };
 
   const handleSaveEdit = (e: React.FormEvent) => {
@@ -796,9 +934,21 @@ export const PostCard: React.FC<PostCardProps> = ({
     isAdminView ? c.moderationStatus !== 'removed' : c.moderationStatus === 'published'
   );
   const totalCommentCount = countCommentsRecursive(visibleComments, isAdminView);
+  const cardCanOpenDetail = Boolean(isFeedPreview && !previewMode && onOpenDetail);
 
   return (
     <article
+      onClick={
+        cardCanOpenDetail
+          ? (e) => {
+              const target = e.target as HTMLElement | null;
+              if (target?.closest('button, a, input, textarea, select, [role="button"], form')) {
+                return;
+              }
+              onOpenDetail!(post.id);
+            }
+          : undefined
+      }
       style={
         isConfession
           ? {
@@ -813,7 +963,10 @@ export const PostCard: React.FC<PostCardProps> = ({
       className={cn(
         isConfession
           ? 'relative overflow-visible p-4 sm:p-5 transition-all duration-200'
-          : 'rounded-2xl border border-slate-100 bg-white/95 backdrop-blur-md p-4 sm:p-5 shadow-[0_4px_20px_-4px_rgba(99,102,241,0.08)] transition-all duration-200 hover:border-indigo-100'
+          : hideInlineCommentComposer
+            ? 'rounded-2xl border border-[#E7E3DC] bg-[#F5F2EC] p-4 sm:p-5'
+            : 'rounded-2xl border border-[#E7E3DC] bg-[#F5F2EC] p-3.5 sm:p-4 transition-colors duration-150 hover:border-[#D6D0C5]',
+        cardCanOpenDetail && 'cursor-pointer'
       )}
     >
       {isConfession && (
@@ -1183,25 +1336,41 @@ export const PostCard: React.FC<PostCardProps> = ({
                             </h3>
                           )}
                           <p
-                            className={cn(
-                              'text-[13.5px] sm:text-sm leading-relaxed text-[#1E293B] whitespace-pre-line break-words',
-                              isLongPost && 'line-clamp-5'
-                            )}
+                            className={
+                              isFeedPreview
+                                ? 'text-[15px] leading-[1.35] tracking-[-0.01em] font-normal text-neutral-900 whitespace-pre-line break-words'
+                                : 'text-[17px] leading-[1.4] tracking-[-0.01em] font-normal text-neutral-900 whitespace-pre-line break-words'
+                            }
                           >
-                            {post.content}
+                            {isLongPost && onOpenDetail ? (
+                              <>
+                                {(() => {
+                                  const lines = post.content.split('\n');
+                                  let snippet =
+                                    lines.length > 4
+                                      ? lines.slice(0, 4).join('\n')
+                                      : post.content;
+                                  if (snippet.length > 210) {
+                                    snippet = snippet.slice(0, 210).replace(/\s+\S*$/, '');
+                                  }
+                                  return snippet.trimEnd();
+                                })()}
+                                {'... '}
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onOpenDetail(post.id);
+                                  }}
+                                  className="inline font-medium text-[14px] text-rose-700 hover:underline cursor-pointer"
+                                >
+                                  Show more
+                                </button>
+                              </>
+                            ) : (
+                              post.content
+                            )}
                           </p>
-                          {isLongPost && onOpenDetail && (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onOpenDetail(post.id);
-                              }}
-                              className="inline-flex items-center text-xs font-semibold text-rose-700 hover:underline cursor-pointer"
-                            >
-                              Read more
-                            </button>
-                          )}
                         </motion.div>
 
                         <div className="mt-3 flex justify-end pr-2">
@@ -1288,25 +1457,41 @@ export const PostCard: React.FC<PostCardProps> = ({
                   </h3>
                 )}
                 <p
-                  className={cn(
-                    'text-[13.5px] sm:text-sm leading-relaxed text-[#1E293B] whitespace-pre-line break-words',
-                    isLongPost && 'line-clamp-5'
-                  )}
+                  className={
+                    isFeedPreview
+                      ? 'text-[15px] leading-[1.35] tracking-[-0.01em] font-normal text-neutral-900 whitespace-pre-line break-words'
+                      : 'text-[17px] leading-[1.4] tracking-[-0.01em] font-normal text-neutral-900 whitespace-pre-line break-words'
+                  }
                 >
-                  {post.content}
+                  {isLongPost && onOpenDetail ? (
+                    <>
+                      {(() => {
+                        const lines = post.content.split('\n');
+                        let snippet =
+                          lines.length > 4
+                            ? lines.slice(0, 4).join('\n')
+                            : post.content;
+                        if (snippet.length > 210) {
+                          snippet = snippet.slice(0, 210).replace(/\s+\S*$/, '');
+                        }
+                        return snippet.trimEnd();
+                      })()}
+                      {'... '}
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onOpenDetail(post.id);
+                        }}
+                        className="inline font-medium text-[14px] text-[#526457] hover:underline cursor-pointer"
+                      >
+                        Show more
+                      </button>
+                    </>
+                  ) : (
+                    post.content
+                  )}
                 </p>
-                {isLongPost && onOpenDetail && (
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onOpenDetail(post.id);
-                    }}
-                    className="inline-flex items-center text-xs font-semibold text-[#526457] hover:underline cursor-pointer"
-                  >
-                    Read more
-                  </button>
-                )}
               </div>
             );
           })()}
@@ -1317,6 +1502,8 @@ export const PostCard: React.FC<PostCardProps> = ({
               attachments={post.attachments}
               imageUrls={images}
               altPrefix={post.title || 'Campus post attachment'}
+              isDetail={!isFeedPreview}
+              disableLightbox
             />
           )}
 
@@ -1617,24 +1804,32 @@ export const PostCard: React.FC<PostCardProps> = ({
 
             <button
               type="button"
-              onClick={() => setShowComments((v) => !v)}
-              aria-expanded={showComments}
+              onClick={() => {
+                if (cardCanOpenDetail) {
+                  onOpenDetail!(post.id);
+                } else {
+                  setShowComments((v) => !v);
+                }
+              }}
+              aria-expanded={cardCanOpenDetail ? undefined : showComments}
               className={cn(
-                'inline-flex h-7 items-center gap-1 rounded-lg px-1.5 text-[11px] font-semibold transition active:scale-95',
-                showComments
+                'inline-flex h-7 items-center gap-1 rounded-lg px-1.5 text-[11px] font-semibold transition active:scale-95 cursor-pointer',
+                !cardCanOpenDetail && showComments
                   ? 'bg-[#EDF1EE] text-[#526457]'
                   : 'text-[#55544E] hover:bg-[#F5F2EC] hover:text-[#20211F]'
               )}
               aria-label={
-                showComments
-                  ? `Hide comments (${totalCommentCount})`
-                  : `View comments (${totalCommentCount})`
+                cardCanOpenDetail
+                  ? `View replies (${totalCommentCount})`
+                  : showComments
+                    ? `Hide comments (${totalCommentCount})`
+                    : `View comments (${totalCommentCount})`
               }
-              title={showComments ? 'Hide comments' : 'Comments'}
+              title={cardCanOpenDetail ? 'Reply' : showComments ? 'Hide comments' : 'Comments'}
             >
               <MessageCircle className="h-3.5 w-3.5" />
               <span className="tabular-nums">{totalCommentCount}</span>
-              {totalCommentCount > 0 && (
+              {!cardCanOpenDetail && totalCommentCount > 0 && (
                 <ChevronDown
                   className={cn(
                     'h-3 w-3 opacity-70 transition-transform duration-150',
@@ -1681,35 +1876,59 @@ export const PostCard: React.FC<PostCardProps> = ({
 
       {/* Expandable Comments Thread */}
       {!previewMode && showComments && (
-        <div className="mt-3.5 space-y-3 border-t border-slate-100 pt-3.5 animate-fade-up">
-          <form onSubmit={handleCommentSubmit} className="space-y-2">
-            <div className="flex gap-2">
-              <input
-                type="text"
-                value={commentText}
-                onChange={(e) => setCommentText(e.target.value)}
-                placeholder={
-                  commentAnon
-                    ? 'Write an anonymous comment...'
-                    : 'Add to the campus conversation...'
-                }
-                className="flex-1 rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3.5 py-2 text-xs text-[#20211F] placeholder:text-[#77766F] focus:border-[#526457] focus:bg-white focus:outline-none"
-              />
-              <button
-                type="submit"
-                disabled={!commentText.trim()}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-[#526457] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#435348] disabled:opacity-40 transition"
-              >
-                <Send className="h-3.5 w-3.5" />
-                Reply
-              </button>
+        <div className="mt-4 space-y-3 border-t border-[#E7E3DC] pt-3.5 animate-fade-up">
+          {hideInlineCommentComposer && (
+            <div className="flex items-center justify-between">
+              <h2 className="text-xs font-semibold uppercase tracking-wide text-[#71717A]">
+                Replies ({totalCommentCount})
+              </h2>
             </div>
-            <IdentitySelectorPill
-              displayName={currentUserDisplayName}
-              isAnonymous={commentAnon}
-              onChange={setCommentAnon}
-            />
-          </form>
+          )}
+          {!hideInlineCommentComposer && (
+            <form onSubmit={handleCommentSubmit} className="space-y-2">
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={commentText}
+                  onChange={(e) => setCommentText(e.target.value)}
+                  placeholder={
+                    commentAnon
+                      ? 'Write an anonymous comment...'
+                      : 'Add to the campus conversation...'
+                  }
+                  className="min-w-0 flex-1 rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3.5 py-2 text-xs text-[#20211F] placeholder:text-[#77766F] focus:border-[#526457] focus:bg-white focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={
+                    isSubmittingComment ||
+                    commentAttachments.some((a) => a.status === 'compressing' || a.status === 'uploading' || a.status === 'error') ||
+                    (!commentText.trim() && !commentAttachments.some((a) => a.status === 'done'))
+                  }
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-[#526457] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#435348] disabled:opacity-40 transition cursor-pointer"
+                >
+                  <Send className="h-3.5 w-3.5" />
+                  {isSubmittingComment ? 'Sending...' : 'Reply'}
+                </button>
+              </div>
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <IdentitySelectorPill
+                  displayName={currentUserDisplayName}
+                  isAnonymous={commentAnon}
+                  onChange={setCommentAnon}
+                />
+                <MediaAttachmentPicker
+                  items={commentAttachments}
+                  onChange={setCommentAttachments}
+                  purpose="reply_image"
+                  maxItems={4}
+                  compact
+                  label="Image"
+                  disabled={isSubmittingComment}
+                />
+              </div>
+            </form>
+          )}
 
           {visibleComments.length === 0 ? (
             <p className="text-center text-xs text-[#77766F] py-2">
@@ -1727,18 +1946,23 @@ export const PostCard: React.FC<PostCardProps> = ({
                   currentUserDisplayName={currentUserDisplayName}
                   expandedIds={expandedCommentIds}
                   onToggleExpand={handleToggleExpand}
-                  replyTarget={replyTarget}
+                  replyTarget={externalReplyTarget !== undefined ? externalReplyTarget : replyTarget}
                   replyText={replyText}
                   replyAnon={replyAnon}
+                  replyAttachments={replyAttachments}
+                  isSubmittingReply={isSubmittingReply}
                   onSetReplyTarget={setReplyTarget}
                   onSetReplyText={setReplyText}
                   onSetReplyAnon={setReplyAnon}
+                  onSetReplyAttachments={setReplyAttachments}
                   onReplySubmit={handleReplySubmit}
                   onToggleCommentLike={onToggleCommentLike}
                   onDeleteComment={onDeleteComment}
                   onReportComment={() => onReportPost(post)}
                   onAuthorClick={onAuthorClick}
-                  showCommentAttachments={defaultCommentsOpen}
+                  hideInlineCommentComposer={hideInlineCommentComposer}
+                  onSelectReplyTarget={onSelectReplyTarget}
+                  showCommentAttachments={true}
                 />
               ))}
             </div>

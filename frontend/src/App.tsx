@@ -225,15 +225,22 @@ function replaceCommentIdRecursive(
   comments: PostComment[],
   tempId: string,
   realId: string,
-  moderationStatus: ModerationStatus
+  moderationStatus: ModerationStatus,
+  attachments?: import('./types').MediaAttachmentItem[]
 ): PostComment[] {
   return comments.map((c) => {
     const nextReplies =
       c.replies && c.replies.length > 0
-        ? replaceCommentIdRecursive(c.replies, tempId, realId, moderationStatus)
+        ? replaceCommentIdRecursive(c.replies, tempId, realId, moderationStatus, attachments)
         : c.replies;
     if (c.id === tempId) {
-      return { ...c, id: realId, moderationStatus, replies: nextReplies };
+      return {
+        ...c,
+        id: realId,
+        moderationStatus,
+        attachments: attachments && attachments.length > 0 ? attachments : c.attachments,
+        replies: nextReplies,
+      };
     }
     return nextReplies !== c.replies ? { ...c, replies: nextReplies } : c;
   });
@@ -799,6 +806,7 @@ export function App() {
             likes: Number(rawC.likes ?? 0),
             moderationStatus: 'published',
             reportedBy: [],
+            attachments: Array.isArray(rawC.attachments) ? rawC.attachments : [],
             replies: [],
           };
           const hasCommentId = (list: PostComment[], targetId: string): boolean =>
@@ -824,6 +832,10 @@ export function App() {
                     id: mappedComment.id,
                     author: mappedComment.author ?? c.author,
                     likes: mappedComment.likes,
+                    attachments:
+                      mappedComment.attachments && mappedComment.attachments.length > 0
+                        ? mappedComment.attachments
+                        : c.attachments,
                     isOwnComment: c.isOwnComment ?? true,
                   };
                 }
@@ -848,6 +860,10 @@ export function App() {
                       id: mappedComment.id,
                       author: mappedComment.author ?? r.author,
                       likes: mappedComment.likes,
+                      attachments:
+                        mappedComment.attachments && mappedComment.attachments.length > 0
+                          ? mappedComment.attachments
+                          : r.attachments,
                       isOwnComment: r.isOwnComment ?? true,
                     };
                   }
@@ -2033,7 +2049,9 @@ export function App() {
   const handleAddComment = async (
     postId: string,
     content: string,
-    isAnonymous: boolean
+    isAnonymous: boolean,
+    mediaIds?: string[],
+    attachments?: import('./types').MediaAttachmentItem[]
   ): Promise<boolean> => {
     if (user.isSuspended) {
       showToast('Account suspended from commenting.', 'warning');
@@ -2069,6 +2087,7 @@ export function App() {
       likes: 0,
       moderationStatus: status,
       reportedBy: [],
+      attachments: attachments && attachments.length > 0 ? attachments : undefined,
       replies: [],
     };
 
@@ -2079,7 +2098,14 @@ export function App() {
     );
     if (hasBackendAuth()) {
       try {
-        const res = await apiClient.addComment(postId, { content, isAnonymous });
+        const res = await apiClient.addComment(postId, {
+          content,
+          isAnonymous,
+          mediaIds: mediaIds && mediaIds.length > 0 ? mediaIds : undefined,
+        });
+        const serverAttachments = Array.isArray(res.comment?.attachments)
+          ? res.comment.attachments
+          : undefined;
         setPosts((prev) =>
           prev.map((p) => {
             if (p.id !== postId) return p;
@@ -2092,6 +2118,7 @@ export function App() {
                         ...c,
                         id: res.comment.id,
                         isOwnComment: true,
+                        attachments: serverAttachments ?? c.attachments,
                         moderationStatus: (res.heldForReview
                           ? 'pending_review'
                           : 'published') as ModerationStatus,
@@ -2132,7 +2159,9 @@ export function App() {
     parentCommentId: string,
     content: string,
     isAnonymous: boolean,
-    replyToAuthor?: string
+    replyToAuthor?: string,
+    mediaIds?: string[],
+    attachments?: import('./types').MediaAttachmentItem[]
   ): Promise<boolean> => {
     if (user.isSuspended) {
       showToast('Account suspended from replying.', 'warning');
@@ -2169,6 +2198,7 @@ export function App() {
       likes: 0,
       moderationStatus: status,
       reportedBy: [],
+      attachments: attachments && attachments.length > 0 ? attachments : undefined,
       replies: [],
     };
 
@@ -2188,6 +2218,7 @@ export function App() {
           content,
           isAnonymous,
           parentId: parentCommentId,
+          mediaIds: mediaIds && mediaIds.length > 0 ? mediaIds : undefined,
         });
         const hasIdRecursive = (list: PostComment[], targetId: string): boolean =>
           list.some(
@@ -2199,10 +2230,13 @@ export function App() {
             .map((c) =>
               c.replies?.length ? { ...c, replies: removeIdRecursive(c.replies, targetId) } : c
             );
+        const serverAttachments = Array.isArray(res.comment?.attachments)
+          ? res.comment.attachments
+          : undefined;
         setPosts((prev) =>
           prev.map((p) => {
             if (p.id !== postId) return p;
-            const alreadySynced = hasIdRecursive(p.comments, res.comment.id);
+            const alreadySynced = p.comments.some((c) => c.id === res.comment.id);
             const nextComments = alreadySynced
               ? removeIdRecursive(p.comments, tempReplyId)
               : replaceCommentIdRecursive(
@@ -2211,7 +2245,8 @@ export function App() {
                   res.comment.id,
                   (res.heldForReview
                     ? 'pending_review'
-                    : 'published') as ModerationStatus
+                    : 'published') as ModerationStatus,
+                  serverAttachments
                 );
             return { ...p, comments: nextComments };
           })
@@ -2526,7 +2561,8 @@ export function App() {
     replyTo?: CommunityMessage['replyTo'],
     fileName?: string,
     imageUrl?: string,
-    mediaIds?: string[]
+    mediaIds?: string[],
+    attachments?: import('./types').MediaAttachmentItem[]
   ) => {
     if (hasBackendAuth()) {
       const tempId = `msg-tmp-${Date.now()}`;
@@ -2545,6 +2581,7 @@ export function App() {
         isAnonymous,
         text,
         imageUrl,
+        attachments: attachments && attachments.length > 0 ? attachments : undefined,
         fileName,
         replyTo,
         reactions: {},
@@ -2606,6 +2643,7 @@ export function App() {
       isAnonymous,
       text,
       imageUrl,
+      attachments: attachments && attachments.length > 0 ? attachments : undefined,
       fileName,
       replyTo,
       reactions: {},
@@ -3141,7 +3179,10 @@ export function App() {
       isDemoMode={demoActive && !hasBackendAuth()}
       adminMode={adminMode}
       onToggleAdminMode={() => setAdminMode((v) => !v)}
-      hideChrome={activeSection === 'communities' && Boolean(activeCommunityChatId)}
+      hideChrome={
+        (activeSection === 'communities' && Boolean(activeCommunityChatId)) ||
+        activeSection === 'post-detail'
+      }
       onGoogleSignIn={handleGoogleSignIn}
       onSignOut={() => {
         if (hasBackendAuth()) {

@@ -521,7 +521,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
         aria-label="Mobile Bottom Navigation"
         className={cn(
           'fixed bottom-0 inset-x-0 z-30 border-t border-slate-100 bg-white/95 backdrop-blur-md shadow-[0_-4px_20px_-4px_rgba(99,102,241,0.08)] lg:hidden will-change-transform transition-transform duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none',
-          isKeyboardOpen
+          isKeyboardOpen || activeSection === 'post-detail'
             ? 'hidden'
             : isNavVisible
               ? 'translate-y-0'

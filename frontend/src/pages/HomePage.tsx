@@ -57,13 +57,21 @@ interface HomePageProps {
   onToggleBookmark: (postId: string) => void;
   onShare: (postId: string) => void;
   onVotePoll: (postId: string, optionId: string) => void;
-  onAddComment: (postId: string, content: string, isAnonymous: boolean) => void | Promise<boolean>;
+  onAddComment: (
+    postId: string,
+    content: string,
+    isAnonymous: boolean,
+    mediaIds?: string[],
+    attachments?: import('../types').MediaAttachmentItem[]
+  ) => void | Promise<boolean>;
   onAddReply: (
     postId: string,
     parentCommentId: string,
     content: string,
     isAnonymous: boolean,
-    replyToAuthor?: string
+    replyToAuthor?: string,
+    mediaIds?: string[],
+    attachments?: import('../types').MediaAttachmentItem[]
   ) => void | Promise<boolean>;
   onDeleteComment?: (postId: string, commentId: string) => void;
   onToggleCommentLike: (postId: string, commentId: string) => void;
@@ -260,7 +268,7 @@ export const HomePage: React.FC<HomePageProps> = ({
       )}
 
       {/* Clean Campus Feed */}
-      <div className="space-y-3.5">
+      <div className="mx-2 sm:mx-0 space-y-2.5">
         {loadError && visiblePosts.length === 0 ? (
           <div className="rounded-2xl border border-[#E2E8F0] bg-white p-8 text-center">
             <p className="text-sm font-semibold text-[#0F172A]">
@@ -345,6 +353,7 @@ export const HomePage: React.FC<HomePageProps> = ({
               onAuthorClick={onAuthorClick}
               onTagClick={onTagClick}
               onOpenDetail={onOpenPostDetail}
+              isFeedPreview={true}
               romanticConfessionCard={feedFilter === 'confessions'}
             />
           ))

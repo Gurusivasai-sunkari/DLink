@@ -12,13 +12,21 @@ interface SavedPageProps {
   onToggleBookmark: (postId: string) => void;
   onShare: (postId: string) => void;
   onVotePoll: (postId: string, optionId: string) => void;
-  onAddComment: (postId: string, content: string, isAnonymous: boolean) => void | Promise<boolean>;
+  onAddComment: (
+    postId: string,
+    content: string,
+    isAnonymous: boolean,
+    mediaIds?: string[],
+    attachments?: import('../types').MediaAttachmentItem[]
+  ) => void | Promise<boolean>;
   onAddReply: (
     postId: string,
     parentCommentId: string,
     content: string,
     isAnonymous: boolean,
-    replyToAuthor?: string
+    replyToAuthor?: string,
+    mediaIds?: string[],
+    attachments?: import('../types').MediaAttachmentItem[]
   ) => void | Promise<boolean>;
   onDeleteComment?: (postId: string, commentId: string) => void;
   onToggleCommentLike: (postId: string, commentId: string) => void;

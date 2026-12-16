@@ -278,7 +278,8 @@ interface CommunityChatViewProps {
     replyTo?: CommunityMessage['replyTo'],
     fileName?: string,
     imageUrl?: string,
-    mediaIds?: string[]
+    mediaIds?: string[],
+    attachments?: import('../../types').MediaAttachmentItem[]
   ) => void;
   onReactMessage: (messageId: string, emoji: string) => void;
   onReportMessage: (msg: CommunityMessage) => void;

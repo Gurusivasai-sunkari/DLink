@@ -29,7 +29,7 @@ export const AuthorIdentity: React.FC<AuthorIdentityProps> = ({
         <div
           className={cn(
             'flex shrink-0 items-center justify-center rounded-full bg-slate-900 text-blue-100 ring-1 ring-slate-200',
-            compact ? 'h-7 w-7' : 'h-9 w-9'
+            compact ? 'h-7 w-7' : 'h-[38px] w-[38px]'
           )}
           title="Anonymous Student — public identity hidden"
         >
@@ -37,15 +37,15 @@ export const AuthorIdentity: React.FC<AuthorIdentityProps> = ({
         </div>
         <div className="min-w-0">
           <div className="flex items-center gap-1.5">
-            <span className="truncate whitespace-nowrap text-sm font-semibold tracking-tight text-[#20211F]">
+            <span className="truncate whitespace-nowrap text-[14px] font-semibold tracking-tight text-neutral-900">
               Anonymous S...
             </span>
             <ShieldCheck
-              className="h-3.5 w-3.5 shrink-0 text-[#52525B]"
+              className="h-3.5 w-3.5 shrink-0 text-neutral-500"
               aria-label="Campus verified"
             />
           </div>
-          <p className="truncate whitespace-nowrap text-[12px] text-[#71717A]">
+          <p className="truncate whitespace-nowrap text-[13px] text-neutral-500">
             {timestamp}
           </p>
         </div>
@@ -66,6 +66,7 @@ export const AuthorIdentity: React.FC<AuthorIdentityProps> = ({
           avatarColor={author.avatarColor}
           alt={author.name}
           size={compact ? 'xs' : 'sm'}
+          className={compact ? 'h-7 w-7' : 'h-[38px] w-[38px]'}
         />
       </button>
       <div className="min-w-0">
@@ -73,7 +74,7 @@ export const AuthorIdentity: React.FC<AuthorIdentityProps> = ({
           <button
             type="button"
             onClick={() => onAuthorClick?.(author)}
-            className="truncate text-sm font-semibold tracking-tight text-[#20211F] hover:text-[#526457] transition-colors"
+            className="truncate text-[14px] font-semibold tracking-tight text-neutral-900 hover:text-[#526457] transition-colors cursor-pointer"
           >
             {author.name}
           </button>
@@ -84,7 +85,7 @@ export const AuthorIdentity: React.FC<AuthorIdentityProps> = ({
             />
           )}
         </div>
-        <p className="text-xs text-[#77766F] truncate">
+        <p className="text-[13px] text-neutral-500 truncate">
           {author.department} • {author.year} • {timestamp}
         </p>
       </div>

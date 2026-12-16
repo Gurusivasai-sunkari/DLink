@@ -1,15 +1,33 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { AlertTriangle, ArrowLeft, Lock, RefreshCw } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { motion, useReducedMotion } from 'framer-motion';
+import {
+  AlertTriangle,
+  ArrowLeft,
+  ChevronDown,
+  ImagePlus,
+  Loader2,
+  Lock,
+  RefreshCw,
+  RotateCcw,
+  Send,
+  VenetianMask,
+  X,
+} from 'lucide-react';
 import type {
   CommunityPost,
+  MediaAttachmentItem,
   ModerationStatus,
   PublicAuthor,
   ReactionType,
   UserProfile,
 } from '../types';
-import { apiClient, ApiError } from '../services/api';
+import { apiClient, ApiError, isBackendConfigured } from '../services/api';
+import { authStorage } from '../features/auth/mockAuth';
+import { compressImageToWebP } from '../utils/imageCompress';
 import { mapBackendPost } from '../services/mappers';
 import { PostCard } from '../components/PostCard';
+import { UserAvatar } from '../components/UserAvatar';
+import type { PendingAttachmentItem } from '../components/media/MediaAttachmentPicker';
 
 interface PostDetailPageProps {
   postId: string | null;
@@ -23,13 +41,21 @@ interface PostDetailPageProps {
   onToggleBookmark: (postId: string) => void;
   onShare: (postId: string) => void;
   onVotePoll: (postId: string, optionId: string) => void;
-  onAddComment: (postId: string, content: string, isAnonymous: boolean) => void | Promise<boolean>;
+  onAddComment: (
+    postId: string,
+    content: string,
+    isAnonymous: boolean,
+    mediaIds?: string[],
+    attachments?: MediaAttachmentItem[]
+  ) => void | Promise<boolean>;
   onAddReply: (
     postId: string,
     parentCommentId: string,
     content: string,
     isAnonymous: boolean,
-    replyToAuthor?: string
+    replyToAuthor?: string,
+    mediaIds?: string[],
+    attachments?: MediaAttachmentItem[]
   ) => void | Promise<boolean>;
   onDeleteComment?: (postId: string, commentId: string) => void;
   onToggleCommentLike: (postId: string, commentId: string) => void;
@@ -72,6 +98,198 @@ export const PostDetailPage: React.FC<PostDetailPageProps> = ({
     kind: 'not_found' | 'forbidden' | 'network';
     message: string;
   } | null>(null);
+  const [replyText, setReplyText] = useState('');
+  const [replyAnon, setReplyAnon] = useState(user.defaultAnonymous);
+  const [replyImages, setReplyImages] = useState<PendingAttachmentItem[]>([]);
+  const [replyingTo, setReplyingTo] = useState<{
+    parentCommentId: string;
+    replyToAuthor: string;
+  } | null>(null);
+  const [isSubmittingReply, setIsSubmittingReply] = useState(false);
+  const [isExiting, setIsExiting] = useState(false);
+  const prefersReducedMotion = useReducedMotion();
+  const replyImageInputRef = useRef<HTMLInputElement>(null);
+  const replyTextareaRef = useRef<HTMLTextAreaElement>(null);
+
+  const handleBackClick = useCallback(() => {
+    if (isExiting) return;
+    if (prefersReducedMotion) {
+      onBack();
+      return;
+    }
+    setIsExiting(true);
+    window.setTimeout(() => {
+      onBack();
+    }, 280);
+  }, [isExiting, onBack, prefersReducedMotion]);
+
+  const MAX_REPLY_IMAGES = 4;
+  const isUploadingReplyImages = replyImages.some(
+    (it) => it.status === 'compressing' || it.status === 'uploading'
+  );
+  const hasReplyImageError = replyImages.some((it) => it.status === 'error');
+  const readyReplyImages = replyImages.filter((it) => it.status === 'done');
+
+  const uploadReplyImage = async (item: PendingAttachmentItem) => {
+    const controller = new AbortController();
+    setReplyImages((prev) =>
+      prev.map((x) =>
+        x.localId === item.localId
+          ? { ...x, status: 'compressing', progress: 0, error: undefined, abortController: controller }
+          : x
+      )
+    );
+    try {
+      const processed = item.file.type.startsWith('image/')
+        ? await compressImageToWebP(item.file, { maxDimension: 2048, quality: 0.82 })
+        : item.file;
+      if (controller.signal.aborted) return;
+
+      if (isBackendConfigured() && authStorage.getToken()) {
+        setReplyImages((prev) =>
+          prev.map((x) =>
+            x.localId === item.localId ? { ...x, status: 'uploading', progress: 5 } : x
+          )
+        );
+        const res = await apiClient.uploadFileDirectToR2(processed, 'reply_image', {
+          signal: controller.signal,
+          onProgress: (pct) => {
+            setReplyImages((prev) =>
+              prev.map((x) => (x.localId === item.localId ? { ...x, progress: pct } : x))
+            );
+          },
+        });
+        const resolvedUrl =
+          res.media.variants?.feedUrl || res.media.accessUrl || res.media.publicUrl || '';
+        setReplyImages((prev) =>
+          prev.map((x) =>
+            x.localId === item.localId
+              ? {
+                  ...x,
+                  status: 'done',
+                  progress: 100,
+                  mediaId: res.media.id,
+                  url: resolvedUrl,
+                  abortController: undefined,
+                }
+              : x
+          )
+        );
+      } else {
+        const dataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+          reader.onerror = () => reject(new Error('Failed to read file.'));
+          reader.readAsDataURL(processed);
+        });
+        setReplyImages((prev) =>
+          prev.map((x) =>
+            x.localId === item.localId
+              ? { ...x, status: 'done', progress: 100, url: dataUrl, abortController: undefined }
+              : x
+          )
+        );
+      }
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        setReplyImages((prev) => prev.filter((x) => x.localId !== item.localId));
+        return;
+      }
+      const msg = err instanceof Error ? err.message : 'Upload failed.';
+      setReplyImages((prev) =>
+        prev.map((x) =>
+          x.localId === item.localId
+            ? { ...x, status: 'error', error: msg, abortController: undefined }
+            : x
+        )
+      );
+    }
+  };
+
+  const handleSelectReplyImages = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const remaining = Math.max(0, MAX_REPLY_IMAGES - replyImages.length);
+    const files = Array.from(e.target.files ?? []).slice(0, remaining);
+    e.target.value = '';
+    if (!files.length) return;
+    const newItems: PendingAttachmentItem[] = files.map((file) => ({
+      localId: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      file,
+      previewUrl: file.type.startsWith('image/') ? URL.createObjectURL(file) : '',
+      status: 'compressing',
+      progress: 0,
+    }));
+    setReplyImages((prev) => [...prev, ...newItems].slice(0, MAX_REPLY_IMAGES));
+    newItems.forEach((it) => {
+      void uploadReplyImage(it);
+    });
+  };
+
+  const handleRemoveReplyImage = (item: PendingAttachmentItem) => {
+    item.abortController?.abort();
+    if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+    if (item.mediaId && isBackendConfigured() && authStorage.getToken()) {
+      void apiClient.deleteMedia(item.mediaId).catch(() => {});
+    }
+    setReplyImages((prev) => prev.filter((x) => x.localId !== item.localId));
+  };
+
+  const handleBottomReplySubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activePost || isSubmittingReply || isUploadingReplyImages || hasReplyImageError) return;
+    const trimmed = replyText.trim();
+    if (!trimmed && readyReplyImages.length === 0) return;
+
+    const mediaIds = readyReplyImages
+      .map((it) => it.mediaId)
+      .filter((id): id is string => Boolean(id));
+    const attachments: MediaAttachmentItem[] = readyReplyImages
+      .filter((it) => Boolean(it.url))
+      .map((it, idx) => ({
+        id: it.mediaId || `${it.localId}-${idx}`,
+        mediaId: it.mediaId || it.localId,
+        kind: 'image',
+        mimeType: it.file.type || 'image/webp',
+        sizeBytes: it.file.size,
+        url: it.url || null,
+        originalUrl: it.url || null,
+      }));
+
+    setIsSubmittingReply(true);
+    try {
+      const ok = await Promise.resolve(
+        replyingTo
+          ? onAddReply(
+              activePost.id,
+              replyingTo.parentCommentId,
+              trimmed,
+              replyAnon,
+              replyingTo.replyToAuthor,
+              mediaIds.length > 0 ? mediaIds : undefined,
+              attachments.length > 0 ? attachments : undefined
+            )
+          : onAddComment(
+              activePost.id,
+              trimmed,
+              replyAnon,
+              mediaIds.length > 0 ? mediaIds : undefined,
+              attachments.length > 0 ? attachments : undefined
+            )
+      );
+      if (ok !== false) {
+        replyImages.forEach((it) => {
+          if (it.previewUrl) URL.revokeObjectURL(it.previewUrl);
+        });
+        setReplyText('');
+        setReplyImages([]);
+        setReplyingTo(null);
+        if (replyTextareaRef.current) {
+          replyTextareaRef.current.style.height = 'auto';
+        }
+      }
+    } finally {
+      setIsSubmittingReply(false);
+    }
+  };
 
   const loadPost = useCallback(async () => {
     if (!postId) {
@@ -141,21 +359,30 @@ export const PostDetailPage: React.FC<PostDetailPageProps> = ({
   const activePost = cachedPost ?? fetchedPost;
 
   return (
-    <div className="space-y-4 pb-24">
-      {/* Compact Sticky Subheader */}
-      <div className="flex items-center justify-between gap-3 rounded-2xl border border-[#E7E3DC] bg-white px-3.5 py-2.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+    <motion.div
+      initial={prefersReducedMotion ? false : { opacity: 0, x: 18 }}
+      animate={isExiting ? { opacity: 0, x: 24 } : { opacity: 1, x: 0 }}
+      transition={{
+        duration: prefersReducedMotion ? 0 : 0.28,
+        ease: [0.22, 1, 0.36, 1],
+      }}
+      className="mx-auto flex min-h-screen w-full max-w-[620px] flex-col px-3 sm:px-4 pb-32"
+    >
+      {/* Minimal Glassy Header Row */}
+      <header className="sticky top-0 z-20 -mx-3 sm:-mx-4 flex items-center gap-3 bg-[#F8FAFC]/85 px-3 sm:px-4 py-3 backdrop-blur-md">
         <button
           type="button"
-          onClick={onBack}
-          className="inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-semibold text-[#20211F] hover:bg-[#F5F2EC] transition cursor-pointer"
+          onClick={handleBackClick}
+          disabled={isExiting}
+          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-black/10 bg-white/75 text-neutral-800 shadow-sm backdrop-blur-xl transition hover:bg-white cursor-pointer disabled:opacity-60"
           aria-label="Back to feed"
         >
-          <ArrowLeft className="h-4 w-4" />
-          <span>Back</span>
+          <ArrowLeft className="h-5 w-5" />
         </button>
-        <h1 className="font-display text-sm font-bold text-[#20211F]">Post</h1>
-        <div className="w-14" aria-hidden="true" />
-      </div>
+        <h1 className="font-display text-[18px] font-bold tracking-tight text-neutral-900">
+          Post
+        </h1>
+      </header>
 
       {loading && !activePost && (
         <div
@@ -241,6 +468,14 @@ export const PostDetailPage: React.FC<PostDetailPageProps> = ({
             defaultAnonymous={user.defaultAnonymous}
             isFeedPreview={false}
             defaultCommentsOpen={true}
+            hideInlineCommentComposer={true}
+            externalReplyTarget={replyingTo}
+            onSelectReplyTarget={(target) => {
+              setReplyingTo(target);
+              if (target) {
+                window.setTimeout(() => replyTextareaRef.current?.focus(), 40);
+              }
+            }}
             onToggleLike={onToggleLike}
             onReactPost={onReactPost}
             onToggleBookmark={onToggleBookmark}
@@ -261,8 +496,221 @@ export const PostDetailPage: React.FC<PostDetailPageProps> = ({
             isAdminView={isAdminView}
             onAdminModeratePost={onAdminModeratePost}
           />
+
+          {/* Glassy Floating Reply Composer Dock */}
+          <motion.div
+            initial={prefersReducedMotion ? false : { opacity: 0, y: 12 }}
+            animate={isExiting ? { opacity: 0, y: 12 } : { opacity: 1, y: 0 }}
+            transition={{
+              duration: prefersReducedMotion ? 0 : 0.24,
+              ease: [0.22, 1, 0.36, 1],
+            }}
+            className="fixed bottom-3 inset-x-0 z-40 px-3 pb-[env(safe-area-inset-bottom)]"
+          >
+            <form
+              onSubmit={handleBottomReplySubmit}
+              className="mx-auto w-full max-w-[620px] rounded-[28px] border border-black/10 bg-white/75 px-3 py-2 shadow-[0_8px_32px_rgba(0,0,0,0.08)] backdrop-blur-xl transition-all duration-200"
+            >
+              {replyingTo && (
+                <div className="mb-1.5 flex items-center justify-between gap-2 px-1 text-[12px] text-neutral-600">
+                  <span className="truncate">
+                    Replying to{' '}
+                    <strong className="font-semibold text-neutral-900">
+                      {replyingTo.replyToAuthor}
+                    </strong>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setReplyingTo(null)}
+                    aria-label="Cancel reply"
+                    className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-black/[0.06] text-neutral-600 hover:bg-black/[0.12] hover:text-neutral-900 cursor-pointer"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              )}
+              {replyImages.some((x) => x.status === 'error' && x.error) && (
+                <p className="mb-2 rounded-xl border border-rose-200 bg-rose-50/90 px-3 py-1.5 text-[11px] text-rose-700">
+                  {replyImages.find((x) => x.status === 'error')?.error}
+                </p>
+              )}
+
+              {replyImages.length > 0 && (
+                <div className="mb-2 flex items-center gap-2 overflow-x-auto pb-1">
+                  {replyImages.map((it) => (
+                    <div
+                      key={it.localId}
+                      className="relative h-16 w-16 shrink-0 overflow-hidden rounded-xl border border-black/10 bg-neutral-100"
+                    >
+                      {it.previewUrl ? (
+                        <img
+                          src={it.previewUrl}
+                          alt={it.file.name}
+                          className="h-full w-full object-cover"
+                        />
+                      ) : (
+                        <div className="flex h-full w-full items-center justify-center p-1 text-center text-[10px] text-neutral-600 break-all">
+                          {it.file.name}
+                        </div>
+                      )}
+
+                      {(it.status === 'compressing' || it.status === 'uploading') && (
+                        <div className="absolute inset-0 flex flex-col justify-end bg-black/35">
+                          <div className="bg-black/70 px-1 py-0.5">
+                            <div className="h-1 w-full overflow-hidden rounded bg-white/25">
+                              <div
+                                className="h-full bg-emerald-400 transition-all"
+                                style={{ width: `${Math.max(it.progress, 8)}%` }}
+                              />
+                            </div>
+                            <div className="mt-0.5 flex items-center justify-center gap-0.5 text-[9px] text-white">
+                              <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                              <span>{it.status === 'compressing' ? 'Uploading…' : `${it.progress}%`}</span>
+                            </div>
+                          </div>
+                        </div>
+                      )}
+
+                      {it.status === 'error' && (
+                        <div
+                          title={it.error}
+                          className="absolute inset-0 flex flex-col items-center justify-center bg-rose-950/80 p-1 text-center"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => void uploadReplyImage(it)}
+                            className="flex items-center gap-0.5 rounded bg-white/20 px-1.5 py-0.5 text-[10px] text-white hover:bg-white/30 cursor-pointer"
+                          >
+                            <RotateCcw className="h-2.5 w-2.5" />
+                            Retry
+                          </button>
+                        </div>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveReplyImage(it)}
+                        aria-label="Remove image"
+                        className="absolute top-1 right-1 flex h-5 w-5 items-center justify-center rounded-full border border-white/20 bg-black/60 text-white backdrop-blur-md hover:bg-black/80 cursor-pointer"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </div>
+                  ))}
+                  <span className="shrink-0 px-1 text-[11px] font-medium text-neutral-500 tabular-nums">
+                    {replyImages.length}/{MAX_REPLY_IMAGES}
+                  </span>
+                </div>
+              )}
+
+              <div className="flex items-end gap-2">
+                {replyAnon ? (
+                  <div
+                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-slate-900 text-blue-100 ring-1 ring-black/10"
+                    title="Replying anonymously"
+                  >
+                    <VenetianMask className="h-4 w-4" />
+                  </div>
+                ) : (
+                  <UserAvatar
+                    avatarId={user.avatarId}
+                    initials={user.initials}
+                    avatarColor={user.avatarColor}
+                    alt={user.displayName}
+                    size="xs"
+                    className="h-8 w-8 shrink-0 rounded-full object-cover"
+                  />
+                )}
+
+                <textarea
+                  ref={replyTextareaRef}
+                  rows={1}
+                  value={replyText}
+                  onChange={(e) => {
+                    setReplyText(e.target.value);
+                    e.target.style.height = 'auto';
+                    e.target.style.height = `${Math.min(e.target.scrollHeight, 112)}px`;
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.shiftKey) {
+                      e.preventDefault();
+                      void handleBottomReplySubmit(e);
+                    }
+                  }}
+                  disabled={isSubmittingReply}
+                  placeholder={
+                    replyingTo
+                      ? `Reply to ${replyingTo.replyToAuthor}...`
+                      : replyAnon
+                        ? 'Reply anonymously...'
+                        : 'Post your reply...'
+                  }
+                  className="min-w-0 flex-1 max-h-28 resize-none border-0 bg-transparent py-1.5 text-[15px] leading-[1.35] text-neutral-900 placeholder:text-neutral-500 focus:outline-none focus:ring-0 disabled:opacity-50"
+                />
+
+                <div className="flex shrink-0 items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => replyImageInputRef.current?.click()}
+                    disabled={isSubmittingReply || replyImages.length >= MAX_REPLY_IMAGES}
+                    className="flex h-8 w-8 items-center justify-center rounded-full text-neutral-600 transition hover:bg-black/[0.06] hover:text-neutral-900 disabled:opacity-40 cursor-pointer"
+                    title={`Attach image (${replyImages.length}/${MAX_REPLY_IMAGES})`}
+                    aria-label="Attach image"
+                  >
+                    <ImagePlus className="h-4 w-4" />
+                  </button>
+                  <input
+                    ref={replyImageInputRef}
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    multiple
+                    disabled={isSubmittingReply || replyImages.length >= MAX_REPLY_IMAGES}
+                    onChange={handleSelectReplyImages}
+                    className="hidden"
+                  />
+
+                  <button
+                    type="button"
+                    onClick={() => setReplyAnon((v) => !v)}
+                    title={
+                      replyAnon
+                        ? 'Anonymous mode — click to post publicly'
+                        : `Posting as ${user.displayName} — click to switch to Anonymous`
+                    }
+                    className="inline-flex shrink-0 items-center gap-1 rounded-full bg-black/[0.05] px-2 py-1 text-[12px] font-medium text-neutral-700 transition hover:bg-black/[0.08] cursor-pointer"
+                  >
+                    <span className="sm:hidden">
+                      {replyAnon ? 'Anon' : user.displayName.split(' ')[0]}
+                    </span>
+                    <span className="hidden sm:inline max-w-[140px] truncate">
+                      {replyAnon ? 'Anonymous' : `Posting as ${user.displayName}`}
+                    </span>
+                    <ChevronDown className="h-3 w-3 shrink-0 opacity-60" />
+                  </button>
+
+                  <button
+                    type="submit"
+                    disabled={
+                      isSubmittingReply ||
+                      isUploadingReplyImages ||
+                      hasReplyImageError ||
+                      (!replyText.trim() && readyReplyImages.length === 0)
+                    }
+                    aria-label="Send reply"
+                    className="flex h-8 w-8 items-center justify-center rounded-full bg-neutral-900 text-white transition hover:bg-neutral-800 disabled:bg-black/15 disabled:text-neutral-400 cursor-pointer"
+                  >
+                    {isSubmittingReply ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Send className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+                </div>
+              </div>
+            </form>
+          </motion.div>
         </>
       )}
-    </div>
+    </motion.div>
   );
 };

@@ -1,5 +1,5 @@
 import React, { useRef } from 'react';
-import { ImagePlus, RotateCcw, X } from 'lucide-react';
+import { ImagePlus, Loader2, RotateCcw, X } from 'lucide-react';
 import { apiClient, isBackendConfigured } from '../../services/api';
 import { authStorage } from '../../features/auth/mockAuth';
 import { compressImageToWebP } from '../../utils/imageCompress';
@@ -188,7 +188,9 @@ export const MediaAttachmentPicker: React.FC<MediaAttachmentPickerProps> = ({
           {items.map((it) => (
             <div
               key={it.localId}
-              className="relative w-20 h-20 rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-900"
+              className={`relative ${
+                compact ? 'w-16 h-16' : 'w-20 h-20'
+              } rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-900`}
             >
               {it.previewUrl ? (
                 <img
@@ -203,15 +205,18 @@ export const MediaAttachmentPicker: React.FC<MediaAttachmentPickerProps> = ({
               )}
 
               {(it.status === 'compressing' || it.status === 'uploading') && (
-                <div className="absolute inset-x-0 bottom-0 bg-black/70 px-1 py-0.5">
-                  <div className="h-1 w-full rounded bg-white/25 overflow-hidden">
-                    <div
-                      className="h-full bg-indigo-400 transition-all"
-                      style={{ width: `${it.progress}%` }}
-                    />
-                  </div>
-                  <div className="text-[9px] text-white text-center mt-0.5">
-                    {it.status === 'compressing' ? 'Optimizing…' : `${it.progress}%`}
+                <div className="absolute inset-0 flex flex-col justify-end bg-black/35">
+                  <div className="bg-black/70 px-1 py-0.5">
+                    <div className="h-1 w-full rounded bg-white/25 overflow-hidden">
+                      <div
+                        className="h-full bg-indigo-400 transition-all"
+                        style={{ width: `${Math.max(it.progress, 8)}%` }}
+                      />
+                    </div>
+                    <div className="mt-0.5 flex items-center justify-center gap-0.5 text-[9px] text-white">
+                      <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                      <span>{it.status === 'compressing' ? 'Uploading…' : `${it.progress}%`}</span>
+                    </div>
                   </div>
                 </div>
               )}
