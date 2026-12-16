@@ -23,6 +23,13 @@ from app.models import (
     UserRole,
 )
 from app.moderation.pipeline import moderation_pipeline
+from app.services.media_attachments import (
+    MAX_ATTACHMENTS_PER_ITEM,
+    attach_media_assets,
+    load_attachments_map,
+    serialize_media_asset,
+    validate_and_claim_media_ids,
+)
 from app.security.jwt import AuthPayload
 from app.security.rbac import get_current_user
 from app.security.sanitize import clean_text, require_text
@@ -69,6 +76,7 @@ class CreateMemeRequest(BaseModel):
     tag: str = Field(default="SRM AP Campus Meme", min_length=1, max_length=80)
     caption: str = Field(min_length=1, max_length=600)
     imageUrl: str | None = Field(default=None, max_length=500)
+    mediaIds: list[str] = Field(default_factory=list, max_length=MAX_ATTACHMENTS_PER_ITEM)
     isAnonymous: bool = False
 
 
@@ -85,6 +93,7 @@ class CreateCreativeRequest(BaseModel):
     title: str = Field(min_length=1, max_length=160)
     content: str = Field(min_length=1, max_length=3000)
     imageUrl: str | None = Field(default=None, max_length=500)
+    mediaIds: list[str] = Field(default_factory=list, max_length=MAX_ATTACHMENTS_PER_ITEM)
     isAnonymous: bool = False
 
 
@@ -363,6 +372,7 @@ def list_memes(
         .limit(50)
         .all()
     )
+    meme_att_map = load_attachments_map(db, "campus_meme", [m.id for m in rows])
     items = []
     for m in rows:
         counts = {"laugh": 0, "fire": 0, "skull": 0}
@@ -378,6 +388,7 @@ def list_memes(
                 "tag": m.tag,
                 "caption": m.caption,
                 "imageUrl": m.imageUrl,
+                "attachments": meme_att_map.get(m.id, []),
                 "isAnonymous": m.isAnonymous,
                 "authorLabel": "Anonymous Student"
                 if m.isAnonymous
@@ -396,17 +407,30 @@ def create_meme(
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    claimed_assets = (
+        validate_and_claim_media_ids(db, body.mediaIds, user_id=auth.user_id, target_type="campus_meme")
+        if body.mediaIds
+        else []
+    )
+    serialized_attachments = [serialize_media_asset(a) for a in claimed_assets]
+    resolved_image_url = body.imageUrl or (
+        serialized_attachments[0]["url"] if serialized_attachments else None
+    )
+
     decision = moderation_pipeline.evaluate(db, f"{body.tag} {body.caption}", "campus_meme")
     meme = CampusMeme(
         authorId=auth.user_id,
         isAnonymous=body.isAnonymous,
         tag=body.tag.strip(),
         caption=body.caption.strip(),
-        imageUrl=body.imageUrl,
+        imageUrl=resolved_image_url,
         moderationStatus=decision.status,
         moderationEvidence=decision.evidence,
     )
     db.add(meme)
+    if claimed_assets:
+        db.flush()
+        attach_media_assets(db, claimed_assets, target_type="campus_meme", target_id=meme.id)
     db.commit()
     db.refresh(meme)
     return {
@@ -415,6 +439,7 @@ def create_meme(
             "tag": meme.tag,
             "caption": meme.caption,
             "imageUrl": meme.imageUrl,
+            "attachments": serialized_attachments,
             "isAnonymous": meme.isAnonymous,
             "authorLabel": "Anonymous Student" if meme.isAnonymous else meme.author.displayName,
             "reactions": {"laugh": 0, "fire": 0, "skull": 0},
@@ -620,6 +645,7 @@ def list_creative_entries(
         .limit(50)
         .all()
     )
+    creative_att_map = load_attachments_map(db, "creative_entry", [e.id for e in rows])
     return {
         "entries": [
             {
@@ -628,6 +654,7 @@ def list_creative_entries(
                 "title": e.title,
                 "content": e.content,
                 "imageUrl": e.imageUrl,
+                "attachments": creative_att_map.get(e.id, []),
                 "isAnonymous": e.isAnonymous,
                 "author": None if e.isAnonymous else _public_author(e.author),
                 "likes": len(e.likes),
@@ -645,18 +672,31 @@ def create_creative_entry(
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    claimed_assets = (
+        validate_and_claim_media_ids(db, body.mediaIds, user_id=auth.user_id, target_type="creative_entry")
+        if body.mediaIds
+        else []
+    )
+    serialized_attachments = [serialize_media_asset(a) for a in claimed_assets]
+    resolved_image_url = body.imageUrl or (
+        serialized_attachments[0]["url"] if serialized_attachments else None
+    )
+
     decision = moderation_pipeline.evaluate(db, f"{body.title} {body.content}", "creative_entry")
     entry = CreativeEntry(
         authorId=auth.user_id,
         kind=body.kind,
         title=body.title.strip(),
         content=body.content.strip(),
-        imageUrl=body.imageUrl,
+        imageUrl=resolved_image_url,
         isAnonymous=body.isAnonymous,
         moderationStatus=decision.status,
         moderationEvidence=decision.evidence,
     )
     db.add(entry)
+    if claimed_assets:
+        db.flush()
+        attach_media_assets(db, claimed_assets, target_type="creative_entry", target_id=entry.id)
     db.commit()
     db.refresh(entry)
     return {
@@ -666,6 +706,7 @@ def create_creative_entry(
             "title": entry.title,
             "content": entry.content,
             "imageUrl": entry.imageUrl,
+            "attachments": serialized_attachments,
             "isAnonymous": entry.isAnonymous,
             "author": None if entry.isAnonymous else _public_author(entry.author),
             "likes": 0,

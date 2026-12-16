@@ -9,6 +9,7 @@ from app.integrations.storage.registry import get_media_storage, visibility_for_
 from app.models import (
     CommunityMessage,
     MediaAsset,
+    MediaAttachment,
     MediaStatus,
     ModerationStatus,
     Post,
@@ -171,7 +172,43 @@ def is_asset_still_referenced(
         if note.fileUrl and (note.fileUrl in refs or note.fileUrl.startswith(access_path)):
             return True
 
+    if db.query(MediaAttachment).filter(MediaAttachment.mediaId == asset.id).first() is not None:
+        return True
+
     return False
+
+
+def prepare_media_cleanup_by_ids(
+    db: Session,
+    media_ids: Iterable[str],
+    *,
+    exclude_post_id: str | None = None,
+    exclude_message_id: str | None = None,
+) -> list[str]:
+    """
+    Phase 1 (before db.commit()): mark unreferenced MediaAsset rows (by ID) as DELETED
+    and return their IDs for post-commit R2 cleanup.
+    """
+    ids = [mid for mid in media_ids if mid]
+    if not ids:
+        return []
+    assets = (
+        db.query(MediaAsset)
+        .filter(MediaAsset.id.in_(ids), MediaAsset.status != MediaStatus.DELETED)
+        .all()
+    )
+    cleanup_ids: list[str] = []
+    for asset in assets:
+        if is_asset_still_referenced(
+            db,
+            asset,
+            exclude_post_id=exclude_post_id,
+            exclude_message_id=exclude_message_id,
+        ):
+            continue
+        asset.status = MediaStatus.DELETED
+        cleanup_ids.append(asset.id)
+    return cleanup_ids
 
 
 def prepare_media_cleanup(

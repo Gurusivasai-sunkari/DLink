@@ -21,6 +21,13 @@ from app.moderation.pipeline import moderation_pipeline
 from app.security.jwt import AuthPayload
 from app.security.rbac import get_current_user, require_roles
 from app.security.sanitize import clean_name, clean_text, require_text
+from app.services.media_attachments import (
+    MAX_ATTACHMENTS_PER_ITEM,
+    attach_media_assets,
+    load_attachments_map,
+    serialize_media_asset,
+    validate_and_claim_media_ids,
+)
 from app.services.media_cleanup import execute_media_cleanup, prepare_media_cleanup
 
 router = APIRouter(prefix="/api/communities", tags=["Communities"])
@@ -114,6 +121,7 @@ class SendMessageRequest(BaseModel):
     text: str = Field(min_length=1, max_length=2000)
     isAnonymous: bool = False
     imageUrl: str | None = None
+    mediaIds: list[str] = Field(default_factory=list, max_length=MAX_ATTACHMENTS_PER_ITEM)
     fileName: str | None = Field(default=None, max_length=180)
     replyToId: str | None = None
 
@@ -754,6 +762,8 @@ def list_community_messages(
         .all()
     )
 
+    msg_att_map = load_attachments_map(db, "community_message", [m.id for m in msgs])
+
     return {
         "messages": [
             {
@@ -765,6 +775,7 @@ def list_community_messages(
                 else {"id": m.author.id, "displayName": m.author.displayName, "avatarId": m.author.avatarId},
                 "text": m.text,
                 "imageUrl": m.imageUrl,
+                "attachments": msg_att_map.get(m.id, []),
                 "fileName": m.fileName,
                 "replyTo": (
                     {
@@ -799,19 +810,36 @@ async def send_community_message(
 ):
     _require_community_access(db, community_id, auth)
 
+    claimed_assets = (
+        validate_and_claim_media_ids(
+            db, body.mediaIds, user_id=auth.user_id, target_type="community_message"
+        )
+        if body.mediaIds
+        else []
+    )
+    serialized_attachments = [serialize_media_asset(a) for a in claimed_assets]
+    resolved_image_url = body.imageUrl or (
+        serialized_attachments[0]["originalUrl"] if serialized_attachments else None
+    )
+
     decision = moderation_pipeline.evaluate(db, body.text, "community_message")
     msg = CommunityMessage(
         communityId=community_id,
         authorId=auth.user_id,
         isAnonymous=body.isAnonymous,
         text=body.text,
-        imageUrl=body.imageUrl,
+        imageUrl=resolved_image_url,
         fileName=body.fileName,
         replyToId=body.replyToId,
         moderationStatus=decision.status,
         moderationEvidence=decision.evidence,
     )
     db.add(msg)
+    if claimed_assets:
+        db.flush()
+        attach_media_assets(
+            db, claimed_assets, target_type="community_message", target_id=msg.id
+        )
     db.commit()
 
     if msg.moderationStatus == ModerationStatus.PUBLISHED:
@@ -827,6 +855,7 @@ async def send_community_message(
                 else {"id": author.id, "displayName": author.displayName, "avatarId": author.avatarId},
                 "text": msg.text,
                 "imageUrl": msg.imageUrl,
+                "attachments": serialized_attachments,
                 "fileName": msg.fileName,
                 "createdAt": msg.createdAt.isoformat(),
             },

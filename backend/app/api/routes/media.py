@@ -13,8 +13,10 @@ from app.database.session import get_db
 from app.integrations.storage.base import StorageNotConfiguredError
 from app.integrations.storage.registry import (
     ALLOWED_MEDIA_RULES,
+    MAX_VIDEO_DURATION_SECONDS,
     generate_object_key,
     get_media_storage,
+    media_kind_for_mime,
     validate_magic_bytes,
     visibility_for_purpose,
 )
@@ -24,9 +26,12 @@ from app.models import (
     Community,
     CommunityMember,
     CommunityMessage,
+    DoubtAnswer,
     MediaAsset,
+    MediaAttachment,
     MediaStatus,
     ModerationStatus,
+    StudyDoubt,
     StudyNote,
     UserRole,
 )
@@ -57,7 +62,15 @@ class PresignUploadRequest(BaseModel):
     fileName: str = Field(min_length=1, max_length=200)
     mimeType: str = Field(min_length=3, max_length=100)
     sizeBytes: int = Field(gt=0)
-    purpose: Literal["post_image", "chat_attachment", "study_note"]
+    purpose: Literal[
+        "post_image",
+        "reply_image",
+        "chat_attachment",
+        "study_note",
+        "fun_zone",
+        "campus_shot",
+    ]
+    durationSeconds: float | None = Field(default=None, gt=0)
 
 
 def _delete_asset_objects(storage, asset: MediaAsset) -> None:
@@ -89,11 +102,20 @@ def request_presigned_upload(
             detail=f'Unsupported MIME type "{body.mimeType}".',
         )
 
-    if body.purpose == "post_image" and not body.mimeType.startswith("image/"):
+    if body.purpose in ("post_image", "reply_image", "fun_zone", "campus_shot") and not (
+        body.mimeType.startswith("image/") or body.mimeType.startswith("video/")
+    ):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Post images must be image files.",
+            detail="Public feed, reply, and Fun Zone uploads must be image or video files.",
         )
+
+    if body.mimeType.startswith("video/") and body.durationSeconds is not None:
+        if body.durationSeconds > MAX_VIDEO_DURATION_SECONDS:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Video duration exceeds maximum allowed ({int(MAX_VIDEO_DURATION_SECONDS)} seconds).",
+            )
 
     ext = body.fileName.rsplit(".", 1)[-1].lower() if "." in body.fileName else ""
     allowed_exts = rule["extensions"]
@@ -167,6 +189,8 @@ def request_presigned_upload(
         extension=ext,
         sizeBytes=body.sizeBytes,
         purpose=body.purpose,
+        mediaKind=media_kind_for_mime(body.mimeType),
+        durationSeconds=body.durationSeconds if body.mimeType.startswith("video/") else None,
         status=MediaStatus.PENDING_UPLOAD,
         expiresAt=presigned.expires_at,
     )
@@ -302,6 +326,8 @@ async def complete_media_upload(
         "media": {
             "id": asset.id,
             "status": asset.status.value,
+            "mediaKind": asset.mediaKind,
+            "durationSeconds": asset.durationSeconds,
             "publicUrl": asset.publicUrl if visibility == "public" else None,
             "accessUrl": f"/api/media/{asset.id}/access" if visibility == "private" else None,
             "objectKey": asset.objectKey,
@@ -340,15 +366,26 @@ def get_media_access_url(
 
     if asset.purpose == "chat_attachment":
         if not is_admin:
-            access_path = f"/api/media/{asset.id}/access"
-            msg = (
-                db.query(CommunityMessage)
+            binding = (
+                db.query(MediaAttachment)
                 .filter(
-                    CommunityMessage.imageUrl.is_not(None),
-                    CommunityMessage.imageUrl.startswith(access_path),
+                    MediaAttachment.mediaId == asset.id,
+                    MediaAttachment.targetType == "community_message",
                 )
                 .first()
             )
+            if binding is not None:
+                msg = db.query(CommunityMessage).filter(CommunityMessage.id == binding.targetId).first()
+            else:
+                access_path = f"/api/media/{asset.id}/access"
+                msg = (
+                    db.query(CommunityMessage)
+                    .filter(
+                        CommunityMessage.imageUrl.is_not(None),
+                        CommunityMessage.imageUrl.startswith(access_path),
+                    )
+                    .first()
+                )
             if msg is None:
                 # Allow only the uploader to preview before a message is posted.
                 if not is_owner:
@@ -375,16 +412,34 @@ def get_media_access_url(
                     )
     elif asset.purpose == "study_note":
         if not is_owner and not is_admin:
-            access_path = f"/api/media/{asset.id}/access"
-            note = (
-                db.query(StudyNote)
+            binding = (
+                db.query(MediaAttachment)
                 .filter(
-                    StudyNote.fileUrl.is_not(None),
-                    StudyNote.fileUrl.startswith(access_path),
+                    MediaAttachment.mediaId == asset.id,
+                    MediaAttachment.targetType.in_(("study_note", "study_doubt", "doubt_answer")),
                 )
                 .first()
             )
-            if note is None:
+            found = False
+            if binding is not None:
+                if binding.targetType == "study_note":
+                    found = db.query(StudyNote).filter(StudyNote.id == binding.targetId).first() is not None
+                elif binding.targetType == "study_doubt":
+                    found = db.query(StudyDoubt).filter(StudyDoubt.id == binding.targetId).first() is not None
+                elif binding.targetType == "doubt_answer":
+                    found = db.query(DoubtAnswer).filter(DoubtAnswer.id == binding.targetId).first() is not None
+            else:
+                access_path = f"/api/media/{asset.id}/access"
+                found = (
+                    db.query(StudyNote)
+                    .filter(
+                        StudyNote.fileUrl.is_not(None),
+                        StudyNote.fileUrl.startswith(access_path),
+                    )
+                    .first()
+                    is not None
+                )
+            if not found:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Media asset not found.")
 
     target_key = asset.objectKey

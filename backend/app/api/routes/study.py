@@ -12,6 +12,13 @@ from app.models import DoubtAnswer, Report, StudyDoubt, StudyNote, UserRole
 from app.moderation.pipeline import moderation_pipeline
 from app.security.jwt import AuthPayload
 from app.security.rbac import get_current_user
+from app.services.media_attachments import (
+    MAX_ATTACHMENTS_PER_ITEM,
+    attach_media_assets,
+    load_attachments_map,
+    serialize_media_asset,
+    validate_and_claim_media_ids,
+)
 
 router = APIRouter(prefix="/api/study", tags=["Study Hub"])
 
@@ -24,11 +31,13 @@ class CreateDoubtRequest(BaseModel):
     title: str = Field(min_length=3, max_length=200)
     details: str = Field(min_length=3, max_length=3000)
     isAnonymous: bool = False
+    mediaIds: list[str] = Field(default_factory=list, max_length=MAX_ATTACHMENTS_PER_ITEM)
 
 
 class CreateAnswerRequest(BaseModel):
     content: str = Field(min_length=2, max_length=2500)
     isAnonymous: bool = False
+    mediaIds: list[str] = Field(default_factory=list, max_length=MAX_ATTACHMENTS_PER_ITEM)
 
 
 class CreateNoteRequest(BaseModel):
@@ -39,6 +48,7 @@ class CreateNoteRequest(BaseModel):
     description: str = Field(min_length=3, max_length=1000)
     fileType: Literal["PDF", "MD", "Deck"]
     fileUrl: str | None = None
+    mediaIds: list[str] = Field(default_factory=list, max_length=MAX_ATTACHMENTS_PER_ITEM)
     previewText: str = Field(default="", max_length=4000)
 
 
@@ -66,6 +76,9 @@ def list_doubts(
         q = q.filter(StudyDoubt.subject == subject)
 
     rows = q.order_by(StudyDoubt.createdAt.desc()).limit(50).all()
+    doubt_att_map = load_attachments_map(db, "study_doubt", [d.id for d in rows])
+    answer_ids = [a.id for d in rows for a in d.answers]
+    answer_att_map = load_attachments_map(db, "doubt_answer", answer_ids)
     return {
         "doubts": [
             {
@@ -78,6 +91,7 @@ def list_doubts(
                 "details": d.details,
                 "isAnonymous": d.isAnonymous,
                 "solved": d.solved,
+                "attachments": doubt_att_map.get(d.id, []),
                 "createdAt": d.createdAt.isoformat(),
                 "author": None
                 if d.isAnonymous
@@ -94,6 +108,7 @@ def list_doubts(
                         "content": a.content,
                         "upvotes": a.upvotes,
                         "isAccepted": a.isAccepted,
+                        "attachments": answer_att_map.get(a.id, []),
                         "createdAt": a.createdAt.isoformat(),
                         "author": None
                         if a.isAnonymous
@@ -120,15 +135,31 @@ async def create_doubt(
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    doubt = StudyDoubt(**body.model_dump(), authorId=auth.user_id)
+    claimed_assets = (
+        validate_and_claim_media_ids(db, body.mediaIds, user_id=auth.user_id, target_type="study_doubt")
+        if body.mediaIds
+        else []
+    )
+    doubt = StudyDoubt(**body.model_dump(exclude={"mediaIds"}), authorId=auth.user_id)
     db.add(doubt)
+    if claimed_assets:
+        db.flush()
+        attach_media_assets(db, claimed_assets, target_type="study_doubt", target_id=doubt.id)
     db.commit()
+    serialized_attachments = [serialize_media_asset(a) for a in claimed_assets]
     await emit_realtime_event(
         "study:doubt_created",
         {"id": doubt.id, "title": doubt.title, "solved": doubt.solved},
         rooms=["campus:global"],
     )
-    return {"doubt": {"id": doubt.id, "title": doubt.title, "solved": doubt.solved}}
+    return {
+        "doubt": {
+            "id": doubt.id,
+            "title": doubt.title,
+            "solved": doubt.solved,
+            "attachments": serialized_attachments,
+        }
+    }
 
 
 @router.post("/doubts/{doubt_id}/answers", status_code=status.HTTP_201_CREATED, dependencies=[Depends(content_write_rate_limiter)])
@@ -145,6 +176,11 @@ async def add_doubt_answer(
             detail="Answer matched restricted keywords and requires moderation review.",
         )
 
+    claimed_assets = (
+        validate_and_claim_media_ids(db, body.mediaIds, user_id=auth.user_id, target_type="doubt_answer")
+        if body.mediaIds
+        else []
+    )
     ans = DoubtAnswer(
         doubtId=doubt_id,
         authorId=auth.user_id,
@@ -152,6 +188,9 @@ async def add_doubt_answer(
         isAnonymous=body.isAnonymous,
     )
     db.add(ans)
+    if claimed_assets:
+        db.flush()
+        attach_media_assets(db, claimed_assets, target_type="doubt_answer", target_id=ans.id)
     db.commit()
     await emit_realtime_event(
         "study:doubt_updated",
@@ -266,6 +305,7 @@ def list_notes(
         q = q.filter(StudyNote.department == department)
 
     rows = q.order_by(StudyNote.createdAt.desc()).limit(50).all()
+    note_att_map = load_attachments_map(db, "study_note", [n.id for n in rows])
     return {
         "notes": [
             {
@@ -277,6 +317,7 @@ def list_notes(
                 "description": n.description,
                 "fileType": n.fileType,
                 "fileUrl": n.fileUrl,
+                "attachments": note_att_map.get(n.id, []),
                 "previewText": n.previewText,
                 "downloads": n.downloads,
                 "authorName": n.uploader.displayName if n.uploader else "Student",
@@ -293,15 +334,34 @@ async def create_note(
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    note = StudyNote(**body.model_dump(), uploaderId=auth.user_id)
+    claimed_assets = (
+        validate_and_claim_media_ids(db, body.mediaIds, user_id=auth.user_id, target_type="study_note")
+        if body.mediaIds
+        else []
+    )
+    serialized_attachments = [serialize_media_asset(a) for a in claimed_assets]
+    note_data = body.model_dump(exclude={"mediaIds"})
+    if not note_data.get("fileUrl") and serialized_attachments:
+        note_data["fileUrl"] = serialized_attachments[0]["originalUrl"]
+    note = StudyNote(**note_data, uploaderId=auth.user_id)
     db.add(note)
+    if claimed_assets:
+        db.flush()
+        attach_media_assets(db, claimed_assets, target_type="study_note", target_id=note.id)
     db.commit()
     await emit_realtime_event(
         "study:note_created",
         {"id": note.id, "title": note.title},
         rooms=["campus:global"],
     )
-    return {"note": {"id": note.id, "title": note.title}}
+    return {
+        "note": {
+            "id": note.id,
+            "title": note.title,
+            "fileUrl": note.fileUrl,
+            "attachments": serialized_attachments,
+        }
+    }
 
 
 @router.post("/notes/{note_id}/download")

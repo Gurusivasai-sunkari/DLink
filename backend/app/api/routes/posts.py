@@ -36,7 +36,19 @@ from app.models import (
     UserRole,
 )
 from app.moderation.pipeline import moderation_pipeline
-from app.services.media_cleanup import execute_media_cleanup, prepare_media_cleanup
+from app.services.media_attachments import (
+    MAX_ATTACHMENTS_PER_ITEM,
+    attach_media_assets,
+    load_attachments_map,
+    release_attachments_for_target,
+    serialize_media_asset,
+    validate_and_claim_media_ids,
+)
+from app.services.media_cleanup import (
+    execute_media_cleanup,
+    prepare_media_cleanup,
+    prepare_media_cleanup_by_ids,
+)
 from app.recommendations.ranker import (
     CandidateItem,
     RankingContext,
@@ -109,7 +121,8 @@ class CreatePostRequest(BaseModel):
     confessionTargetName: str | None = Field(default=None, max_length=120)
     title: str | None = Field(default=None, max_length=180)
     content: str = Field(min_length=1, max_length=4000)
-    imageUrls: list[str] = Field(default_factory=list, max_length=4)
+    imageUrls: list[str] = Field(default_factory=list, max_length=MAX_ATTACHMENTS_PER_ITEM)
+    mediaIds: list[str] = Field(default_factory=list, max_length=MAX_ATTACHMENTS_PER_ITEM)
     tags: list[str] = Field(default_factory=list, max_length=6)
     pollJson: PollPayload | None = None
 
@@ -200,6 +213,7 @@ class CreateCommentRequest(BaseModel):
     content: str = Field(min_length=1, max_length=1500)
     isAnonymous: bool = False
     parentId: str | None = Field(default=None, max_length=64)
+    mediaIds: list[str] = Field(default_factory=list, max_length=MAX_ATTACHMENTS_PER_ITEM)
 
     @field_validator("content")
     @classmethod
@@ -398,7 +412,13 @@ def _post_load_options():
     )
 
 
-def _serialize_post(p: Post, current_user_id: str) -> dict[str, Any]:
+def _serialize_post(
+    p: Post,
+    current_user_id: str,
+    *,
+    post_attachments: list[dict[str, Any]] | None = None,
+    comment_attachments_map: dict[str, list[dict[str, Any]]] | None = None,
+) -> dict[str, Any]:
     top_comments = [
         c
         for c in p.comments
@@ -423,6 +443,7 @@ def _serialize_post(p: Post, current_user_id: str) -> dict[str, Any]:
         "title": p.title,
         "content": p.content,
         "imageUrls": p.imageUrls,
+        "attachments": post_attachments or [],
         "tags": p.tags,
         "poll": _build_poll_payload(p, current_user_id),
         "createdAt": p.createdAt.isoformat(),
@@ -438,6 +459,7 @@ def _serialize_post(p: Post, current_user_id: str) -> dict[str, Any]:
                 "likes": len(c.likes),
                 "likedByMe": any(lk.userId == current_user_id for lk in c.likes),
                 "createdAt": c.createdAt.isoformat(),
+                "attachments": (comment_attachments_map or {}).get(c.id, []),
                 "replies": [
                     {
                         "id": r.id,
@@ -449,6 +471,7 @@ def _serialize_post(p: Post, current_user_id: str) -> dict[str, Any]:
                         "likes": len(r.likes),
                         "likedByMe": any(lk.userId == current_user_id for lk in r.likes),
                         "createdAt": r.createdAt.isoformat(),
+                        "attachments": (comment_attachments_map or {}).get(r.id, []),
                     }
                     for r in c.replies
                     if r.moderationStatus == ModerationStatus.PUBLISHED
@@ -463,6 +486,7 @@ def _serialize_new_post(
     p: Post,
     author: User | None,
     community_name: str | None,
+    post_attachments: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Serialize a freshly created Post without triggering lazy relationship queries."""
     is_confession = (p.category or "").strip().lower() in {"confession", "confessions"}
@@ -501,6 +525,7 @@ def _serialize_new_post(
         "title": p.title,
         "content": p.content,
         "imageUrls": p.imageUrls,
+        "attachments": post_attachments or [],
         "tags": p.tags,
         "poll": poll,
         "createdAt": p.createdAt.isoformat(),
@@ -1007,7 +1032,11 @@ def list_posts(
     order_map = {pid: idx for idx, pid in enumerate(page_ids)}
     sliced = sorted(hydrated, key=lambda p: order_map[p.id])
 
-    sanitized = [_serialize_post(p, auth.user_id) for p in sliced]
+    post_att_map = load_attachments_map(db, "post", [p.id for p in sliced])
+    sanitized = [
+        _serialize_post(p, auth.user_id, post_attachments=post_att_map.get(p.id, []))
+        for p in sliced
+    ]
 
     return {"posts": sanitized, "highlights": highlights_out, "page": page, "limit": limit}
 
@@ -1089,7 +1118,17 @@ def get_post_detail(
             except IntegrityError:
                 db.rollback()
 
-    return {"post": _serialize_post(post, auth.user_id)}
+    post_att_map = load_attachments_map(db, "post", [post.id])
+    all_comment_ids = [c.id for c in post.comments]
+    comment_att_map = load_attachments_map(db, "comment", all_comment_ids)
+    return {
+        "post": _serialize_post(
+            post,
+            auth.user_id,
+            post_attachments=post_att_map.get(post.id, []),
+            comment_attachments_map=comment_att_map,
+        )
+    }
 
 
 @router.post("/{post_id}/bookmark")
@@ -1176,6 +1215,19 @@ async def create_post(
         moderated_text = f"{moderated_text} {poll_json['question']} {option_text}"
     decision = moderation_pipeline.evaluate(db, moderated_text, "post")
 
+    claimed_assets = (
+        validate_and_claim_media_ids(db, body.mediaIds, user_id=auth.user_id, target_type="post")
+        if body.mediaIds
+        else []
+    )
+    resolved_image_urls = list(body.imageUrls)
+    if claimed_assets and not resolved_image_urls:
+        resolved_image_urls = [
+            att["url"]
+            for att in (serialize_media_asset(a) for a in claimed_assets)
+            if isinstance(att.get("url"), str) and att["url"]
+        ][:MAX_ATTACHMENTS_PER_ITEM]
+
     post = Post(
         authorId=auth.user_id,
         communityId=body.communityId,
@@ -1185,22 +1237,26 @@ async def create_post(
         confessionTargetName=body.confessionTargetName,
         title=body.title,
         content=body.content,
-        imageUrls=body.imageUrls,
+        imageUrls=resolved_image_urls,
         tags=[],
         pollJson=poll_json,
         moderationStatus=decision.status,
         moderationEvidence=decision.evidence,
     )
     db.add(post)
-    if body.tags:
+    if body.tags or claimed_assets:
         db.flush()
+    if body.tags:
         _sync_post_hashtags(db, post, body.tags)
+    if claimed_assets:
+        attach_media_assets(db, claimed_assets, target_type="post", target_id=post.id)
     db.commit()
+    serialized_attachments = [serialize_media_asset(a) for a in claimed_assets]
     if post.moderationStatus == ModerationStatus.PUBLISHED:
         author = None if post.isAnonymous else (getattr(request.state, "current_user", None) or db.get(User, auth.user_id))
         await emit_realtime_event(
             "post:created",
-            {"post": _serialize_new_post(post, author, community_name)},
+            {"post": _serialize_new_post(post, author, community_name, serialized_attachments)},
             rooms=_post_target_rooms(post),
         )
 
@@ -1312,11 +1368,17 @@ async def delete_post(
     existing = _get_own_live_post(db, post_id, auth.user_id)
     target_rooms = _post_target_rooms(existing)
     existing.moderationStatus = ModerationStatus.REMOVED
+    released_asset_ids = release_attachments_for_target(
+        db, target_type="post", target_id=existing.id, preserve_for_moderation=False
+    )
     cleanup_ids = (
         prepare_media_cleanup(db, existing.imageUrls, exclude_post_id=existing.id)
         if existing.imageUrls
         else []
     )
+    for aid in prepare_media_cleanup_by_ids(db, released_asset_ids, exclude_post_id=existing.id):
+        if aid not in cleanup_ids:
+            cleanup_ids.append(aid)
     db.commit()
     execute_media_cleanup(db, cleanup_ids)
     await emit_realtime_event("post:deleted", {"id": post_id}, rooms=target_rooms)
@@ -1354,6 +1416,12 @@ async def create_comment(
     target_type = "reply" if parent_id else "comment"
     decision = moderation_pipeline.evaluate(db, body.content, target_type)
 
+    claimed_assets = (
+        validate_and_claim_media_ids(db, body.mediaIds, user_id=auth.user_id, target_type="comment")
+        if body.mediaIds
+        else []
+    )
+
     comment = Comment(
         postId=post.id,
         authorId=auth.user_id,
@@ -1364,7 +1432,11 @@ async def create_comment(
         moderationEvidence=decision.evidence,
     )
     db.add(comment)
+    if claimed_assets:
+        db.flush()
+        attach_media_assets(db, claimed_assets, target_type="comment", target_id=comment.id)
     db.commit()
+    serialized_attachments = [serialize_media_asset(a) for a in claimed_assets]
     if comment.moderationStatus == ModerationStatus.PUBLISHED:
         author_obj = None
         if not comment.isAnonymous:
@@ -1384,6 +1456,7 @@ async def create_comment(
                     "createdAt": comment.createdAt.isoformat(),
                     "likes": 0,
                     "liked": False,
+                    "attachments": serialized_attachments,
                     "replies": [],
                 },
             },
@@ -1395,6 +1468,7 @@ async def create_comment(
             "id": comment.id,
             "moderationStatus": comment.moderationStatus.value,
             "isAnonymous": comment.isAnonymous,
+            "attachments": serialized_attachments,
         },
         "heldForReview": decision.flagged,
     }
@@ -1426,8 +1500,17 @@ async def delete_comment(
             detail="You can only delete your own comments or replies.",
         )
 
+    is_moderation_removal = comment.authorId != auth.user_id
     comment.moderationStatus = ModerationStatus.REMOVED
+    released_ids = release_attachments_for_target(
+        db,
+        target_type="comment",
+        target_id=comment.id,
+        preserve_for_moderation=is_moderation_removal,
+    )
+    cleanup_ids = prepare_media_cleanup_by_ids(db, released_ids)
     db.commit()
+    execute_media_cleanup(db, cleanup_ids)
     await emit_realtime_event(
         "comment:deleted",
         {"postId": post.id, "commentId": comment_id},

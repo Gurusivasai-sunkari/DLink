@@ -11,8 +11,9 @@ from app.integrations.storage.base import (
 )
 from app.integrations.storage.s3_compatible import S3CompatibleStorageProvider
 
-PUBLIC_PURPOSES = {"post_image"}
+PUBLIC_PURPOSES = {"post_image", "reply_image", "fun_zone", "campus_shot"}
 PRIVATE_PURPOSES = {"chat_attachment", "study_note"}
+MAX_VIDEO_DURATION_SECONDS = 30.0
 
 
 def visibility_for_purpose(purpose: str) -> MediaVisibility:
@@ -91,6 +92,8 @@ ALLOWED_MEDIA_RULES: dict[str, dict[str, object]] = {
     "image/jpeg": {"extensions": ["jpg", "jpeg"], "max_bytes": 8 * 1024 * 1024, "category": "image"},
     "image/png": {"extensions": ["png"], "max_bytes": 8 * 1024 * 1024, "category": "image"},
     "image/webp": {"extensions": ["webp"], "max_bytes": 8 * 1024 * 1024, "category": "image"},
+    "video/mp4": {"extensions": ["mp4"], "max_bytes": 50 * 1024 * 1024, "category": "video"},
+    "video/webm": {"extensions": ["webm"], "max_bytes": 50 * 1024 * 1024, "category": "video"},
     "application/pdf": {"extensions": ["pdf"], "max_bytes": 15 * 1024 * 1024, "category": "document"},
     "text/markdown": {"extensions": ["md"], "max_bytes": 2 * 1024 * 1024, "category": "document"},
     "text/plain": {"extensions": ["txt"], "max_bytes": 2 * 1024 * 1024, "category": "document"},
@@ -113,8 +116,21 @@ def validate_magic_bytes(data: bytes | None, mime_type: str) -> bool:
         return data[:4] == b"\x89PNG"
     if mime_type == "image/webp":
         return len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP"
+    if mime_type == "video/mp4":
+        # ISO Base Media File Format: 4-byte box size + 'ftyp' + 4-byte ASCII major brand.
+        return len(data) >= 12 and data[4:8] == b"ftyp" and all(32 <= b < 127 for b in data[8:12])
+    if mime_type == "video/webm":
+        # EBML header magic bytes.
+        return len(data) >= 4 and data[:4] == b"\x1a\x45\xdf\xa3"
     if mime_type == "application/pdf":
         return data[:4] == b"%PDF"
     if mime_type in ("text/plain", "text/markdown"):
         return b"\x00" not in data
     return False
+
+
+def media_kind_for_mime(mime_type: str) -> str:
+    rule = ALLOWED_MEDIA_RULES.get(mime_type)
+    if rule and isinstance(rule.get("category"), str):
+        return str(rule["category"])
+    return "image"

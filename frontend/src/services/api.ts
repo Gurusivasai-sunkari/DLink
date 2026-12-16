@@ -1078,37 +1078,172 @@ export const apiClient = {
       body: JSON.stringify(payload),
     });
   },
-  async uploadFileDirectToR2(file: File, purpose: 'post_image' | 'chat_attachment' | 'study_note') {
-    const presigned = await apiClient.requestPresignedUpload({
-      fileName: file.name,
-      mimeType: file.type,
-      sizeBytes: file.size,
-      purpose,
-    });
-    if (!isSecureUrl(presigned.uploadUrl)) {
-      throw new Error('Refusing to upload to an insecure URL.');
+  async uploadFileDirectToR2(
+    file: File,
+    purpose: 'post_image' | 'chat_attachment' | 'study_note',
+    options?: {
+      onProgress?: (percent: number) => void;
+      signal?: AbortSignal;
+      maxRetries?: number;
     }
-    const putRes = await fetch(presigned.uploadUrl, {
-      method: 'PUT',
-      credentials: 'omit',
-      headers: presigned.requiredHeaders,
-      body: file,
-    });
-    if (!putRes.ok) {
-      throw new Error(`Direct upload failed (${putRes.status})`);
+  ) {
+    const signal = options?.signal;
+    const maxRetries = Math.min(Math.max(options?.maxRetries ?? 1, 0), 2);
+    const throwIfAborted = () => {
+      if (signal?.aborted) {
+        throw new DOMException('Upload cancelled.', 'AbortError');
+      }
+    };
+
+    const putToR2 = (
+      uploadUrl: string,
+      requiredHeaders: Record<string, string>
+    ): Promise<{ status: number; bodyText: string }> =>
+      new Promise((resolve, reject) => {
+        throwIfAborted();
+        const xhr = new XMLHttpRequest();
+        xhr.open('PUT', uploadUrl, true);
+        xhr.withCredentials = false; // equivalent to fetch credentials: 'omit'
+        for (const [k, v] of Object.entries(requiredHeaders)) {
+          xhr.setRequestHeader(k, v);
+        }
+
+        const onAbort = () => xhr.abort();
+        signal?.addEventListener('abort', onAbort, { once: true });
+        const cleanup = () => signal?.removeEventListener('abort', onAbort);
+
+        xhr.upload.onprogress = (ev) => {
+          if (ev.lengthComputable && ev.total > 0) {
+            options?.onProgress?.(Math.min(100, Math.round((ev.loaded / ev.total) * 100)));
+          }
+        };
+        xhr.onload = () => {
+          cleanup();
+          resolve({ status: xhr.status, bodyText: xhr.responseText || '' });
+        };
+        xhr.onerror = () => {
+          cleanup();
+          reject(
+            new ApiError(
+              'Upload blocked by storage CORS or network error. Check your connection and R2 CORS policy for this origin.',
+              0
+            )
+          );
+        };
+        xhr.onabort = () => {
+          cleanup();
+          reject(new DOMException('Upload cancelled.', 'AbortError'));
+        };
+        xhr.send(file);
+      });
+
+    let presigned: Awaited<ReturnType<typeof apiClient.requestPresignedUpload>> | null = null;
+    let lastError: unknown;
+
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      throwIfAborted();
+
+      if (!presigned) {
+        try {
+          presigned = await apiClient.requestPresignedUpload({
+            fileName: file.name,
+            mimeType: file.type,
+            sizeBytes: file.size,
+            purpose,
+          });
+        } catch (err) {
+          if (err instanceof DOMException && err.name === 'AbortError') throw err;
+          const msg = err instanceof Error ? err.message : 'Unable to prepare upload.';
+          throw new ApiError(
+            `Upload preparation failed: ${msg}`,
+            err instanceof ApiError ? err.status : 0
+          );
+        }
+        if (!isSecureUrl(presigned.uploadUrl)) {
+          throw new ApiError('Refusing to upload to an insecure URL.', 400);
+        }
+      }
+
+      const expiresMs = Date.parse(presigned.expiresAt);
+      if (Number.isFinite(expiresMs) && Date.now() >= expiresMs - 2000) {
+        const expiredId = presigned.mediaId;
+        presigned = null;
+        void apiClient.deleteMedia(expiredId).catch(() => {});
+        lastError = new ApiError('Upload URL expired before upload could start.', 410);
+        if (attempt < maxRetries) continue;
+        throw lastError;
+      }
+
+      try {
+        const putRes = await putToR2(presigned.uploadUrl, presigned.requiredHeaders);
+        if (putRes.status < 200 || putRes.status >= 300) {
+          const isExpired =
+            putRes.status === 403 && /expired/i.test(putRes.bodyText);
+          if (isExpired) {
+            const expiredId = presigned.mediaId;
+            presigned = null;
+            void apiClient.deleteMedia(expiredId).catch(() => {});
+            lastError = new ApiError('Upload URL expired. Please retry.', 410);
+            if (attempt < maxRetries) continue;
+            throw lastError;
+          }
+          // Never auto-retry permanent 4xx errors; only retry 5xx.
+          const err = new ApiError(
+            `Storage rejected upload (HTTP ${putRes.status}).`,
+            putRes.status
+          );
+          if (putRes.status >= 500 && attempt < maxRetries) {
+            lastError = err;
+            await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
+            continue;
+          }
+          throw err;
+        }
+        options?.onProgress?.(100);
+
+        try {
+          return await request<{
+            media: {
+              id: string;
+              publicUrl: string | null;
+              accessUrl?: string | null;
+              objectKey: string;
+              variants?: any;
+            };
+          }>(`/api/media/${encodeURIComponent(presigned.mediaId)}/complete`, {
+            method: 'POST',
+            signal,
+          });
+        } catch (err) {
+          if (err instanceof DOMException && err.name === 'AbortError') throw err;
+          if (err instanceof ApiError && err.status === 410 && attempt < maxRetries) {
+            const expiredId = presigned.mediaId;
+            presigned = null;
+            void apiClient.deleteMedia(expiredId).catch(() => {});
+            lastError = err;
+            continue;
+          }
+          const msg = err instanceof Error ? err.message : 'Upload verification failed.';
+          throw new ApiError(
+            `Upload verification failed: ${msg}`,
+            err instanceof ApiError ? err.status : 0
+          );
+        }
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') throw err;
+        // Retry transient network/CORS=0 failures only if presigned URL is still valid.
+        if (err instanceof ApiError && err.status === 0 && attempt < maxRetries) {
+          lastError = err;
+          await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
+          continue;
+        }
+        throw err;
+      }
     }
-    return request<{
-      media: {
-        id: string;
-        publicUrl: string | null;
-        accessUrl?: string | null;
-        objectKey: string;
-        variants?: any;
-      };
-    }>(
-      `/api/media/${encodeURIComponent(presigned.mediaId)}/complete`,
-      { method: 'POST' }
-    );
+
+    throw lastError instanceof Error
+      ? lastError
+      : new ApiError('Upload failed after retry.', 0);
   },
   getMediaAccessUrl(mediaId: string, variant: 'original' | 'feed' | 'thumb' = 'original') {
     const qs = variant !== 'original' ? `?variant=${encodeURIComponent(variant)}` : '';

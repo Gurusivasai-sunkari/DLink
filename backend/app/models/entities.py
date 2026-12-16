@@ -7,6 +7,7 @@ from sqlalchemy import (
     Boolean,
     DateTime,
     Enum,
+    Float,
     ForeignKey,
     Index,
     Integer,
@@ -545,6 +546,10 @@ class MediaAsset(Base):
     extension: Mapped[str] = mapped_column(String(20), nullable=False)
     sizeBytes: Mapped[int] = mapped_column(Integer, nullable=False)
     purpose: Mapped[str] = mapped_column(String(50), nullable=False)
+    mediaKind: Mapped[str] = mapped_column(
+        String(20), default="image", server_default="image", nullable=False
+    )
+    durationSeconds: Mapped[float | None] = mapped_column(Float, nullable=True)
     status: Mapped[MediaStatus] = mapped_column(
         Enum(MediaStatus, name="MediaStatus"), default=MediaStatus.PENDING_UPLOAD, nullable=False
     )
@@ -554,10 +559,37 @@ class MediaAsset(Base):
     updatedAt: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False)
 
     owner: Mapped["User"] = relationship(back_populates="mediaAssets")
+    attachments: Mapped[list["MediaAttachment"]] = relationship(
+        back_populates="media", cascade="all, delete-orphan"
+    )
 
     __table_args__ = (
         Index("MediaAsset_ownerId_status_createdAt_idx", "ownerId", "status", "createdAt"),
         Index("MediaAsset_status_expiresAt_idx", "status", "expiresAt"),
+    )
+
+
+class MediaAttachment(Base):
+    __tablename__ = "MediaAttachment"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_id)
+    mediaId: Mapped[str] = mapped_column(
+        ForeignKey("MediaAsset.id", ondelete="CASCADE"), unique=True, nullable=False
+    )
+    targetType: Mapped[str] = mapped_column(String(40), nullable=False)
+    targetId: Mapped[str] = mapped_column(String(36), nullable=False)
+    position: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    createdAt: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
+
+    media: Mapped["MediaAsset"] = relationship(back_populates="attachments")
+
+    __table_args__ = (
+        Index(
+            "MediaAttachment_targetType_targetId_position_idx",
+            "targetType",
+            "targetId",
+            "position",
+        ),
     )
 
 
