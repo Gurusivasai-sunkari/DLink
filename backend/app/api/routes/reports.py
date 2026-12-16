@@ -68,6 +68,12 @@ async def create_report(
         snippet = f"User: {target.displayName} ({target.handle})"
         reported_user_id = target.id
 
+    if reported_user_id == auth.user_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You cannot report your own content.",
+        )
+
     report = Report(
         reporterId=auth.user_id,
         targetType=body.targetType,

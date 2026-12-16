@@ -2,7 +2,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
-from sqlalchemy import func, or_, select
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.core.profile_constants import (
@@ -13,6 +13,7 @@ from app.core.profile_constants import (
     SUPPORTED_YEARS,
 )
 from app.database.session import get_db
+from app.integrations.realtime.socketio_server import emit_realtime_event
 from app.models import (
     Appeal,
     Bookmark,
@@ -63,7 +64,7 @@ FREE_DISPLAY_NAME_CHANGES = 3
 
 
 @router.patch("/me")
-def update_profile(
+async def update_profile(
     body: UpdateProfileRequest,
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -74,31 +75,40 @@ def update_profile(
 
     updates = body.model_dump(exclude_none=True)
     if "department" in updates:
+        cleaned_dept = updates["department"].strip()
         branch_match = next(
-            (b for b in SUPPORTED_BRANCHES if b.lower() == updates["department"].strip().lower()),
+            (b for b in SUPPORTED_BRANCHES if b.lower() == cleaned_dept.lower()),
             None,
         )
         if branch_match is None:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Unsupported branch. Supported values: {', '.join(SUPPORTED_BRANCHES)}.",
-            )
+            if user.role in (UserRole.ADMIN, UserRole.SUPER_ADMIN) and cleaned_dept.lower() == (user.department or "").strip().lower():
+                branch_match = user.department
+            else:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Unsupported branch. Supported values: {', '.join(SUPPORTED_BRANCHES)}.",
+                )
         updates["department"] = branch_match
 
     if "year" in updates:
+        cleaned_year = updates["year"].strip()
         year_match = next(
-            (y for y in SUPPORTED_YEARS if y.lower() == updates["year"].strip().lower()),
+            (y for y in SUPPORTED_YEARS if y.lower() == cleaned_year.lower()),
             None,
         )
         if year_match is None:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Unsupported academic year. Supported values: {', '.join(SUPPORTED_YEARS)}.",
-            )
+            if user.role in (UserRole.ADMIN, UserRole.SUPER_ADMIN) and cleaned_year.lower() == (user.year or "").strip().lower():
+                year_match = user.year
+            else:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Unsupported academic year. Supported values: {', '.join(SUPPORTED_YEARS)}.",
+                )
         updates["year"] = year_match
 
     if "avatarId" in updates:
-        raw_avatar = updates["avatarId"].strip()
+        raw_val = updates["avatarId"]
+        raw_avatar = raw_val.strip() if isinstance(raw_val, str) else ""
         if raw_avatar in ("", "none", "initials"):
             updates["avatarId"] = None
         elif raw_avatar not in SUPPORTED_AVATAR_IDS:
@@ -151,28 +161,23 @@ def update_profile(
     for key, val in updates.items():
         setattr(user, key, val)
 
+    from app.api.routes.auth import _serialize_self_user
+
     db.commit()
-    db.refresh(user)
-    return {
-        "user": {
-            "id": user.id,
-            "email": user.email,
-            "displayName": user.displayName,
-            "handle": user.handle,
-            "department": user.department,
-            "semester": user.semester,
-            "year": user.year,
-            "bio": user.bio,
-            "avatarId": user.avatarId,
-            "profileSetupState": user.profileSetupState,
-            "interests": user.interests,
-            "skills": user.skills,
-            "defaultAnonymous": user.defaultAnonymous,
-            "discoverable": user.discoverable,
-            "displayNameChangeCount": user.displayNameChangeCount,
-            "role": user.role.value.lower(),
-        }
-    }
+    await emit_realtime_event(
+        "user:profile_updated",
+        {
+            "user": {
+                "id": user.id,
+                "displayName": user.displayName,
+                "avatarId": user.avatarId,
+                "department": user.department,
+                "year": user.year,
+            }
+        },
+        rooms=["campus:global"],
+    )
+    return {"user": _serialize_self_user(user)}
 
 
 @router.get("/me/stats")
@@ -180,25 +185,19 @@ def get_my_profile_stats(
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    my_posts_count = (
-        db.query(func.count(Post.id))
+    post_counts = (
+        db.query(
+            func.count(Post.id),
+            func.coalesce(func.sum(case((Post.isArchived.is_(True), 1), else_=0)), 0),
+        )
         .filter(
             Post.authorId == auth.user_id,
             Post.moderationStatus != ModerationStatus.REMOVED,
         )
-        .scalar()
-        or 0
+        .first()
     )
-    archived_count = (
-        db.query(func.count(Post.id))
-        .filter(
-            Post.authorId == auth.user_id,
-            Post.isArchived.is_(True),
-            Post.moderationStatus != ModerationStatus.REMOVED,
-        )
-        .scalar()
-        or 0
-    )
+    my_posts_count = int(post_counts[0] or 0) if post_counts else 0
+    archived_count = int(post_counts[1] or 0) if post_counts else 0
     saved_count = (
         db.query(func.count(Bookmark.id))
         .join(Post, Bookmark.postId == Post.id)
@@ -221,11 +220,14 @@ def get_my_profile_stats(
 
 @router.get("/me/posts")
 def list_my_profile_posts(
+    page: int = Query(default=1, ge=1),
+    limit: int = Query(default=20, ge=1, le=50),
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     from app.api.routes.posts import _post_load_options, _serialize_post
 
+    offset = (page - 1) * limit
     rows = (
         db.query(Post)
         .filter(
@@ -234,10 +236,11 @@ def list_my_profile_posts(
         )
         .options(*_post_load_options())
         .order_by(Post.createdAt.desc(), Post.id.desc())
-        .limit(100)
+        .offset(offset)
+        .limit(limit)
         .all()
     )
-    return {"posts": [_serialize_post(p, auth.user_id) for p in rows]}
+    return {"posts": [_serialize_post(p, auth.user_id) for p in rows], "page": page}
 
 
 @router.get("/display-name-requests")
@@ -366,6 +369,32 @@ def mark_all_notifications_read(
         Notification.userId == auth.user_id,
         Notification.read.is_(False),
     ).update({"read": True})
+    db.commit()
+    return {"ok": True}
+
+
+@router.delete("/notifications/{notification_id}")
+def delete_notification(
+    notification_id: str,
+    auth: AuthPayload = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    db.query(Notification).filter(
+        Notification.id == notification_id,
+        Notification.userId == auth.user_id,
+    ).delete(synchronize_session=False)
+    db.commit()
+    return {"ok": True}
+
+
+@router.delete("/notifications")
+def clear_all_notifications(
+    auth: AuthPayload = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    db.query(Notification).filter(Notification.userId == auth.user_id).delete(
+        synchronize_session=False
+    )
     db.commit()
     return {"ok": True}
 
@@ -616,6 +645,8 @@ def search_public_students(
 @router.get("/{user_id}/public")
 def get_public_student_profile(
     user_id: str,
+    page: int = Query(default=1, ge=1),
+    limit: int = Query(default=10, ge=1, le=50),
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -642,12 +673,16 @@ def get_public_student_profile(
     )
     q = _apply_global_visibility_filter(q, auth)
 
+    offset = (page - 1) * limit
     rows = (
         q.options(*_post_load_options())
         .order_by(Post.createdAt.desc(), Post.id.desc())
-        .limit(50)
+        .offset(offset)
+        .limit(limit + 1)
         .all()
     )
+    has_more = len(rows) > limit
+    rows = rows[:limit]
 
     return {
         "profile": {
@@ -660,4 +695,7 @@ def get_public_student_profile(
             "discoverable": target.discoverable,
         },
         "posts": [_serialize_post(p, auth.user_id) for p in rows],
+        "page": page,
+        "limit": limit,
+        "hasMore": has_more,
     }

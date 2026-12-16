@@ -39,6 +39,8 @@ interface HomePageProps {
   onLoadMore?: () => void;
   activeFilter?: FeedFilter;
   onFilterChange?: (filter: FeedFilter) => void;
+  pendingNewPostsCount?: number;
+  onShowNewPosts?: () => void;
   activeTag?: string | null;
   onTagClick?: (tag: string) => void;
   onClearTag?: () => void;
@@ -83,6 +85,8 @@ export const HomePage: React.FC<HomePageProps> = ({
   onLoadMore,
   activeFilter,
   onFilterChange,
+  pendingNewPostsCount = 0,
+  onShowNewPosts,
   activeTag,
   onTagClick,
   onClearTag,
@@ -240,6 +244,18 @@ export const HomePage: React.FC<HomePageProps> = ({
               Clear filter
             </button>
           )}
+        </div>
+      )}
+
+      {pendingNewPostsCount > 0 && onShowNewPosts && (
+        <div className="flex justify-center">
+          <button
+            type="button"
+            onClick={onShowNewPosts}
+            className="rounded-full bg-[#3F4E42] px-4 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-[#323F35] transition cursor-pointer"
+          >
+            {pendingNewPostsCount} new {pendingNewPostsCount === 1 ? 'post' : 'posts'} available
+          </button>
         </div>
       )}
 

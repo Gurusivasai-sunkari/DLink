@@ -241,6 +241,8 @@ export interface AuditLog {
   id: string;
   adminId: string;
   adminName?: string;
+  targetOwnerName?: string;
+  reporterName?: string;
   action: string;
   targetId: string;
   details: string;
@@ -430,6 +432,8 @@ export interface ModerationReport {
   } | null;
   assignedAdminId?: string | null;
   resolvedById?: string | null;
+  resolvedByName?: string | null;
+  reporterName?: string | null;
   resolutionAction?: string | null;
   resolutionReason?: string | null;
   resolvedAt?: string | null;

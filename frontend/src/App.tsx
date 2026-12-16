@@ -536,6 +536,9 @@ export function App() {
   const [backendError, setBackendError] = useState<string | null>(null);
   const [realtimeError, setRealtimeError] = useState<string | null>(null);
   const isMountedRef = useRef(true);
+  const currentUserIdRef = useRef(user.id);
+  currentUserIdRef.current = user.id;
+  const reactingPostIdsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -546,6 +549,14 @@ export function App() {
   }, []);
   const [postsPage, setPostsPage] = useState(1);
   const [feedFilter, setFeedFilter] = useState<FeedFilter>('for_you');
+  const feedFilterRef = useRef<FeedFilter>('for_you');
+  feedFilterRef.current = feedFilter;
+  const [pendingFeedPosts, setPendingFeedPosts] = useState<CommunityPost[]>([]);
+  const [feedLoading, setFeedLoading] = useState(false);
+  const feedRequestSeqRef = useRef(0);
+  const feedCacheRef = useRef<
+    Partial<Record<FeedFilter, { posts: CommunityPost[]; page: number; hasMore: boolean; tag: string | null }>>
+  >({});
   const [activeTagFilter, setActiveTagFilter] = useState<string | null>(null);
   const [hasMorePosts, setHasMorePosts] = useState(false);
   const [loadingMorePosts, setLoadingMorePosts] = useState(false);
@@ -571,6 +582,7 @@ export function App() {
       if (epoch !== sessionEpoch.current) return;
       if (postsRes.status === 'fulfilled') {
         setPosts(postsRes.value.posts.map((p) => mapBackendPost(p, currentUid)));
+        setPendingFeedPosts([]);
         setPostsPage(1);
         setHasMorePosts(postsRes.value.posts.length === 20);
       } else {
@@ -680,7 +692,16 @@ export function App() {
     const unsubs = [
       realtimeClient.subscribe<{ post: any }>('post:created', (ev) => {
         if (!isMountedRef.current || !ev?.post?.id) return;
-        const mapped = mapBackendPost(ev.post, user.id);
+        const mapped = mapBackendPost(ev.post, currentUserIdRef.current);
+        if (
+          feedFilterRef.current === 'for_you' &&
+          mapped.author?.id !== currentUserIdRef.current
+        ) {
+          setPendingFeedPosts((prev) =>
+            prev.some((p) => p.id === mapped.id) ? prev : [mapped, ...prev]
+          );
+          return;
+        }
         setPosts((prev) => {
           if (prev.some((p) => p.id === mapped.id)) return prev;
           return [mapped, ...prev];
@@ -689,6 +710,32 @@ export function App() {
       realtimeClient.subscribe<{ id: string }>('post:deleted', (ev) => {
         if (!isMountedRef.current || !ev?.id) return;
         setPosts((prev) => prev.filter((p) => p.id !== ev.id));
+        setPendingFeedPosts((prev) => prev.filter((p) => p.id !== ev.id));
+        Object.values(feedCacheRef.current).forEach((entry) => {
+          if (entry) entry.posts = entry.posts.filter((p) => p.id !== ev.id);
+        });
+      }),
+      realtimeClient.subscribe<{
+        user: { id: string; displayName?: string; avatarId?: string | null; department?: string; year?: string };
+      }>('user:profile_updated', (ev) => {
+        if (!isMountedRef.current || !ev?.user?.id) return;
+        const u = ev.user;
+        const name = u.displayName || 'Student';
+        const initials = name
+          .split(' ')
+          .map((w) => w[0])
+          .join('')
+          .slice(0, 2)
+          .toUpperCase();
+        syncAuthorProfileAcrossState({
+          ...CURRENT_USER,
+          id: u.id,
+          displayName: name,
+          initials,
+          avatarId: u.avatarId ?? null,
+          department: u.department ?? '',
+          year: u.year ?? '',
+        });
       }),
       realtimeClient.subscribe<{
         id: string;
@@ -870,6 +917,51 @@ export function App() {
           prev.map((r) => (r.id === ev.report.id ? { ...r, ...mapBackendReport(ev.report) } : r))
         );
       }),
+      realtimeClient.subscribe<{ postId: string; commentId: string; likes: number }>(
+        'comment:liked',
+        (ev) => {
+          if (!isMountedRef.current || !ev?.postId || !ev?.commentId) return;
+          const patchLikes = (list: PostComment[]): PostComment[] =>
+            list.map((c) => ({
+              ...c,
+              likes: c.id === ev.commentId ? Number(ev.likes ?? c.likes) : c.likes,
+              replies: c.replies?.length ? patchLikes(c.replies) : [],
+            }));
+          setPosts((prev) =>
+            prev.map((p) =>
+              p.id === ev.postId ? { ...p, comments: patchLikes(p.comments || []) } : p
+            )
+          );
+        }
+      ),
+      realtimeClient.subscribe<{ notification: any }>('notification:created', (ev) => {
+        if (!isMountedRef.current || !ev?.notification?.id) return;
+        const mapped = mapBackendNotification(ev.notification);
+        setNotifications((prev) =>
+          prev.some((n) => n.id === mapped.id) ? prev : [mapped, ...prev]
+        );
+      }),
+      realtimeClient.subscribe('study:doubt_created', () => {
+        if (!isMountedRef.current || !hasBackendAuth()) return;
+        void apiClient
+          .listDoubts()
+          .then((res) => setDoubts(res.doubts.map(mapBackendDoubt)))
+          .catch(() => {});
+      }),
+      realtimeClient.subscribe('study:doubt_updated', () => {
+        if (!isMountedRef.current || !hasBackendAuth()) return;
+        void apiClient
+          .listDoubts()
+          .then((res) => setDoubts(res.doubts.map(mapBackendDoubt)))
+          .catch(() => {});
+      }),
+      realtimeClient.subscribe('study:note_created', () => {
+        if (!isMountedRef.current || !hasBackendAuth()) return;
+        void apiClient
+          .listNotes()
+          .then((res) => setNotes(res.notes.map(mapBackendNote)))
+          .catch(() => {});
+      }),
     ];
     return () => {
       unsubs.forEach((fn) => fn());
@@ -885,7 +977,18 @@ export function App() {
         seenRealtimeIdsRef.current.add(payload.id);
         setCommunityMessages((prev) => {
           if (prev.some((m) => m.id === payload.id)) return prev;
-          return [...prev, mapBackendMessage(payload)];
+          const tempIdx = prev.findIndex(
+            (m) =>
+              m.id.startsWith('msg-tmp-') &&
+              m.communityId === payload.communityId &&
+              m.text === (payload.text ?? '') &&
+              Boolean(m.isAnonymous) === Boolean(payload.isAnonymous)
+          );
+          const mapped = mapBackendMessage(payload);
+          if (tempIdx !== -1) {
+            return prev.map((m, idx) => (idx === tempIdx ? mapped : m));
+          }
+          return [...prev, mapped];
         });
         if (
           activeChatIdRef.current !== payload.communityId &&
@@ -911,6 +1014,69 @@ export function App() {
                 }
               })
               .catch(() => undefined);
+            const activeCid = activeChatIdRef.current;
+            if (activeCid) {
+              void apiClient
+                .listCommunityMessages(activeCid)
+                .then((res) => {
+                  if (!isMountedRef.current) return;
+                  const mapped = res.messages.map(mapBackendMessage);
+                  setCommunityMessages((prev) => {
+                    const others = prev.filter((m) => m.communityId !== activeCid);
+                    const pending = prev.filter(
+                      (m) => m.communityId === activeCid && m.id.startsWith('msg-tmp-')
+                    );
+                    const seenIds = new Set(mapped.map((m) => m.id));
+                    const keepPending = pending.filter((p) => !seenIds.has(p.id));
+                    return [...others, ...mapped, ...keepPending];
+                  });
+                })
+                .catch(() => undefined);
+            }
+            // Reconcile existing feed items (reactions/comments/edits) without reshuffling For You
+            const activeFeed = feedFilterRef.current;
+            void apiClient
+              .listPosts({ page: 1, limit: 20, filter: activeFeed })
+              .then((res) => {
+                if (!isMountedRef.current) return;
+                const serverPosts = res.posts.map((p) =>
+                  mapBackendPost(p, currentUserIdRef.current)
+                );
+                const byId = new Map(serverPosts.map((p) => [p.id, p]));
+                const unseen: CommunityPost[] = [];
+                setPosts((prev) => {
+                  const prevIds = new Set(prev.map((p) => p.id));
+                  serverPosts.forEach((sp) => {
+                    if (!prevIds.has(sp.id)) unseen.push(sp);
+                  });
+                  const updated = prev.map((existing) => {
+                    const fresh = byId.get(existing.id);
+                    if (!fresh) return existing;
+                    return {
+                      ...existing,
+                      title: fresh.title,
+                      content: fresh.content,
+                      likes: fresh.likes,
+                      reactions: fresh.reactions,
+                      myReaction: fresh.myReaction,
+                      likedByMe: fresh.likedByMe,
+                      comments: fresh.comments,
+                    };
+                  });
+                  if (activeFeed !== 'for_you' && unseen.length > 0) {
+                    return [...unseen, ...updated];
+                  }
+                  return updated;
+                });
+                if (activeFeed === 'for_you' && unseen.length > 0) {
+                  setPendingFeedPosts((prev) => {
+                    const existingIds = new Set(prev.map((p) => p.id));
+                    const fresh = unseen.filter((p) => !existingIds.has(p.id));
+                    return fresh.length > 0 ? [...fresh, ...prev] : prev;
+                  });
+                }
+              })
+              .catch(() => undefined);
           }
           hasSocketConnectedRef.current = true;
         }
@@ -926,6 +1092,9 @@ export function App() {
   const startSession = (token: string, profile: UserProfile) => {
     applyRole(profile.role);
     setStoredUser(profile);
+    if (profile.role === 'student' && !profile.onboardingCompleted) {
+      return;
+    }
     connectRealtime(token);
     hydrateFromBackend(profile.role, profile.id);
   };
@@ -936,7 +1105,7 @@ export function App() {
     authStorage.clearSession();
     realtimeClient.disconnect();
     setRealtimeError(null);
-    ['dlink_v1_qotd', 'dlink_v1_memes', 'dlink_v1_battles'].forEach((k) => {
+    ['dlink_v1_qotd', 'dlink_v1_memes', 'dlink_v1_battles', 'dlink_v1_study_experiences'].forEach((k) => {
       try {
         window.localStorage.removeItem(k);
       } catch {
@@ -944,19 +1113,19 @@ export function App() {
       }
     });
     applyRole('student');
-    setStoredUser(CURRENT_USER);
-    setPosts(INITIAL_POSTS);
-    setCommunities(INITIAL_COMMUNITIES);
-    setCommunityMessages(INITIAL_COMMUNITY_MESSAGES);
-    setKeywords(INITIAL_MODERATION_KEYWORDS);
-    setAuditLogs(INITIAL_AUDIT_LOGS);
-    setStudentDirectory(INITIAL_STUDENT_DIRECTORY);
+    setStoredUser(GUEST_USER);
+    setPosts([]);
+    setCommunities([]);
+    setCommunityMessages([]);
+    setKeywords([]);
+    setAuditLogs([]);
+    setStudentDirectory([]);
     setAppeals([]);
-    setDoubts(INITIAL_DOUBTS);
-    setNotes(INITIAL_NOTES);
-    setOpenMic(INITIAL_OPEN_MIC);
-    setNotifications(INITIAL_NOTIFICATIONS);
-    setReports(INITIAL_REPORTS);
+    setDoubts([]);
+    setNotes([]);
+    setOpenMic([]);
+    setNotifications([]);
+    setReports([]);
     setBlockedAuthors([]);
     setRecentSearches([]);
     setViewingStudent(null);
@@ -1015,8 +1184,32 @@ export function App() {
 
   const handleFeedFilterChange = useCallback(
     async (nextFilter: FeedFilter) => {
+      const prevFilter = feedFilterRef.current;
+      if (prevFilter !== nextFilter && !feedLoading) {
+        feedCacheRef.current[prevFilter] = {
+          posts,
+          page: postsPage,
+          hasMore: hasMorePosts,
+          tag: activeTagFilter,
+        };
+      }
       setFeedFilter(nextFilter);
+      setPendingFeedPosts([]);
       if (!hasBackendAuth()) return;
+
+      const reqSeq = ++feedRequestSeqRef.current;
+      const cached = feedCacheRef.current[nextFilter];
+      const hasValidCache = Boolean(cached && cached.tag === activeTagFilter);
+      if (hasValidCache && cached) {
+        setPosts(cached.posts);
+        setPostsPage(cached.page);
+        setHasMorePosts(cached.hasMore);
+        setFeedLoading(false);
+      } else {
+        setPosts([]);
+        setFeedLoading(true);
+      }
+
       const done = loadingProgress.start();
       try {
         const res = await apiClient.listPosts({
@@ -1025,23 +1218,51 @@ export function App() {
           filter: nextFilter,
           tag: activeTagFilter ?? undefined,
         });
-        setPosts(res.posts.map((p) => mapBackendPost(p, user.id)));
+        if (reqSeq !== feedRequestSeqRef.current) return;
+        const mapped = res.posts.map((p) => mapBackendPost(p, user.id));
+        const nextHasMore = res.posts.length === 20;
+        setPosts(mapped);
         setPostsPage(1);
-        setHasMorePosts(res.posts.length === 20);
+        setHasMorePosts(nextHasMore);
+        feedCacheRef.current[nextFilter] = {
+          posts: mapped,
+          page: 1,
+          hasMore: nextHasMore,
+          tag: activeTagFilter,
+        };
       } catch (err) {
+        if (reqSeq !== feedRequestSeqRef.current) return;
         showToast(err instanceof Error ? err.message : 'Failed to refresh feed', 'warning');
       } finally {
+        if (reqSeq === feedRequestSeqRef.current) {
+          setFeedLoading(false);
+        }
         done();
       }
     },
-    [activeTagFilter, user.id]
+    [activeTagFilter, feedLoading, hasMorePosts, posts, postsPage, user.id]
   );
+
+  const handleFlushPendingPosts = useCallback(() => {
+    setPendingFeedPosts((pending) => {
+      if (pending.length === 0) return pending;
+      setPosts((prev) => {
+        const existing = new Set(prev.map((p) => p.id));
+        const fresh = pending.filter((p) => !existing.has(p.id));
+        return fresh.length > 0 ? [...fresh, ...prev] : prev;
+      });
+      return [];
+    });
+  }, []);
 
   const handleTagFilterChange = useCallback(
     async (nextTag: string | null) => {
       const normalized = nextTag ? nextTag.replace(/^#/, '').trim() : null;
       setActiveTagFilter(normalized);
+      feedCacheRef.current = {};
       if (!hasBackendAuth()) return;
+      const reqSeq = ++feedRequestSeqRef.current;
+      setFeedLoading(true);
       const done = loadingProgress.start();
       try {
         const res = await apiClient.listPosts({
@@ -1050,12 +1271,19 @@ export function App() {
           filter: feedFilter,
           tag: normalized ?? undefined,
         });
-        setPosts(res.posts.map((p) => mapBackendPost(p, user.id)));
+        if (reqSeq !== feedRequestSeqRef.current) return;
+        const mapped = res.posts.map((p) => mapBackendPost(p, user.id));
+        const nextHasMore = res.posts.length === 20;
+        setPosts(mapped);
         setPostsPage(1);
-        setHasMorePosts(res.posts.length === 20);
+        setHasMorePosts(nextHasMore);
       } catch (err) {
+        if (reqSeq !== feedRequestSeqRef.current) return;
         showToast(err instanceof Error ? err.message : 'Failed to filter by hashtag', 'warning');
       } finally {
+        if (reqSeq === feedRequestSeqRef.current) {
+          setFeedLoading(false);
+        }
         done();
       }
     },
@@ -1475,6 +1703,7 @@ export function App() {
   };
 
   const handleReactPost = (postId: string, reaction: ReactionType) => {
+    if (hasBackendAuth() && reactingPostIdsRef.current.has(postId)) return;
     const prevPosts = posts;
     setPosts((prev) =>
       prev.map((p) => {
@@ -1508,10 +1737,16 @@ export function App() {
       })
     );
     if (hasBackendAuth()) {
-      apiClient.reactPost(postId, reaction).catch((err) => {
-        setPosts(prevPosts);
-        showToast(err instanceof Error ? err.message : 'Reaction failed', 'warning');
-      });
+      reactingPostIdsRef.current.add(postId);
+      apiClient
+        .reactPost(postId, reaction)
+        .catch((err) => {
+          setPosts(prevPosts);
+          showToast(err instanceof Error ? err.message : 'Reaction failed', 'warning');
+        })
+        .finally(() => {
+          reactingPostIdsRef.current.delete(postId);
+        });
     }
   };
 
@@ -1635,13 +1870,18 @@ export function App() {
         replies: c.replies?.length ? patchComments(c.replies) : [],
       }));
 
-    setPosts((prev) =>
-      prev.map((p) => ({
+    const patchPostsList = (list: CommunityPost[]) =>
+      list.map((p) => ({
         ...p,
         author: p.isAnonymous ? undefined : patchAuthor(p.author),
         comments: p.comments?.length ? patchComments(p.comments) : [],
-      }))
-    );
+      }));
+
+    setPosts(patchPostsList);
+    setPendingFeedPosts(patchPostsList);
+    Object.values(feedCacheRef.current).forEach((entry) => {
+      if (entry) entry.posts = patchPostsList(entry.posts);
+    });
 
     setCommunityMessages((prev) =>
       prev.map((m) =>
@@ -1676,13 +1916,16 @@ export function App() {
     setViewingStudent((prev) => (prev && prev.id === updated.id ? patchAuthor(prev) ?? prev : prev));
   }, []);
 
-  const persistProfileUpdate = (next: UserProfile, successMessage: string) => {
+  const persistProfileUpdate = async (
+    next: UserProfile,
+    successMessage: string
+  ): Promise<boolean> => {
     const prevUser = user;
     setUser(next);
     syncAuthorProfileAcrossState(next);
     if (hasBackendAuth()) {
-      apiClient
-        .updateProfile({
+      try {
+        const res = await apiClient.updateProfile({
           displayName: next.displayName,
           department: next.department,
           semester: next.semester,
@@ -1692,23 +1935,23 @@ export function App() {
           interests: next.interests,
           defaultAnonymous: next.defaultAnonymous,
           discoverable: next.discoverable,
-        })
-        .then((res) => {
-          if (res?.user) {
-            const mapped = mapBackendUser(res.user);
-            setUser(mapped);
-            syncAuthorProfileAcrossState(mapped);
-          }
-          showToast(successMessage);
-        })
-        .catch((err) => {
-          setUser(prevUser);
-          syncAuthorProfileAcrossState(prevUser);
-          showToast(err instanceof Error ? err.message : 'Profile save failed', 'warning');
         });
-      return;
+        if (res?.user) {
+          const mapped = mapBackendUser(res.user);
+          setUser(mapped);
+          syncAuthorProfileAcrossState(mapped);
+        }
+        showToast(successMessage);
+        return true;
+      } catch (err) {
+        setUser(prevUser);
+        syncAuthorProfileAcrossState(prevUser);
+        showToast(err instanceof Error ? err.message : 'Profile save failed', 'warning');
+        return false;
+      }
     }
     showToast(successMessage);
+    return true;
   };
 
   const handleToggleBookmark = (postId: string) => {
@@ -2080,7 +2323,14 @@ export function App() {
         };
         // Only add to global Home feed state if it is a global post or explicitly shared to Campus Feed
         if (!createdPost.communityId || createdPost.isSharedToCampus) {
-          setPosts((prev) => [createdPost, ...prev]);
+          setPosts((prev) => {
+            if (prev.some((p) => p.id === createdPost.id)) {
+              return prev.map((p) =>
+                p.id === createdPost.id ? { ...p, isOwnPost: true } : p
+              );
+            }
+            return [createdPost, ...prev];
+          });
         }
         showToast(
           res.heldForReview
@@ -2277,6 +2527,30 @@ export function App() {
     imageUrl?: string
   ) => {
     if (hasBackendAuth()) {
+      const tempId = `msg-tmp-${Date.now()}`;
+      const optimisticMsg: CommunityMessage = {
+        id: tempId,
+        communityId,
+        author: isAnonymous
+          ? undefined
+          : {
+              id: user.id,
+              displayName: user.displayName,
+              initials: user.initials,
+              avatarColor: user.avatarColor,
+              avatarId: user.avatarId ?? null,
+            },
+        isAnonymous,
+        text,
+        imageUrl,
+        fileName,
+        replyTo,
+        reactions: {},
+        moderationStatus: 'published',
+        reportedBy: [],
+        timestamp: 'Sending...',
+      };
+      setCommunityMessages((prev) => [...prev, optimisticMsg]);
       apiClient
         .sendCommunityMessage(communityId, {
           text,
@@ -2287,38 +2561,23 @@ export function App() {
         })
         .then((res) => {
           if (res.heldForReview) {
+            setCommunityMessages((prev) => prev.filter((m) => m.id !== tempId));
             showToast('Message matched restricted terms and was held for review.', 'warning');
             return;
           }
           setCommunityMessages((prev) => {
-            if (prev.some((m) => m.id === res.id)) return prev;
-            return [
-              ...prev,
-              {
-                id: res.id,
-                communityId,
-                author: isAnonymous
-                  ? undefined
-                  : {
-                      id: user.id,
-                      displayName: user.displayName,
-                      initials: user.initials,
-                      avatarColor: user.avatarColor,
-                    },
-                isAnonymous,
-                text,
-                imageUrl,
-                fileName,
-                replyTo,
-                reactions: {},
-                moderationStatus: 'published',
-                reportedBy: [],
-                timestamp: 'Just now',
-              },
-            ];
+            if (prev.some((m) => m.id === res.id)) {
+              return prev.filter((m) => m.id !== tempId);
+            }
+            return prev.map((m) =>
+              m.id === tempId ? { ...m, id: res.id, timestamp: 'Just now' } : m
+            );
           });
         })
-        .catch((err) => showToast(err instanceof Error ? err.message : 'Message failed', 'warning'));
+        .catch((err) => {
+          setCommunityMessages((prev) => prev.filter((m) => m.id !== tempId));
+          showToast(err instanceof Error ? err.message : 'Message failed', 'warning');
+        });
       return;
     }
 
@@ -2691,6 +2950,10 @@ export function App() {
           onCompleted={(updated) => {
             const mapped = mapBackendUser(updated);
             setStoredUser(mapped);
+            const activeToken = authStorage.getToken();
+            if (activeToken) {
+              connectRealtime(activeToken);
+            }
             hydrateFromBackend(mapped.role, mapped.id);
             showToast('Welcome to DLink! Registration complete.');
           }}
@@ -2896,7 +3159,7 @@ export function App() {
         <HomePage
           user={user}
           posts={visiblePosts}
-          isLoading={backendLoading}
+          isLoading={backendLoading || feedLoading}
           loadError={backendError}
           onRetry={() => hydrateFromBackend(user.role, user.id)}
           hasMore={hasMorePosts}
@@ -2904,6 +3167,8 @@ export function App() {
           onLoadMore={loadMorePosts}
           activeFilter={feedFilter}
           onFilterChange={handleFeedFilterChange}
+          pendingNewPostsCount={pendingFeedPosts.length}
+          onShowNewPosts={handleFlushPendingPosts}
           activeTag={activeTagFilter}
           onTagClick={(tag) => {
             navigate('home');
@@ -2938,7 +3203,7 @@ export function App() {
             posts={visiblePosts}
             communities={communities}
             messages={communityMessages}
-            isLoading={backendLoading}
+            isLoading={backendLoading || feedLoading}
             loadError={backendError}
             unreadByCommunity={unreadByCommunity}
             activeChatId={activeCommunityChatId}
@@ -3462,6 +3727,9 @@ export function App() {
             showToast('All notifications marked as read', 'info');
           }}
           onClearAll={() => {
+            if (hasBackendAuth()) {
+              apiClient.clearNotifications().catch(() => {});
+            }
             setNotifications([]);
             showToast('Notifications cleared', 'info');
           }}

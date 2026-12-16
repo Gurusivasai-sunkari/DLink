@@ -16,6 +16,7 @@ import {
   SUPPORTED_YEARS,
 } from '../constants/profile';
 import { apiClient } from '../services/api';
+import { realtimeClient } from '../services/realtime';
 import { PostCard } from '../components/PostCard';
 import { Modal } from '../components/Modal';
 import GlassSelect from '../components/ui/GlassSelect';
@@ -34,7 +35,7 @@ interface ProfilePageProps {
   onClearViewingStudent: () => void;
   posts: CommunityPost[];
   isBackendAuth?: boolean;
-  onUpdateProfile: (next: UserProfile) => void;
+  onUpdateProfile: (next: UserProfile) => void | Promise<boolean>;
   onToggleLike: (postId: string) => void;
   onToggleBookmark: (postId: string) => void;
   onToggleArchivePost?: (postId: string) => void;
@@ -55,6 +56,12 @@ interface ProfilePageProps {
 }
 
 type ProfileTab = 'posts' | 'archived' | 'saved';
+
+const PUBLIC_PROFILE_CACHE_TTL_MS = 30_000;
+const publicProfileCache = new Map<
+  string,
+  { profile: PublicAuthor; posts: CommunityPost[]; hasMore: boolean; cachedAt: number }
+>();
 
 function mapBackendPost(raw: any): CommunityPost {
   return {
@@ -139,32 +146,106 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
   const [publicProfile, setPublicProfile] = useState<PublicAuthor | null>(null);
   const [publicPosts, setPublicPosts] = useState<CommunityPost[] | null>(null);
   const [publicLoading, setPublicLoading] = useState(false);
+  const [publicHasMore, setPublicHasMore] = useState(false);
+  const [publicPage, setPublicPage] = useState(1);
+  const [loadingMorePublic, setLoadingMorePublic] = useState(false);
   const [publicError, setPublicError] = useState<string | null>(null);
 
   const isOwnProfile = !viewingStudent || viewingStudent.id === user.id;
 
   useEffect(() => {
+    const unsub = realtimeClient.subscribe<{ id: string }>('post:deleted', (ev) => {
+      if (!ev?.id) return;
+      setPublicPosts((prev) => (prev ? prev.filter((p) => p.id !== ev.id) : prev));
+      setOwnBackendPosts((prev) => (prev ? prev.filter((p) => p.id !== ev.id) : prev));
+      for (const [uid, entry] of publicProfileCache.entries()) {
+        if (entry.posts.some((p) => p.id === ev.id)) {
+          publicProfileCache.set(uid, {
+            ...entry,
+            posts: entry.posts.filter((p) => p.id !== ev.id),
+          });
+        }
+      }
+    });
+    const unsubProfile = realtimeClient.subscribe<{
+      user: { id: string; displayName?: string; avatarId?: string | null; department?: string; year?: string };
+    }>('user:profile_updated', (ev) => {
+      const u = ev?.user;
+      if (!u?.id) return;
+      const patch = (author?: PublicAuthor): PublicAuthor | undefined => {
+        if (!author || author.id !== u.id) return author;
+        const name = u.displayName ?? author.name;
+        return {
+          ...author,
+          name,
+          avatarId: u.avatarId !== undefined ? u.avatarId : author.avatarId,
+          department: u.department ?? author.department,
+          year: u.year ?? author.year,
+          initials: name.split(' ').map((w) => w[0]).join('').slice(0, 2).toUpperCase(),
+        };
+      };
+      setPublicProfile((prev) => (prev ? patch(prev) ?? prev : prev));
+      setPublicPosts((prev) =>
+        prev ? prev.map((p) => (p.isAnonymous ? p : { ...p, author: patch(p.author) })) : prev
+      );
+      setOwnBackendPosts((prev) =>
+        prev ? prev.map((p) => (p.isAnonymous ? p : { ...p, author: patch(p.author) })) : prev
+      );
+      const cached = publicProfileCache.get(u.id);
+      if (cached) {
+        publicProfileCache.set(u.id, {
+          ...cached,
+          profile: patch(cached.profile) ?? cached.profile,
+          posts: cached.posts.map((p) => (p.isAnonymous ? p : { ...p, author: patch(p.author) })),
+        });
+      }
+    });
+    return () => {
+      unsub();
+      unsubProfile();
+    };
+  }, []);
+
+  useEffect(() => {
     if (isOwnProfile || !viewingStudent) {
       setPublicProfile(null);
       setPublicPosts(null);
+      setPublicHasMore(false);
+      setPublicPage(1);
       setPublicError(null);
       return;
     }
     if (!isBackendAuth) {
       setPublicProfile(viewingStudent);
       setPublicPosts(null);
+      setPublicHasMore(false);
+      setPublicPage(1);
       setPublicError(null);
       return;
     }
+    const cached = publicProfileCache.get(viewingStudent.id);
+    if (cached && Date.now() - cached.cachedAt < PUBLIC_PROFILE_CACHE_TTL_MS) {
+      setPublicProfile(cached.profile);
+      setPublicPosts(cached.posts);
+      setPublicHasMore(cached.hasMore);
+      setPublicPage(1);
+      setPublicError(null);
+      setPublicLoading(false);
+      return;
+    }
     let cancelled = false;
+    setPublicProfile(viewingStudent);
+    setPublicPosts(null);
+    setPublicHasMore(false);
+    setPublicPage(1);
     setPublicLoading(true);
     setPublicError(null);
     apiClient
-      .getPublicStudentProfile(viewingStudent.id)
+      .getPublicStudentProfile(viewingStudent.id, { page: 1, limit: 10 })
       .then((res) => {
         if (cancelled) return;
         const p = res.profile;
-        setPublicProfile({
+        const nextProfile: PublicAuthor = {
           id: p.id,
           name: p.displayName,
           handle: p.handle,
@@ -178,8 +259,18 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
             .toUpperCase(),
           department: p.department || '',
           year: p.year || '',
+        };
+        const mappedPosts = (res.posts || []).map(mapBackendPost);
+        const hasMore = Boolean(res.hasMore);
+        setPublicProfile(nextProfile);
+        setPublicPosts(mappedPosts);
+        setPublicHasMore(hasMore);
+        publicProfileCache.set(viewingStudent.id, {
+          profile: nextProfile,
+          posts: mappedPosts,
+          hasMore,
+          cachedAt: Date.now(),
         });
-        setPublicPosts((res.posts || []).map(mapBackendPost));
       })
       .catch((err) => {
         if (cancelled) return;
@@ -194,6 +285,26 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
       cancelled = true;
     };
   }, [isOwnProfile, viewingStudent?.id, isBackendAuth]);
+
+  const handleLoadMorePublicPosts = () => {
+    if (!viewingStudent || !isBackendAuth || loadingMorePublic || !publicHasMore) return;
+    const nextPage = publicPage + 1;
+    setLoadingMorePublic(true);
+    apiClient
+      .getPublicStudentProfile(viewingStudent.id, { page: nextPage, limit: 10 })
+      .then((res) => {
+        const extra = (res.posts || []).map(mapBackendPost);
+        setPublicPosts((prev) => {
+          const base = prev || [];
+          const existingIds = new Set(base.map((p) => p.id));
+          return [...base, ...extra.filter((p) => !existingIds.has(p.id))];
+        });
+        setPublicPage(nextPage);
+        setPublicHasMore(Boolean(res.hasMore));
+      })
+      .catch(() => undefined)
+      .finally(() => setLoadingMorePublic(false));
+  };
 
   useEffect(() => {
     setDeptInput(user.department || 'CSE');
@@ -276,21 +387,25 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
     );
   };
 
-  const handleSaveProfile = (e: React.FormEvent, markCompleted = false) => {
+  const handleSaveProfile = async (e: React.FormEvent, markCompleted = false) => {
     e.preventDefault();
     if (isSaving) return;
     setIsSaving(true);
     try {
-      onUpdateProfile({
-        ...user,
-        department: deptInput || user.department,
-        year: yearInput || user.year,
-        avatarId: avatarInput,
-        interests: interestsInput,
-        profileSetupState: markCompleted ? 'completed' : user.profileSetupState ?? 'completed',
-      });
-      setEditOpen(false);
-      setSetupOpen(false);
+      const ok = await Promise.resolve(
+        onUpdateProfile({
+          ...user,
+          department: deptInput || user.department,
+          year: yearInput || user.year,
+          avatarId: avatarInput,
+          interests: interestsInput,
+          profileSetupState: markCompleted ? 'completed' : user.profileSetupState ?? 'completed',
+        })
+      );
+      if (ok !== false) {
+        setEditOpen(false);
+        setSetupOpen(false);
+      }
     } finally {
       setIsSaving(false);
     }
@@ -319,7 +434,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
       {!isOwnProfile ? (
         <>
           <GlassProfileBar
-            userName={publicLoading ? 'Loading...' : displayName}
+            userName={displayName}
             isBlocked={isBlocked}
             onBack={() =>
               onBackFromPublicProfile ? onBackFromPublicProfile() : onClearViewingStudent()
@@ -366,6 +481,18 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                   onReportPost={onReportPost}
                 />
               ))}
+              {publicHasMore && (
+                <div className="flex justify-center pt-1">
+                  <button
+                    type="button"
+                    disabled={loadingMorePublic}
+                    onClick={handleLoadMorePublicPosts}
+                    className="rounded-xl border border-[#E2DFD7] bg-white px-4 py-2 text-xs font-semibold text-[#20211F] hover:bg-[#FAF9F6] disabled:opacity-50 cursor-pointer"
+                  >
+                    {loadingMorePublic ? 'Loading...' : 'Load more posts'}
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </>

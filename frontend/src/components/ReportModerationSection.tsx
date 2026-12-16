@@ -34,7 +34,7 @@ export const ReportModerationSection: React.FC<ReportModerationSectionProps> = (
   const pageSize = 15;
 
   const [searchQuery, setSearchQuery] = useState('');
-  const [statusFilter, setStatusFilter] = useState('ALL');
+  const [statusFilter, setStatusFilter] = useState('ACTIVE');
   const [typeFilter, setTypeFilter] = useState('ALL');
   const [severityFilter, setSeverityFilter] = useState('ALL');
   const [communityFilter, setCommunityFilter] = useState('ALL');
@@ -111,8 +111,14 @@ export const ReportModerationSection: React.FC<ReportModerationSectionProps> = (
       (ev) => {
         if (!ev?.report?.id) return;
         const mapped = mapBackendReport(ev.report);
-        setReports((prev) =>
-          prev.map((r) =>
+        const isTerminal = mapped.status === 'Resolved' || mapped.status === 'Dismissed';
+        const isActiveView =
+          statusFilter === 'ACTIVE' || statusFilter === 'PENDING' || statusFilter === 'ESCALATED' || statusFilter === 'REVIEWED';
+        setReports((prev) => {
+          if (isTerminal && isActiveView) {
+            return prev.filter((r) => r.id !== mapped.id);
+          }
+          return prev.map((r) =>
             r.id === mapped.id
               ? {
                   ...r,
@@ -122,8 +128,13 @@ export const ReportModerationSection: React.FC<ReportModerationSectionProps> = (
                   resolvedAt: mapped.resolvedAt,
                 }
               : r
-          )
-        );
+          );
+        });
+        if (isTerminal && isActiveView) {
+          setTotal((t) => Math.max(0, t - 1));
+        } else if (isTerminal && statusFilter === 'HISTORY') {
+          void loadReports();
+        }
       }
     );
     const unsubCreated = realtimeClient.subscribe('admin:report_created', () => {
@@ -135,7 +146,7 @@ export const ReportModerationSection: React.FC<ReportModerationSectionProps> = (
       unsubUpdated();
       unsubCreated();
     };
-  }, [page, loadReports]);
+  }, [page, statusFilter, loadReports]);
 
   const handleExecuteAction = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -153,9 +164,15 @@ export const ReportModerationSection: React.FC<ReportModerationSectionProps> = (
         actionModal.action,
         trimmed || undefined
       );
+      const targetId = actionModal.report.id;
       setActionModal(null);
       setActionReason('');
-      await loadReports();
+      if (statusFilter !== 'ALL' && statusFilter !== 'RESOLVED' && statusFilter !== 'DISMISSED') {
+        setReports((prev) => prev.filter((r) => r.id !== targetId));
+        setTotal((t) => Math.max(0, t - 1));
+      } else {
+        await loadReports();
+      }
       onReportUpdated?.();
       if (res.escalatedToSuperAdmin) {
         window.alert(
@@ -173,6 +190,41 @@ export const ReportModerationSection: React.FC<ReportModerationSectionProps> = (
 
   return (
     <div className="space-y-4">
+      {isSuperAdmin && (
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setStatusFilter('ACTIVE');
+              setPage(1);
+            }}
+            className={cn(
+              'rounded-xl px-3.5 py-2 text-xs font-semibold transition cursor-pointer',
+              statusFilter !== 'HISTORY' && statusFilter !== 'RESOLVED' && statusFilter !== 'DISMISSED'
+                ? 'bg-[#3F4E42] text-white'
+                : 'border border-[#E7E3DC] bg-white text-[#55544E] hover:bg-[#FAF9F6]'
+            )}
+          >
+            Pending Reports
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setStatusFilter('HISTORY');
+              setPage(1);
+            }}
+            className={cn(
+              'rounded-xl px-3.5 py-2 text-xs font-semibold transition cursor-pointer',
+              statusFilter === 'HISTORY' || statusFilter === 'RESOLVED' || statusFilter === 'DISMISSED'
+                ? 'bg-[#3F4E42] text-white'
+                : 'border border-[#E7E3DC] bg-white text-[#55544E] hover:bg-[#FAF9F6]'
+            )}
+          >
+            Resolved Reports
+          </button>
+        </div>
+      )}
+
       <div className="rounded-2xl border border-[#E7E3DC] bg-white p-4 space-y-3">
         <div className="flex flex-col sm:flex-row gap-2.5">
           <div className="relative flex-1">
@@ -221,12 +273,18 @@ export const ReportModerationSection: React.FC<ReportModerationSectionProps> = (
               setPage(1);
             }}
             options={[
-              { value: 'ALL', label: 'All Statuses' },
+              { value: 'ACTIVE', label: 'Active Queue' },
               { value: 'PENDING', label: 'Pending' },
               { value: 'REVIEWED', label: 'In Review' },
               { value: 'ESCALATED', label: 'Escalated' },
-              { value: 'RESOLVED', label: 'Resolved' },
-              { value: 'DISMISSED', label: 'Dismissed' },
+              ...(isSuperAdmin
+                ? [
+                    { value: 'HISTORY', label: 'Resolved Reports (All)' },
+                    { value: 'RESOLVED', label: 'Resolved' },
+                    { value: 'DISMISSED', label: 'Dismissed' },
+                    { value: 'ALL', label: 'All History' },
+                  ]
+                : []),
             ]}
           />
           <GlassSelect
@@ -409,6 +467,35 @@ export const ReportModerationSection: React.FC<ReportModerationSectionProps> = (
                   </p>
                 )}
 
+                {rep.reporterName && (
+                  <p className="text-[11px] text-[#77766F]">
+                    Reported by: <span className="font-semibold text-[#20211F]">{rep.reporterName}</span>
+                  </p>
+                )}
+
+                {(rep.status === 'Resolved' || rep.status === 'Dismissed') ? (
+                  <div className="rounded-xl border border-emerald-200/70 bg-emerald-50/50 px-3 py-2 text-xs text-[#20211F] space-y-1">
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                      <span>
+                        Resolution: <span className="font-semibold">{rep.status}</span>
+                        {rep.resolutionAction ? ` (${rep.resolutionAction})` : ''}
+                      </span>
+                      {rep.resolvedByName && (
+                        <span>
+                          Resolved by: <span className="font-semibold">{rep.resolvedByName}</span>
+                        </span>
+                      )}
+                      {rep.resolvedAt && (
+                        <span className="text-[#77766F]">
+                          {new Date(rep.resolvedAt).toLocaleString()}
+                        </span>
+                      )}
+                    </div>
+                    {rep.resolutionReason && (
+                      <p className="text-[11px] text-[#55544E]">Reason: {rep.resolutionReason}</p>
+                    )}
+                  </div>
+                ) : (
                 <div className="flex flex-wrap items-center gap-2 pt-1">
                   <button
                     type="button"
@@ -491,8 +578,11 @@ export const ReportModerationSection: React.FC<ReportModerationSectionProps> = (
                       </button>
                     </>
                   )}
+                </div>
+                )}
 
-                  {isSuperAdmin && onOverrideReport && (rep.status === 'Resolved' || rep.status === 'Dismissed') && (
+                {isSuperAdmin && onOverrideReport && (rep.status === 'Resolved' || rep.status === 'Dismissed') && (
+                  <div className="pt-1">
                     <button
                       type="button"
                       onClick={() => {
@@ -504,8 +594,8 @@ export const ReportModerationSection: React.FC<ReportModerationSectionProps> = (
                     >
                       Override Decision
                     </button>
-                  )}
-                </div>
+                  </div>
+                )}
               </div>
             );
           })}

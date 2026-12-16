@@ -209,17 +209,25 @@ def test_rbac_role_boundaries():
             == 201
         )
 
-        # 5. Report creation notifies both ADMIN and SUPER_ADMIN
-        # Note: student was suspended above, so unsuspend first to test student report
+        # 5. Report creation notifies both ADMIN and SUPER_ADMIN (self-report blocked)
+        # Note: student was suspended above, so unsuspend first
         client.patch(
             f"/api/admin/students/{student.id}/suspend",
             json={"suspend": False, "reason": "Restored"},
             headers=t_super,
         )
+        assert (
+            client.post(
+                "/api/reports",
+                json={"targetType": "Post", "targetId": post.id, "reason": "Spam post", "severity": "HIGH"},
+                headers=t_student,
+            ).status_code
+            == 403
+        )
         r_res = client.post(
             "/api/reports",
             json={"targetType": "Post", "targetId": post.id, "reason": "Spam post", "severity": "HIGH"},
-            headers=t_student,
+            headers=t_mod,
         )
         assert r_res.status_code == 201
         report_id = r_res.json()["report"]["id"]

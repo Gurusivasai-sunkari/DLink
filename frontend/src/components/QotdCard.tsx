@@ -131,17 +131,19 @@ export const QotdCard: React.FC<QotdCardProps> = ({
   const [prompt, setPrompt] = useState(
     'What campus spot or ritual makes your week better?'
   );
+  const hasBackend = isBackendConfigured() && Boolean(authStorage.getToken());
   const [suggestedBy, setSuggestedBy] = useState<{
     name: string;
     author?: PublicAuthor;
-  }>({
-    name: DEFAULT_SUGGESTER.name,
-    author: DEFAULT_SUGGESTER,
-  });
+  }>(
+    hasBackend
+      ? { name: 'Campus Member' }
+      : { name: DEFAULT_SUGGESTER.name, author: DEFAULT_SUGGESTER }
+  );
 
   const [answers, setAnswers] = useLocalStorage<QotdAnswerItem[]>(
     'dlink_v1_qotd_home',
-    INITIAL_QOTD_ANSWERS
+    hasBackend ? [] : INITIAL_QOTD_ANSWERS
   );
   const [answerInput, setAnswerInput] = useState('');
   const [answerAnon, setAnswerAnon] = useState(user.defaultAnonymous);
@@ -161,8 +163,6 @@ export const QotdCard: React.FC<QotdCardProps> = ({
   const [replyAnon, setReplyAnon] = useState(user.defaultAnonymous);
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
 
-  const hasBackend = isBackendConfigured() && Boolean(authStorage.getToken());
-
   useEffect(() => {
     if (!hasBackend) return;
     let cancelled = false;
@@ -174,9 +174,7 @@ export const QotdCard: React.FC<QotdCardProps> = ({
           setPrompt(res.question.prompt);
         }
         const maybeSuggester = (res.question as { suggestedBy?: string })?.suggestedBy;
-        if (maybeSuggester) {
-          setSuggestedBy({ name: maybeSuggester });
-        }
+        setSuggestedBy({ name: maybeSuggester || 'Campus Member' });
         if (Array.isArray(res.responses) && res.responses.length > 0) {
           setAnswers(
             res.responses.map((r) => ({
@@ -201,10 +199,41 @@ export const QotdCard: React.FC<QotdCardProps> = ({
 
   useEffect(() => {
     if (!hasBackend) return;
-    return realtimeClient.subscribe<{ id: string }>('fun_zone:response_deleted', (ev) => {
-      if (!ev?.id) return;
-      setAnswers((prev) => prev.filter((a) => a.id !== ev.id));
-    });
+    const unsubCreated = realtimeClient.subscribe<{ response: any }>(
+      'fun_zone:response_created',
+      (ev) => {
+        const r = ev?.response;
+        if (!r?.id) return;
+        setAnswers((prev) => {
+          if (prev.some((a) => a.id === r.id)) return prev;
+          return [
+            {
+              id: r.id,
+              authorLabel: r.authorLabel || 'Student',
+              isAnonymous: Boolean(r.isAnonymous),
+              isOwn: false,
+              text: r.text || '',
+              timestamp: 'Just now',
+              reactions: { like: 0, fire: 0, laugh: 0 },
+              myReaction: '',
+              replies: [],
+            },
+            ...prev,
+          ];
+        });
+      }
+    );
+    const unsubDeleted = realtimeClient.subscribe<{ id: string }>(
+      'fun_zone:response_deleted',
+      (ev) => {
+        if (!ev?.id) return;
+        setAnswers((prev) => prev.filter((a) => a.id !== ev.id));
+      }
+    );
+    return () => {
+      unsubCreated();
+      unsubDeleted();
+    };
   }, [hasBackend, setAnswers]);
 
   const handleSubmitAnswer = async (e: React.FormEvent) => {

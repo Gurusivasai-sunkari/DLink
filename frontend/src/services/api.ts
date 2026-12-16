@@ -237,6 +237,14 @@ export const apiClient = {
   markAllNotificationsRead() {
     return request<{ ok: boolean }>('/api/users/notifications/read-all', { method: 'POST' });
   },
+  deleteNotification(id: string) {
+    return request<{ ok: boolean }>(`/api/users/notifications/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+  clearNotifications() {
+    return request<{ ok: boolean }>('/api/users/notifications', { method: 'DELETE' });
+  },
   submitAppeal(
     reason: string,
     targetType?: 'POST_REMOVAL' | 'COMMENT_REMOVAL' | 'PINK_SLIP' | 'ACCOUNT_SUSPENSION',
@@ -283,7 +291,11 @@ export const apiClient = {
       }>;
     }>(`/api/users/search?q=${encodeURIComponent(q)}`);
   },
-  getPublicStudentProfile(userId: string) {
+  getPublicStudentProfile(userId: string, params?: { page?: number; limit?: number }) {
+    const qs = new URLSearchParams();
+    if (params?.page) qs.set('page', String(params.page));
+    if (params?.limit) qs.set('limit', String(params.limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
     return request<{
       profile: {
         id: string;
@@ -295,7 +307,10 @@ export const apiClient = {
         discoverable: boolean;
       };
       posts: any[];
-    }>(`/api/users/${encodeURIComponent(userId)}/public`);
+      page?: number;
+      limit?: number;
+      hasMore?: boolean;
+    }>(`/api/users/${encodeURIComponent(userId)}/public${suffix}`);
   },
 
   // Posts, Comments, Reactions, Bookmarks & Reports

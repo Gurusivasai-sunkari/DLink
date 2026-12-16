@@ -253,6 +253,15 @@ def _recalculate_strike_count(db: Session, user: User) -> int:
     return active_count
 
 
+def _post_rooms(post: Post) -> list[str]:
+    rooms: list[str] = []
+    if post.communityId is None or post.isSharedToCampus:
+        rooms.append("campus:global")
+    if post.communityId:
+        rooms.append(f"community:{post.communityId}")
+    return rooms
+
+
 def _delete_reported_content(
     db: Session,
     report: Report,
@@ -620,7 +629,17 @@ def list_reports(
     db: Session = Depends(get_db),
 ):
     q = db.query(Report).options(selectinload(Report.reporter))
-    if status_filter and status_filter.upper() != "ALL":
+    if status_filter and status_filter.upper() == "ACTIVE":
+        q = q.filter(
+            Report.status.in_(
+                [ReportStatus.PENDING, ReportStatus.REVIEWED, ReportStatus.ESCALATED]
+            )
+        )
+    elif status_filter and status_filter.upper() == "HISTORY":
+        q = q.filter(
+            Report.status.in_([ReportStatus.RESOLVED, ReportStatus.DISMISSED])
+        )
+    elif status_filter and status_filter.upper() != "ALL":
         try:
             q = q.filter(Report.status == ReportStatus(status_filter.upper()))
         except ValueError:
@@ -675,21 +694,34 @@ def list_reports(
         )
 
     total = q.count()
+    order_cols = (
+        (Report.resolvedAt.desc(), Report.createdAt.desc())
+        if status_filter and status_filter.upper() == "HISTORY"
+        else (Report.createdAt.desc(),)
+    )
     rows = (
-        q.order_by(Report.createdAt.desc())
+        q.order_by(*order_cols)
         .offset((page - 1) * page_size)
         .limit(page_size)
         .all()
     )
 
     reported_user_ids = list({r.reportedUserId for r in rows if r.reportedUserId})
+    extra_user_ids = list(
+        {
+            uid
+            for r in rows
+            for uid in (r.reportedUserId, r.resolvedById, r.reporterId)
+            if uid
+        }
+    )
     community_ids = list({r.communityId for r in rows if r.communityId})
     users_by_id = (
         {
             u.id: u
-            for u in db.query(User).filter(User.id.in_(reported_user_ids)).all()
+            for u in db.query(User).filter(User.id.in_(extra_user_ids)).all()
         }
-        if reported_user_ids
+        if extra_user_ids
         else {}
     )
     comms_by_id = (
@@ -753,6 +785,16 @@ def list_reports(
                 ),
                 "assignedAdminId": r.assignedAdminId,
                 "resolvedById": r.resolvedById,
+                "resolvedByName": (
+                    users_by_id[r.resolvedById].displayName
+                    if r.resolvedById and r.resolvedById in users_by_id
+                    else ("Deleted User" if r.resolvedById else None)
+                ),
+                "reporterName": (
+                    users_by_id[r.reporterId].displayName
+                    if r.reporterId and r.reporterId in users_by_id
+                    else (r.reporter.displayName if r.reporter else "Deleted User")
+                ),
                 "resolutionAction": r.resolutionAction,
                 "resolutionReason": r.resolutionReason,
                 "resolvedAt": r.resolvedAt.isoformat() if r.resolvedAt else None,
@@ -773,6 +815,11 @@ async def moderate_report_action(
     report = db.query(Report).filter(Report.id == report_id).first()
     if report is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Report not found.")
+    if report.status in (ReportStatus.RESOLVED, ReportStatus.DISMISSED):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This report has already been resolved.",
+        )
 
     clean_reason = clean_text(body.reason or "", max_length=500)
     if body.action in {"DELETE_AND_PINK_SLIP", "ISSUE_PINK_SLIP"} and len(clean_reason) < 5:
@@ -807,6 +854,7 @@ async def moderate_report_action(
                 metadataJson={
                     "actorRole": auth.role.value,
                     "reportId": report.id,
+                    "reporterId": report.reporterId,
                     "targetType": report.targetType,
                     "targetId": report.targetId,
                     "targetStudentId": report.reportedUserId,
@@ -827,6 +875,7 @@ async def moderate_report_action(
                     metadataJson={
                         "actorRole": auth.role.value,
                         "reportId": report.id,
+                        "reporterId": report.reporterId,
                         "targetType": report.targetType,
                         "targetId": report.targetId,
                         "targetStudentId": report.reportedUserId,
@@ -868,19 +917,50 @@ async def moderate_report_action(
                 report=report,
             )
 
+    reporter_notif: Notification | None = None
     if report.reporterId != auth.user_id:
-        db.add(
-            Notification(
-                userId=report.reporterId,
-                category="moderation",
-                title=f"Report {report.status.value.title()}",
-                body=f"Your {report.targetType.lower()} report has been reviewed and marked {report.status.value.lower()}.",
-                targetSection="notifications",
-            )
+        reporter_notif = Notification(
+            userId=report.reporterId,
+            category="moderation",
+            title=f"Report {report.status.value.title()}",
+            body=f"Your {report.targetType.lower()} report has been reviewed and marked {report.status.value.lower()}.",
+            targetSection="notifications",
         )
+        db.add(reporter_notif)
 
     db.commit()
     execute_media_cleanup(db, cleanup_ids)
+    if content_deleted:
+        if report.targetType == "Post":
+            target_post = db.query(Post).filter(Post.id == report.targetId).first()
+            if target_post is not None:
+                await emit_realtime_event("post:deleted", {"id": target_post.id}, rooms=_post_rooms(target_post))
+        elif report.targetType == "Comment":
+            target_comment = db.query(Comment).filter(Comment.id == report.targetId).first()
+            if target_comment is not None:
+                parent_post = db.query(Post).filter(Post.id == target_comment.postId).first()
+                if parent_post is not None:
+                    await emit_realtime_event(
+                        "comment:deleted",
+                        {"postId": parent_post.id, "commentId": target_comment.id},
+                        rooms=_post_rooms(parent_post),
+                    )
+    if reporter_notif is not None:
+        await emit_realtime_event(
+            "notification:created",
+            {
+                "notification": {
+                    "id": reporter_notif.id,
+                    "category": reporter_notif.category,
+                    "title": reporter_notif.title,
+                    "body": reporter_notif.body,
+                    "targetSection": reporter_notif.targetSection,
+                    "read": reporter_notif.read,
+                    "createdAt": reporter_notif.createdAt.isoformat(),
+                }
+            },
+            rooms=[f"user:{reporter_notif.userId}"],
+        )
     report_payload = {
         "id": report.id,
         "status": report.status.value,
@@ -925,6 +1005,11 @@ def update_report_status(
     report = db.query(Report).filter(Report.id == report_id).first()
     if report is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Report not found.")
+    if report.status in (ReportStatus.RESOLVED, ReportStatus.DISMISSED):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This report has already been resolved.",
+        )
 
     report.status = ReportStatus(body.status)
     report.assignedAdminId = report.assignedAdminId or auth.user_id
@@ -1091,7 +1176,7 @@ def get_moderation_queue(
 
 
 @router.patch("/moderation/posts/{post_id}")
-def moderate_post(
+async def moderate_post(
     post_id: str,
     body: ModeratePostRequest,
     auth: AuthPayload = Depends(require_roles(*ADMIN_ROLES)),
@@ -1119,6 +1204,8 @@ def moderate_post(
     )
     db.commit()
     execute_media_cleanup(db, cleanup_ids)
+    if post.moderationStatus == ModerationStatus.REMOVED:
+        await emit_realtime_event("post:deleted", {"id": post.id}, rooms=_post_rooms(post))
     return {"post": {"id": post.id, "moderationStatus": post.moderationStatus.value}}
 
 
@@ -1516,6 +1603,71 @@ def resolve_appeal(
     }
 
 
+def _enrich_audit_logs(db: Session, rows: list[AuditLog]) -> list[dict[str, Any]]:
+    report_ids: set[str] = set()
+    user_ids: set[str] = set()
+    for l in rows:
+        meta = l.metadataJson if isinstance(l.metadataJson, dict) else {}
+        if meta.get("reportId"):
+            report_ids.add(str(meta["reportId"]))
+        if meta.get("targetStudentId"):
+            user_ids.add(str(meta["targetStudentId"]))
+        if meta.get("reporterId"):
+            user_ids.add(str(meta["reporterId"]))
+        if l.action in {"USER_SUSPENDED", "USER_RESTORED", "PINK_SLIP_ISSUED", "PINK_SLIP_REVERSED"} and l.targetId:
+            user_ids.add(str(l.targetId))
+
+    reports_by_id: dict[str, Report] = {}
+    if report_ids:
+        for r in db.query(Report).filter(Report.id.in_(report_ids)).all():
+            reports_by_id[r.id] = r
+            if r.reporterId:
+                user_ids.add(r.reporterId)
+            if r.reportedUserId:
+                user_ids.add(r.reportedUserId)
+
+    users_by_id: dict[str, str] = {}
+    if user_ids:
+        for uid, dname in db.query(User.id, User.displayName).filter(User.id.in_(user_ids)).all():
+            users_by_id[uid] = dname
+
+    result: list[dict[str, Any]] = []
+    for l in rows:
+        meta = l.metadataJson if isinstance(l.metadataJson, dict) else {}
+        rid = str(meta["reportId"]) if meta.get("reportId") else None
+        rep = reports_by_id.get(rid) if rid else None
+
+        owner_id = (
+            str(meta["targetStudentId"])
+            if meta.get("targetStudentId")
+            else (rep.reportedUserId if rep and rep.reportedUserId else None)
+        )
+        if not owner_id and l.action in {"USER_SUSPENDED", "USER_RESTORED", "PINK_SLIP_ISSUED", "PINK_SLIP_REVERSED"}:
+            owner_id = l.targetId
+
+        reporter_id = (
+            str(meta["reporterId"])
+            if meta.get("reporterId")
+            else (rep.reporterId if rep and rep.reporterId else None)
+        )
+
+        result.append(
+            {
+                "id": l.id,
+                "adminId": l.adminId,
+                "adminName": l.admin.displayName if l.admin else "Deleted User",
+                "targetOwnerName": users_by_id.get(owner_id, "Deleted User") if owner_id else None,
+                "reporterName": users_by_id.get(reporter_id, "Deleted User") if reporter_id else None,
+                "action": l.action,
+                "targetId": l.targetId,
+                "details": l.details,
+                "metadata": l.metadataJson,
+                "createdAt": l.createdAt.isoformat(),
+            }
+        )
+    return result
+
+
 @router.get(
     "/audit-logs",
     dependencies=[Depends(require_roles(*SUPER_ROLES))],
@@ -1528,21 +1680,7 @@ def list_audit_logs(
     if action:
         q = q.filter(AuditLog.action == action)
     rows = q.order_by(AuditLog.createdAt.desc()).limit(250).all()
-    return {
-        "logs": [
-            {
-                "id": l.id,
-                "adminId": l.adminId,
-                "adminName": l.admin.displayName if l.admin else "Admin",
-                "action": l.action,
-                "targetId": l.targetId,
-                "details": l.details,
-                "metadata": l.metadataJson,
-                "createdAt": l.createdAt.isoformat(),
-            }
-            for l in rows
-        ]
-    }
+    return {"logs": _enrich_audit_logs(db, rows)}
 
 
 @router.get(
@@ -1557,14 +1695,28 @@ def governance_overview(db: Session = Depends(get_db)):
         .limit(8)
         .all()
     )
+    report_counts = {
+        st: int(cnt)
+        for st, cnt in db.query(Report.status, func.count(Report.id)).group_by(Report.status).all()
+    }
+    staff_counts = {
+        role: int(cnt)
+        for role, cnt in (
+            db.query(User.role, func.count(User.id))
+            .filter(
+                User.role.in_([UserRole.ADMIN, UserRole.MODERATOR, UserRole.COMMUNITY_MODERATOR]),
+                User.isSuspended.is_(False),
+            )
+            .group_by(User.role)
+            .all()
+        )
+    }
     return {
-        "pendingReports": db.query(Report).filter(Report.status == ReportStatus.PENDING).count(),
-        "escalatedReports": db.query(Report).filter(Report.status == ReportStatus.ESCALATED).count(),
-        "resolvedReports": db.query(Report).filter(Report.status == ReportStatus.RESOLVED).count(),
-        "activeAdmins": db.query(User).filter(User.role == UserRole.ADMIN, User.isSuspended.is_(False)).count(),
-        "activeModerators": db.query(User)
-        .filter(User.role.in_([UserRole.MODERATOR, UserRole.COMMUNITY_MODERATOR]), User.isSuspended.is_(False))
-        .count(),
+        "pendingReports": report_counts.get(ReportStatus.PENDING, 0),
+        "escalatedReports": report_counts.get(ReportStatus.ESCALATED, 0),
+        "resolvedReports": report_counts.get(ReportStatus.RESOLVED, 0),
+        "activeAdmins": staff_counts.get(UserRole.ADMIN, 0),
+        "activeModerators": staff_counts.get(UserRole.MODERATOR, 0) + staff_counts.get(UserRole.COMMUNITY_MODERATOR, 0),
         "pendingDisplayNameRequests": db.query(DisplayNameRequest)
         .filter(DisplayNameRequest.status == "PENDING")
         .count(),
@@ -1574,7 +1726,7 @@ def governance_overview(db: Session = Depends(get_db)):
         "recentActions": [
             {
                 "id": l.id,
-                "adminName": l.admin.displayName if l.admin else "System",
+                "adminName": l.admin.displayName if l.admin else "Deleted User",
                 "action": l.action,
                 "details": l.details,
                 "createdAt": l.createdAt.isoformat(),
@@ -1988,7 +2140,7 @@ def list_announcements(db: Session = Depends(get_db)):
 
 
 @router.post("/announcements", status_code=status.HTTP_201_CREATED)
-def create_announcement(
+async def create_announcement(
     body: CreateAnnouncementRequest,
     auth: AuthPayload = Depends(require_roles(*ADMIN_ROLES)),
     db: Session = Depends(get_db),
@@ -2012,7 +2164,18 @@ def create_announcement(
         )
     )
     db.commit()
-    db.refresh(ann)
+    ann_payload = {
+        "id": ann.id,
+        "title": ann.title,
+        "content": ann.content,
+        "status": ann.status,
+        "communityId": ann.communityId,
+        "createdAt": ann.createdAt.isoformat(),
+    }
+    ann_rooms = ["role:admin"]
+    if ann.status == "PUBLISHED":
+        ann_rooms.append(f"community:{ann.communityId}" if ann.communityId else "campus:global")
+    await emit_realtime_event("admin:announcement_updated", {"announcement": ann_payload}, rooms=ann_rooms)
     return {
         "announcement": {
             "id": ann.id,
@@ -2025,7 +2188,7 @@ def create_announcement(
 
 
 @router.patch("/announcements/{ann_id}")
-def update_announcement(
+async def update_announcement(
     ann_id: str,
     body: UpdateAnnouncementRequest,
     auth: AuthPayload = Depends(require_roles(*ADMIN_ROLES)),
@@ -2034,6 +2197,7 @@ def update_announcement(
     ann = db.query(Announcement).filter(Announcement.id == ann_id).first()
     if ann is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Announcement not found.")
+    was_published = ann.status == "PUBLISHED"
     if body.title is not None:
         ann.title = require_text(body.title, max_length=180)
     if body.content is not None:
@@ -2051,6 +2215,24 @@ def update_announcement(
         )
     )
     db.commit()
+    ann_payload = {
+        "id": ann.id,
+        "title": ann.title,
+        "content": ann.content,
+        "status": ann.status,
+        "communityId": ann.communityId,
+    }
+    await emit_realtime_event("admin:announcement_updated", {"announcement": ann_payload}, rooms=["role:admin"])
+    if ann.status == "PUBLISHED":
+        target_room = f"community:{ann.communityId}" if ann.communityId else "campus:global"
+        await emit_realtime_event("admin:announcement_updated", {"announcement": ann_payload}, rooms=[target_room])
+    elif was_published:
+        target_room = f"community:{ann.communityId}" if ann.communityId else "campus:global"
+        await emit_realtime_event(
+            "admin:announcement_updated",
+            {"announcement": {"id": ann.id, "status": ann.status, "communityId": ann.communityId}},
+            rooms=[target_room],
+        )
     return {"announcement": {"id": ann.id, "title": ann.title, "content": ann.content, "status": ann.status}}
 
 
@@ -2156,7 +2338,12 @@ async def activate_fun_zone_qotd(
     auth: AuthPayload = Depends(require_roles(*ADMIN_ROLES)),
     db: Session = Depends(get_db),
 ):
-    target = db.query(DailyQuestion).filter(DailyQuestion.id == question_id).first()
+    target = (
+        db.query(DailyQuestion)
+        .options(selectinload(DailyQuestion.suggestedBy))
+        .filter(DailyQuestion.id == question_id)
+        .first()
+    )
     if target is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Question not found.")
     db.query(DailyQuestion).update({DailyQuestion.isActive: False})
@@ -2170,9 +2357,15 @@ async def activate_fun_zone_qotd(
         )
     )
     db.commit()
+    suggested_by = (
+        "Anonymous Student"
+        if target.isAnonymous
+        else (target.suggestedBy.displayName if target.suggestedBy else "Campus Member")
+    )
     q_payload = {
         "id": target.id,
         "prompt": target.prompt,
+        "suggestedBy": suggested_by,
         "isActive": target.isActive,
         "createdAt": target.createdAt.isoformat(),
     }
@@ -2217,7 +2410,12 @@ async def activate_fun_zone_battle(
     auth: AuthPayload = Depends(require_roles(*ADMIN_ROLES)),
     db: Session = Depends(get_db),
 ):
-    target = db.query(CampusBattle).filter(CampusBattle.id == battle_id).first()
+    target = (
+        db.query(CampusBattle)
+        .options(selectinload(CampusBattle.suggestedBy))
+        .filter(CampusBattle.id == battle_id)
+        .first()
+    )
     if target is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Battle not found.")
     target.isActive = True
@@ -2230,11 +2428,17 @@ async def activate_fun_zone_battle(
         )
     )
     db.commit()
+    suggested_by = (
+        "Anonymous Student"
+        if target.isAnonymous
+        else (target.suggestedBy.displayName if target.suggestedBy else "Campus Member")
+    )
     b_payload = {
         "id": target.id,
         "title": target.title,
         "leftLabel": target.leftLabel,
         "rightLabel": target.rightLabel,
+        "suggestedBy": suggested_by,
         "isActive": target.isActive,
         "createdAt": target.createdAt.isoformat(),
     }

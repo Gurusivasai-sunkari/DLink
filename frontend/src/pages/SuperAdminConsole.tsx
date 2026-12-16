@@ -836,9 +836,10 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
                 communities={communities}
                 fallbackReports={reports}
                 isSuperAdmin={true}
-                onReportUpdated={() => void loadGovernanceData()}
                 onOverrideReport={(reportId, status, reason) => {
-                  void apiClient.overrideReport(reportId, status, reason).then(() => loadGovernanceData());
+                  void apiClient.overrideReport(reportId, status, reason).then(() => {
+                    void apiClient.getGovernanceOverview().then(setOverview).catch(() => undefined);
+                  });
                 }}
               />
             </div>
@@ -1737,7 +1738,8 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
                       </span>
                       <p className="mt-1.5 text-xs font-medium text-[#20211F]">{log.details}</p>
                       <p className="mt-0.5 text-[11px] text-[#77766F]">
-                        Actor: {log.adminName || log.adminId} • Target: {log.targetId}
+                        Actor: {log.adminName || 'Deleted User'} • Target: {log.targetOwnerName || log.targetId}
+                        {log.reporterName ? ` • Reported by: ${log.reporterName}` : ''}
                       </p>
                     </div>
                     <span className="text-[11px] text-[#77766F] shrink-0">{log.timestamp}</span>

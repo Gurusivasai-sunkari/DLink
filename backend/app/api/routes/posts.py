@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy import and_, func, select
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.core.config import get_settings
 from app.database.session import get_db
@@ -14,12 +14,14 @@ from app.middleware.rate_limit import content_write_rate_limiter, report_rate_li
 from app.models import (
     Bookmark,
     CampusBattle,
+    CampusBattleVote,
     CampusMeme,
     Comment,
     CommentLike,
     Community,
     CommunityMember,
     DailyQuestion,
+    DoubtAnswer,
     Hashtag,
     ModerationStatus,
     PollVote,
@@ -596,6 +598,7 @@ def list_official_hashtags(
 
 @router.get("")
 def list_posts(
+    request: Request,
     page: int = Query(default=1, ge=1),
     limit: int = Query(default=20, ge=1, le=50),
     communityId: str | None = Query(default=None, max_length=64),
@@ -760,7 +763,14 @@ def list_posts(
             .limit(200)
             .all()
         )
-        user_row = db.query(User.interests, User.department).filter(User.id == auth.user_id).first()
+        current_user = getattr(request.state, "current_user", None)
+        if current_user is not None:
+            user_interests = list(current_user.interests) if current_user.interests else []
+            user_department = current_user.department or ""
+        else:
+            user_row = db.query(User.interests, User.department).filter(User.id == auth.user_id).first()
+            user_interests = list(user_row[0]) if user_row and user_row[0] else []
+            user_department = user_row[1] if user_row and user_row[1] else ""
         joined_comms = (
             db.query(Community.id, Community.interestTags)
             .join(CommunityMember, CommunityMember.communityId == Community.id)
@@ -774,9 +784,9 @@ def list_posts(
         topic_affinities = _compute_topic_affinities(db, auth.user_id)
         ctx = RankingContext(
             user_id=auth.user_id,
-            user_interests=list(user_row[0]) if user_row and user_row[0] else [],
+            user_interests=user_interests,
             joined_community_ids=joined_ids,
-            user_department=user_row[1] if user_row and user_row[1] else "",
+            user_department=user_department,
             topic_affinities=topic_affinities,
             community_interest_tags=comm_interest_tags,
             filter_mode="for_you",
@@ -800,16 +810,22 @@ def list_posts(
         ]
 
         highlights_out = []
-        if not communityId and not category:
-            # Softly include eligible Study & Fun Zone highlights (~20% Study, ~20% Fun Zone)
+        if not communityId and not category and page == 1:
+            # Softly include eligible Study & Fun Zone highlights (~20% Study, ~20% Fun Zone) on page 1
+            answer_counts = (
+                db.query(DoubtAnswer.doubtId.label("doubt_id"), func.count(DoubtAnswer.id).label("cnt"))
+                .group_by(DoubtAnswer.doubtId)
+                .subquery()
+            )
             doubts = (
-                db.query(StudyDoubt)
+                db.query(StudyDoubt, func.coalesce(answer_counts.c.cnt, 0).label("answer_cnt"))
+                .outerjoin(answer_counts, StudyDoubt.id == answer_counts.c.doubt_id)
                 .order_by(StudyDoubt.createdAt.desc())
                 .limit(10)
-                .options(selectinload(StudyDoubt.author), selectinload(StudyDoubt.answers))
+                .options(joinedload(StudyDoubt.author))
                 .all()
             )
-            for d in doubts:
+            for d, answer_cnt in doubts:
                 pool_items.append(
                     CandidateItem(
                         id=f"study_doubt:{d.id}",
@@ -819,7 +835,7 @@ def list_posts(
                         tags=[d.subject, d.department],
                         community_id=None,
                         department=d.department,
-                        engagement_raw=float(len(d.answers) * 2),
+                        engagement_raw=float(answer_cnt * 2),
                         created_at=d.createdAt,
                         payload={
                             "id": d.id,
@@ -839,7 +855,7 @@ def list_posts(
                 db.query(StudyNote)
                 .order_by(StudyNote.createdAt.desc())
                 .limit(8)
-                .options(selectinload(StudyNote.uploader))
+                .options(joinedload(StudyNote.uploader))
                 .all()
             )
             for n in notes:
@@ -895,15 +911,20 @@ def list_posts(
                     )
                 )
 
+            vote_counts = (
+                db.query(CampusBattleVote.battleId.label("battle_id"), func.count(CampusBattleVote.id).label("cnt"))
+                .group_by(CampusBattleVote.battleId)
+                .subquery()
+            )
             battles = (
-                db.query(CampusBattle)
+                db.query(CampusBattle, func.coalesce(vote_counts.c.cnt, 0).label("vote_cnt"))
+                .outerjoin(vote_counts, CampusBattle.id == vote_counts.c.battle_id)
                 .filter(CampusBattle.isActive.is_(True))
                 .order_by(CampusBattle.createdAt.desc())
                 .limit(5)
-                .options(selectinload(CampusBattle.votes))
                 .all()
             )
-            for b in battles:
+            for b, vote_cnt in battles:
                 pool_items.append(
                     CandidateItem(
                         id=f"campus_battle:{b.id}",
@@ -913,7 +934,7 @@ def list_posts(
                         tags=["battle", "fun"],
                         community_id=None,
                         department=None,
-                        engagement_raw=float(len(b.votes)),
+                        engagement_raw=float(vote_cnt),
                         created_at=b.createdAt,
                         payload={
                             "id": b.id,
@@ -934,7 +955,7 @@ def list_posts(
                 .filter(CampusMeme.moderationStatus == ModerationStatus.PUBLISHED)
                 .order_by(CampusMeme.createdAt.desc())
                 .limit(6)
-                .options(selectinload(CampusMeme.author))
+                .options(joinedload(CampusMeme.author))
                 .all()
             )
             for m in memes:
@@ -1306,6 +1327,7 @@ async def delete_post(
 async def create_comment(
     post_id: str,
     body: CreateCommentRequest,
+    request: Request,
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -1346,7 +1368,7 @@ async def create_comment(
     if comment.moderationStatus == ModerationStatus.PUBLISHED:
         author_obj = None
         if not comment.isAnonymous:
-            u = db.query(User).filter(User.id == auth.user_id).first()
+            u = getattr(request.state, "current_user", None) or db.query(User).filter(User.id == auth.user_id).first()
             if u is not None:
                 author_obj = _public_author(u)
         await emit_realtime_event(
@@ -1463,7 +1485,7 @@ async def react_to_post(
         {"postId": post.id, "reactions": counts, "likes": sum(counts.values())},
         rooms=_post_target_rooms(post),
     )
-    return {"reacted": result_reacted}
+    return {"reacted": result_reacted, "reactions": counts, "likes": sum(counts.values())}
 
 
 @router.post("/{post_id}/report", status_code=status.HTTP_201_CREATED, dependencies=[Depends(report_rate_limiter)])
@@ -1474,6 +1496,11 @@ async def report_post(
     db: Session = Depends(get_db),
 ):
     post = _get_published_post(db, post_id, auth)
+    if post.authorId == auth.user_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You cannot report your own post.",
+        )
 
     report = Report(
         reporterId=auth.user_id,
@@ -1541,7 +1568,7 @@ def vote_poll(
 
 
 @router.post("/{post_id}/comments/{comment_id}/like")
-def toggle_comment_like(
+async def toggle_comment_like(
     post_id: str,
     comment_id: str,
     auth: AuthPayload = Depends(get_current_user),
@@ -1560,13 +1587,12 @@ def toggle_comment_like(
     if comment is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Comment not found.")
 
-    existing = (
+    deleted = (
         db.query(CommentLike)
         .filter(CommentLike.commentId == comment.id, CommentLike.userId == auth.user_id)
-        .first()
+        .delete(synchronize_session=False)
     )
-    if existing:
-        db.delete(existing)
+    if deleted:
         db.commit()
         liked = False
     else:
@@ -1579,4 +1605,9 @@ def toggle_comment_like(
             liked = True
 
     total = db.query(CommentLike).filter(CommentLike.commentId == comment.id).count()
+    await emit_realtime_event(
+        "comment:liked",
+        {"postId": post.id, "commentId": comment.id, "likes": total},
+        rooms=_post_target_rooms(post),
+    )
     return {"liked": liked, "likes": total}

@@ -69,11 +69,17 @@ def test_human_led_moderation_optional_custom_rules_and_manual_suspension():
         c_res = client.post(f"/api/posts/{pid}/comments", json={"content": "Damn right"}, headers=h_stu)
         assert c_res.status_code == 201
 
-        # 3. Human-led reporting & Admin resolution works
-        rep = client.post(
+        # 3. Human-led reporting & Admin resolution works (self-report blocked)
+        self_rep = client.post(
             "/api/reports",
             json={"targetType": "Post", "targetId": pid, "reason": "Harassment check", "severity": "MEDIUM"},
             headers=h_stu,
+        )
+        assert self_rep.status_code == 403
+        rep = client.post(
+            "/api/reports",
+            json={"targetType": "Post", "targetId": pid, "reason": "Harassment check", "severity": "MEDIUM"},
+            headers=h_mod,
         )
         assert rep.status_code == 201
         rep_id = rep.json()["report"]["id"]

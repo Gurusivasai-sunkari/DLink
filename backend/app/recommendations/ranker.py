@@ -143,7 +143,9 @@ def diversify_ranked_items(
     limit: int,
 ) -> list[CandidateItem]:
     """Greedy diversity-aware selection avoiding consecutive same-author/category/tag streaks."""
-    now = datetime.now(timezone.utc)
+    raw_now = datetime.now(timezone.utc)
+    # Quantize to 5-minute buckets so repeated For You fetches/pagination within a session stay stable.
+    now = raw_now.replace(minute=(raw_now.minute // 5) * 5, second=0, microsecond=0)
     scored: list[tuple[float, CandidateItem]] = [
         (compute_candidate_score(it, ctx, now), it) for it in items
     ]

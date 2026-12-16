@@ -599,9 +599,16 @@ class DailyQuestion(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_id)
     prompt: Mapped[str] = mapped_column(String(400), nullable=False)
+    suggestedById: Mapped[str | None] = mapped_column(
+        ForeignKey("User.id", ondelete="SET NULL"), nullable=True
+    )
+    isAnonymous: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False
+    )
     isActive: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     createdAt: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
 
+    suggestedBy: Mapped["User | None"] = relationship(foreign_keys=[suggestedById])
     responses: Mapped[list["DailyQuestionResponse"]] = relationship(
         back_populates="question", cascade="all, delete-orphan"
     )
@@ -677,9 +684,16 @@ class CampusBattle(Base):
     title: Mapped[str] = mapped_column(String(200), nullable=False)
     leftLabel: Mapped[str] = mapped_column(String(120), nullable=False)
     rightLabel: Mapped[str] = mapped_column(String(120), nullable=False)
+    suggestedById: Mapped[str | None] = mapped_column(
+        ForeignKey("User.id", ondelete="SET NULL"), nullable=True
+    )
+    isAnonymous: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False
+    )
     isActive: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     createdAt: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
 
+    suggestedBy: Mapped["User | None"] = relationship(foreign_keys=[suggestedById])
     votes: Mapped[list["CampusBattleVote"]] = relationship(
         back_populates="battle", cascade="all, delete-orphan"
     )

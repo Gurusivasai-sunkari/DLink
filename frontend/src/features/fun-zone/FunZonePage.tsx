@@ -439,7 +439,9 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
   const [qotdPrompt, setQotdPrompt] = useState(
     "What's one unwritten campus rule every fresher learns in Week 1?"
   );
-  const [qotdSuggestedBy, setQotdSuggestedBy] = useState<string>('Diya Krishnan');
+  const [qotdSuggestedBy, setQotdSuggestedBy] = useState<string>(
+    isDemoMode ? 'Diya Krishnan' : 'Campus Member'
+  );
   const [qotdAnswers, setQotdAnswers] = useLocalStorage<QotdAnswerItem[]>(
     'dlink_v1_qotd_home',
     isDemoMode ? INITIAL_QOTD_ANSWERS : []
@@ -566,8 +568,8 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
         setQotdPrompt(qRes.value.question.prompt);
         const maybeSuggester = (qRes.value.question as { suggestedBy?: string })
           .suggestedBy;
-        if (maybeSuggester) setQotdSuggestedBy(maybeSuggester);
-        if (Array.isArray(qRes.value.responses) && qRes.value.responses.length > 0) {
+        setQotdSuggestedBy(maybeSuggester || 'Campus Member');
+        if (Array.isArray(qRes.value.responses)) {
           setQotdAnswers(
             qRes.value.responses.map((r) => ({
               id: r.id,
@@ -603,7 +605,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
 
   useEffect(() => {
     if (!hasBackend) return;
-    return realtimeClient.subscribe<{
+    const unsubItem = realtimeClient.subscribe<{
       kind: 'qotd' | 'battle';
       action: 'activated' | 'deleted';
       id: string;
@@ -613,11 +615,13 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
         title?: string;
         leftLabel?: string;
         rightLabel?: string;
+        suggestedBy?: string;
         isActive?: boolean;
       };
     }>('fun_zone:item_updated', (ev) => {
       if (ev.kind === 'qotd' && ev.action === 'activated' && ev.item?.prompt) {
         setQotdPrompt(ev.item.prompt);
+        if (ev.item.suggestedBy) setQotdSuggestedBy(ev.item.suggestedBy);
       } else if (ev.kind === 'battle' && ev.action === 'activated' && ev.item) {
         const b = ev.item;
         setBattles((prev) => {
@@ -630,7 +634,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
               left: { label: b.leftLabel || 'Option A', votes: 0 },
               right: { label: b.rightLabel || 'Option B', votes: 0 },
               voted: '',
-              suggestedBy: 'Campus',
+              suggestedBy: b.suggestedBy || 'Campus Member',
             },
             ...prev,
           ];
@@ -639,6 +643,61 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
         setBattles((prev) => prev.filter((x) => x.id !== ev.id));
       }
     });
+    const unsubVote = realtimeClient.subscribe<{
+      id: string;
+      left: { label: string; votes: number };
+      right: { label: string; votes: number };
+    }>('fun_zone:battle_voted', (ev) => {
+      if (!ev?.id) return;
+      setBattles((prev) =>
+        prev.map((b) =>
+          b.id === ev.id
+            ? {
+                ...b,
+                left: { ...b.left, votes: ev.left.votes },
+                right: { ...b.right, votes: ev.right.votes },
+              }
+            : b
+        )
+      );
+    });
+    const unsubRespCreated = realtimeClient.subscribe<{ response: any }>(
+      'fun_zone:response_created',
+      (ev) => {
+        const r = ev?.response;
+        if (!r?.id) return;
+        setQotdAnswers((prev) => {
+          if (prev.some((a) => a.id === r.id)) return prev;
+          return [
+            {
+              id: r.id,
+              authorLabel: r.authorLabel || 'Student',
+              isAnonymous: Boolean(r.isAnonymous),
+              isOwn: false,
+              text: r.text || '',
+              timestamp: 'Just now',
+              reactions: { like: 0, fire: 0, laugh: 0 },
+              myReaction: '',
+              replies: [],
+            },
+            ...prev,
+          ];
+        });
+      }
+    );
+    const unsubRespDeleted = realtimeClient.subscribe<{ id: string }>(
+      'fun_zone:response_deleted',
+      (ev) => {
+        if (!ev?.id) return;
+        setQotdAnswers((prev) => prev.filter((a) => a.id !== ev.id));
+      }
+    );
+    return () => {
+      unsubItem();
+      unsubVote();
+      unsubRespCreated();
+      unsubRespDeleted();
+    };
   }, [hasBackend]);
 
   const activeBattle = battles[0] ?? null;
@@ -1080,6 +1139,18 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
     if (existing?.voted || battleVoting) return; // One-time vote lock + duplicate guard
     setBattleVoting(true);
     const prevSnapshot = battles;
+    // Optimistic immediate feedback while request is in flight
+    setBattles((prev) =>
+      prev.map((b) => {
+        if (b.id !== battleId || b.voted) return b;
+        return {
+          ...b,
+          voted: side,
+          left: { ...b.left, votes: b.left.votes + (side === 'left' ? 1 : 0) },
+          right: { ...b.right, votes: b.right.votes + (side === 'right' ? 1 : 0) },
+        };
+      })
+    );
     try {
       if (hasBackend) {
         try {
@@ -1092,17 +1163,6 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
         }
         return;
       }
-      setBattles((prev) =>
-        prev.map((b) => {
-          if (b.id !== battleId || b.voted) return b;
-          return {
-            ...b,
-            voted: side,
-            left: { ...b.left, votes: b.left.votes + (side === 'left' ? 1 : 0) },
-            right: { ...b.right, votes: b.right.votes + (side === 'right' ? 1 : 0) },
-          };
-        })
-      );
       onNotify('Vote recorded!');
     } finally {
       setBattleVoting(false);

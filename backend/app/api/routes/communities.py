@@ -4,7 +4,7 @@ from sqlalchemy import and_, func
 from sqlalchemy.orm import Session, selectinload
 
 from app.database.session import get_db
-from app.integrations.realtime.socketio_server import revoke_user_community_room, sio
+from app.integrations.realtime.socketio_server import emit_realtime_event, revoke_user_community_room, sio
 from app.middleware.rate_limit import content_write_rate_limiter
 from app.models import (
     AuditLog,
@@ -573,13 +573,14 @@ def _require_community_manager(db: Session, community_id: str, auth: AuthPayload
 
 
 @router.post("/{community_id}/announcements", status_code=status.HTTP_201_CREATED)
-def create_community_announcement(
+async def create_community_announcement(
     community_id: str,
     body: CreateAnnouncementRequest,
+    request: Request,
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    _require_community_manager(db, community_id, auth)
+    comm = _require_community_manager(db, community_id, auth)
     post = Post(
         communityId=community_id,
         category="announcement",
@@ -592,7 +593,14 @@ def create_community_announcement(
     )
     db.add(post)
     db.commit()
-    db.refresh(post)
+    from app.api.routes.posts import _serialize_new_post
+
+    author = getattr(request.state, "current_user", None) or db.get(User, auth.user_id)
+    await emit_realtime_event(
+        "post:created",
+        {"post": _serialize_new_post(post, author, comm.name)},
+        rooms=[f"community:{community_id}"],
+    )
     return {
         "announcement": {
             "id": post.id,

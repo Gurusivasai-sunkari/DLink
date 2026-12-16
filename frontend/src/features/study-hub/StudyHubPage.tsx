@@ -150,8 +150,13 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
   const hasRealBackend = isBackendConfigured() && Boolean(authStorage.getToken());
   const [experiences, setExperiences] = useLocalStorage<StudyExperience[]>(
     'dlink_v1_study_experiences',
-    hasRealBackend ? [] : INITIAL_EXPERIENCES
+    []
   );
+  const visibleExperiences = hasRealBackend
+    ? experiences.filter((e) => !INITIAL_EXPERIENCES.some((demo) => demo.id === e.id))
+    : experiences.length > 0
+      ? experiences
+      : INITIAL_EXPERIENCES;
   const [expFilter, setExpFilter] = useState<'All' | StudyExperienceCategory>('All');
   const [expModalOpen, setExpModalOpen] = useState(false);
   const [expCategory, setExpCategory] = useState<StudyExperienceCategory>('Exam Prep');
@@ -200,7 +205,7 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
   const normalizedSearch = searchQuery.trim().toLowerCase();
 
   const filteredExperiences = useMemo(() => {
-    return experiences.filter((e) => {
+    return visibleExperiences.filter((e) => {
       if (expFilter !== 'All' && e.category !== expFilter) return false;
       if (normalizedSearch) {
         const hay = `${e.title} ${e.content} ${e.courseOrTopic || ''} ${e.category}`.toLowerCase();

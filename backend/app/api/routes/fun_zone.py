@@ -1,7 +1,8 @@
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field, field_validator
+from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
@@ -99,9 +100,16 @@ def _public_author(u: User | None) -> dict | None:
     }
 
 
+def _suggested_by_label(is_anonymous: bool, suggester: User | None) -> str:
+    if is_anonymous:
+        return "Anonymous Student"
+    return suggester.displayName if suggester else "Campus Member"
+
+
 def _ensure_default_qotd(db: Session) -> DailyQuestion:
     q = (
         db.query(DailyQuestion)
+        .options(selectinload(DailyQuestion.suggestedBy))
         .filter(DailyQuestion.isActive.is_(True))
         .order_by(DailyQuestion.createdAt.desc())
         .first()
@@ -113,14 +121,13 @@ def _ensure_default_qotd(db: Session) -> DailyQuestion:
         )
         db.add(q)
         db.commit()
-        db.refresh(q)
     return q
 
 
 def _ensure_default_battles(db: Session) -> list[CampusBattle]:
     battles = (
         db.query(CampusBattle)
-        .options(selectinload(CampusBattle.votes))
+        .options(selectinload(CampusBattle.suggestedBy))
         .filter(CampusBattle.isActive.is_(True))
         .order_by(CampusBattle.createdAt.asc())
         .all()
@@ -138,21 +145,19 @@ def _ensure_default_battles(db: Session) -> list[CampusBattle]:
         )
         db.add_all([b1, b2])
         db.commit()
-        battles = (
-            db.query(CampusBattle)
-            .options(selectinload(CampusBattle.votes))
-            .filter(CampusBattle.isActive.is_(True))
-            .order_by(CampusBattle.createdAt.asc())
-            .all()
-        )
+        battles = [b1, b2]
     return battles
 
 
-def _serialize_battle(b: CampusBattle, user_id: str) -> dict:
-    left_votes = sum(1 for v in b.votes if v.side == "left")
-    right_votes = sum(1 for v in b.votes if v.side == "right")
+def _serialize_battle_counts(
+    b: CampusBattle,
+    left_votes: int,
+    right_votes: int,
+    my_vote: str,
+    suggester: User | None = None,
+) -> dict:
     total = left_votes + right_votes
-    my_vote = next((v.side for v in b.votes if v.userId == user_id), "")
+    resolved_suggester = suggester if suggester is not None else b.suggestedBy
     return {
         "id": b.id,
         "title": b.title,
@@ -168,9 +173,17 @@ def _serialize_battle(b: CampusBattle, user_id: str) -> dict:
         },
         "totalVotes": total,
         "voted": my_vote,
+        "suggestedBy": _suggested_by_label(bool(b.isAnonymous), resolved_suggester),
         "isActive": b.isActive,
         "createdAt": b.createdAt.isoformat(),
     }
+
+
+def _serialize_battle(b: CampusBattle, user_id: str) -> dict:
+    left_votes = sum(1 for v in b.votes if v.side == "left")
+    right_votes = sum(1 for v in b.votes if v.side == "right")
+    my_vote = next((v.side for v in b.votes if v.userId == user_id), "")
+    return _serialize_battle_counts(b, left_votes, right_votes, my_vote)
 
 
 @router.get("/qotd")
@@ -191,7 +204,12 @@ def get_qotd(
         .all()
     )
     return {
-        "question": {"id": q.id, "prompt": q.prompt, "createdAt": q.createdAt.isoformat()},
+        "question": {
+            "id": q.id,
+            "prompt": q.prompt,
+            "suggestedBy": _suggested_by_label(bool(q.isAnonymous), q.suggestedBy),
+            "createdAt": q.createdAt.isoformat(),
+        },
         "responseCount": len(responses),
         "responses": [
             {
@@ -210,8 +228,9 @@ def get_qotd(
 
 
 @router.post("/qotd/responses", status_code=status.HTTP_201_CREATED, dependencies=[Depends(content_write_rate_limiter)])
-def submit_qotd_response(
+async def submit_qotd_response(
     body: QotdResponseRequest,
+    request: Request,
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -228,7 +247,6 @@ def submit_qotd_response(
     db.add(resp)
     try:
         db.commit()
-        db.refresh(resp)
     except IntegrityError:
         db.rollback()
         raise HTTPException(
@@ -236,16 +254,25 @@ def submit_qotd_response(
             detail="You have already answered today's Question of the Day.",
         )
 
+    author = None if resp.isAnonymous else (getattr(request.state, "current_user", None) or db.get(User, auth.user_id))
+    author_label = "Anonymous Student" if resp.isAnonymous else (author.displayName if author else "Student")
+    payload = {
+        "id": resp.id,
+        "isAnonymous": resp.isAnonymous,
+        "authorLabel": author_label,
+        "text": resp.text,
+        "moderationStatus": resp.moderationStatus.value,
+        "createdAt": resp.createdAt.isoformat(),
+    }
+    if resp.moderationStatus == ModerationStatus.PUBLISHED:
+        await emit_realtime_event(
+            "fun_zone:response_created",
+            {"questionId": q.id, "response": {**payload, "isOwn": False}},
+            rooms=["campus:global", "role:admin"],
+        )
+
     return {
-        "response": {
-            "id": resp.id,
-            "isAnonymous": resp.isAnonymous,
-            "isOwn": True,
-            "authorLabel": "Anonymous Student" if resp.isAnonymous else resp.author.displayName,
-            "text": resp.text,
-            "moderationStatus": resp.moderationStatus.value,
-            "createdAt": resp.createdAt.isoformat(),
-        },
+        "response": {**payload, "isOwn": True},
         "heldForReview": decision.flagged,
     }
 
@@ -285,18 +312,24 @@ async def delete_qotd_response(
 @router.post("/qotd/suggest", status_code=status.HTTP_201_CREATED, dependencies=[Depends(content_write_rate_limiter)])
 async def suggest_qotd(
     body: SuggestQotdRequest,
-    _auth: AuthPayload = Depends(get_current_user),
+    request: Request,
+    auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     q = DailyQuestion(
         prompt=body.prompt,
+        suggestedById=auth.user_id,
+        isAnonymous=body.isAnonymous,
         isActive=False,
     )
     db.add(q)
     db.commit()
+    suggester = None if body.isAnonymous else (getattr(request.state, "current_user", None) or db.get(User, auth.user_id))
+    suggested_by = _suggested_by_label(body.isAnonymous, suggester)
     item = {
         "id": q.id,
         "prompt": q.prompt,
+        "suggestedBy": suggested_by,
         "isActive": q.isActive,
         "responseCount": 0,
         "createdAt": q.createdAt.isoformat(),
@@ -310,6 +343,7 @@ async def suggest_qotd(
         "question": {
             "id": q.id,
             "prompt": q.prompt,
+            "suggestedBy": suggested_by,
             "isActive": q.isActive,
             "createdAt": item["createdAt"],
         }
@@ -440,12 +474,41 @@ def list_battles(
     db: Session = Depends(get_db),
 ):
     battles = _ensure_default_battles(db)
-    return {"battles": [_serialize_battle(b, auth.user_id) for b in battles]}
+    battle_ids = [b.id for b in battles]
+    counts_by_battle: dict[str, dict[str, int]] = {}
+    my_votes: dict[str, str] = {}
+    if battle_ids:
+        for bid, side, cnt in (
+            db.query(CampusBattleVote.battleId, CampusBattleVote.side, func.count(CampusBattleVote.id))
+            .filter(CampusBattleVote.battleId.in_(battle_ids))
+            .group_by(CampusBattleVote.battleId, CampusBattleVote.side)
+            .all()
+        ):
+            counts_by_battle.setdefault(bid, {})[side] = int(cnt)
+        for bid, side in (
+            db.query(CampusBattleVote.battleId, CampusBattleVote.side)
+            .filter(CampusBattleVote.battleId.in_(battle_ids), CampusBattleVote.userId == auth.user_id)
+            .all()
+        ):
+            my_votes[bid] = side
+
+    return {
+        "battles": [
+            _serialize_battle_counts(
+                b,
+                counts_by_battle.get(b.id, {}).get("left", 0),
+                counts_by_battle.get(b.id, {}).get("right", 0),
+                my_votes.get(b.id, ""),
+            )
+            for b in battles
+        ]
+    }
 
 
 @router.post("/battles/suggest", status_code=status.HTTP_201_CREATED, dependencies=[Depends(content_write_rate_limiter)])
 async def suggest_battle(
     body: SuggestBattleRequest,
+    request: Request,
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -453,15 +516,20 @@ async def suggest_battle(
         title=body.title,
         leftLabel=body.leftLabel,
         rightLabel=body.rightLabel,
+        suggestedById=auth.user_id,
+        isAnonymous=body.isAnonymous,
         isActive=False,
     )
     db.add(b)
     db.commit()
+    suggester = None if body.isAnonymous else (getattr(request.state, "current_user", None) or db.get(User, auth.user_id))
+    suggested_by = _suggested_by_label(body.isAnonymous, suggester)
     payload = {
         "id": b.id,
         "title": b.title,
         "leftLabel": b.leftLabel,
         "rightLabel": b.rightLabel,
+        "suggestedBy": suggested_by,
         "isActive": b.isActive,
         "leftVotes": 0,
         "rightVotes": 0,
@@ -483,7 +551,7 @@ async def suggest_battle(
 
 
 @router.post("/battles/{battle_id}/vote")
-def vote_battle(
+async def vote_battle(
     battle_id: str,
     body: VoteBattleRequest,
     auth: AuthPayload = Depends(get_current_user),
@@ -491,7 +559,7 @@ def vote_battle(
 ):
     battle = (
         db.query(CampusBattle)
-        .options(selectinload(CampusBattle.votes))
+        .options(selectinload(CampusBattle.suggestedBy))
         .filter(CampusBattle.id == battle_id)
         .first()
     )
@@ -510,9 +578,33 @@ def vote_battle(
             detail="You have already voted in this Campus Battle.",
         )
 
-    db.expire(battle, ["votes"])
-    db.refresh(battle)
-    return {"battle": _serialize_battle(battle, auth.user_id)}
+    counts = {"left": 0, "right": 0}
+    for side, cnt in (
+        db.query(CampusBattleVote.side, func.count(CampusBattleVote.id))
+        .filter(CampusBattleVote.battleId == battle.id)
+        .group_by(CampusBattleVote.side)
+        .all()
+    ):
+        if side in counts:
+            counts[side] = int(cnt)
+
+    serialized = _serialize_battle_counts(
+        battle,
+        counts["left"],
+        counts["right"],
+        body.side,
+    )
+    await emit_realtime_event(
+        "fun_zone:battle_voted",
+        {
+            "id": battle.id,
+            "left": serialized["left"],
+            "right": serialized["right"],
+            "totalVotes": serialized["totalVotes"],
+        },
+        rooms=["campus:global", "role:admin"],
+    )
+    return {"battle": serialized}
 
 
 @router.get("/creative")

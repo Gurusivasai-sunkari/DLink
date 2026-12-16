@@ -1001,17 +1001,19 @@ export const PostCard: React.FC<PostCardProps> = ({
                       Delete post
                     </button>
                   )}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMenuOpen(false);
-                      onReportPost(post);
-                    }}
-                    className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium text-rose-600 hover:bg-rose-50 transition"
-                  >
-                    <Flag className="h-3.5 w-3.5" />
-                    Report post
-                  </button>
+                  {!isOwnPost && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onReportPost(post);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium text-rose-600 hover:bg-rose-50 transition"
+                    >
+                      <Flag className="h-3.5 w-3.5" />
+                      Report post
+                    </button>
+                  )}
                   {!post.isAnonymous && post.author && onBlockAuthor && !isOwnPost && (
                     <button
                       type="button"
