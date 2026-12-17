@@ -23,7 +23,6 @@ import { authStorage } from '../features/auth/mockAuth';
 import { compressImageToWebP } from '../utils/imageCompress';
 
 const CATEGORIES: { id: PostCategory; label: string }[] = [
-  { id: 'campus_voice', label: 'General Post' },
   { id: 'opinion', label: 'Opinion' },
   { id: 'confession', label: 'Confession' },
 ];
@@ -44,8 +43,7 @@ interface CreatePostModalProps {
 
 function normalizeInitialCategory(cat?: PostCategory): PostCategory {
   if (cat === 'confession') return 'confession';
-  if (cat === 'opinion') return 'opinion';
-  return 'campus_voice';
+  return 'opinion';
 }
 
 export const CreatePostModal: React.FC<CreatePostModalProps> = ({
@@ -53,12 +51,14 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
   onClose,
   user,
   communities,
-  initialCategory = 'campus_voice',
+  initialCategory,
   initialAnonymous,
   initialCommunityId,
   onPublish,
 }) => {
   const normalizedInitialCategory = normalizeInitialCategory(initialCategory);
+  const hideCategorySwitcher =
+    initialCategory === 'opinion' || initialCategory === 'confession';
 
   const [category, setCategory] = useState<PostCategory>(normalizedInitialCategory);
   const [uploadError, setUploadError] = useState<string | null>(null);
@@ -130,6 +130,9 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
       setCommunityId('');
       setIsSharedToCampus(false);
       setIsAnonymous(true);
+      setImageUrls([]);
+      setMediaIds([]);
+      setShowImagePicker(false);
     } else {
       // Restore normal destination and anonymity behavior when leaving Confession
       if (category === 'confession') {
@@ -245,9 +248,9 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
           }),
       title: title.trim() || undefined,
       content: content.trim() || 'Your post preview will appear here.',
-      imageUrl: imageUrls[0],
-      imageUrls: imageUrls.length > 0 ? imageUrls : undefined,
-      mediaIds: mediaIds.length > 0 ? mediaIds : undefined,
+      imageUrl: isConfession ? undefined : imageUrls[0],
+      imageUrls: !isConfession && imageUrls.length > 0 ? imageUrls : undefined,
+      mediaIds: !isConfession && mediaIds.length > 0 ? mediaIds : undefined,
       tags: selectedTags,
       timestamp: 'Just now',
       createdAtMs: Date.now(),
@@ -290,8 +293,18 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
     <Modal
       open={open}
       onClose={onClose}
-      title="Create Post"
-      subtitle="Share with SRM AP publicly or switch to Anonymous Mode."
+      title={
+        hideCategorySwitcher
+          ? isConfession
+            ? 'Write a Confession'
+            : 'Share an Opinion'
+          : 'Create Post'
+      }
+      subtitle={
+        hideCategorySwitcher && isConfession
+          ? 'Your identity is kept completely anonymous.'
+          : 'Share with SRM AP publicly or switch to Anonymous Mode.'
+      }
       maxWidthClass="max-w-xl"
     >
       <div className="space-y-4">
@@ -403,24 +416,26 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
           </div>
         ) : (
           <form onSubmit={handlePublish} className="space-y-3.5">
-            {/* Post Type Pills: General Post | Opinion | Confession */}
-            <div className="flex flex-wrap gap-2">
-              {CATEGORIES.map((cat) => (
-                <button
-                  key={cat.id}
-                  type="button"
-                  onClick={() => handleSelectCategory(cat.id)}
-                  className={cn(
-                    'rounded-full border px-4 py-1.5 text-xs font-semibold transition',
-                    category === cat.id
-                      ? 'border-[#20211F] bg-[#20211F] text-white'
-                      : 'border-[#E7E3DC] bg-white text-[#55544E] hover:border-[#20211F]/40'
-                  )}
-                >
-                  {cat.label}
-                </button>
-              ))}
-            </div>
+            {/* Post Type Pills: Opinion | Confession (hidden when opened from + menu) */}
+            {!hideCategorySwitcher && (
+              <div className="flex flex-wrap gap-2">
+                {CATEGORIES.map((cat) => (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() => handleSelectCategory(cat.id)}
+                    className={cn(
+                      'rounded-full border px-4 py-1.5 text-xs font-semibold transition',
+                      category === cat.id
+                        ? 'border-[#20211F] bg-[#20211F] text-white'
+                        : 'border-[#E7E3DC] bg-white text-[#55544E] hover:border-[#20211F]/40'
+                    )}
+                  >
+                    {cat.label}
+                  </button>
+                ))}
+              </div>
+            )}
 
             {/* Destination Selector OR Confession "Name of the person" field */}
             {isConfession ? (
@@ -579,8 +594,8 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
               </p>
             )}
 
-            {/* Compact Device Photo Upload Strip */}
-            {showImagePicker && (
+            {/* Compact Device Photo Upload Strip (Opinion only) */}
+            {!isConfession && showImagePicker && (
               <div className="rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] p-3 space-y-2">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-[#20211F]">
@@ -637,20 +652,27 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
             )}
 
             {/* Bottom Bar */}
-            <div className="flex items-center justify-between gap-2 border-t border-slate-100 pt-3">
-              <button
-                type="button"
-                onClick={() => setShowImagePicker((v) => !v)}
-                className={cn(
-                  'inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition',
-                  showImagePicker || imageUrls.length > 0
-                    ? 'border-[#526457] bg-[#EDF1EE] text-[#526457]'
-                    : 'border-[#E7E3DC] text-[#55544E] hover:bg-slate-50'
-                )}
-              >
-                <ImagePlus className="h-3.5 w-3.5" />
-                Images{imageUrls.length > 0 ? ` (${imageUrls.length})` : ''}
-              </button>
+            <div
+              className={cn(
+                'flex items-center gap-2 border-t border-slate-100 pt-3',
+                isConfession ? 'justify-end' : 'justify-between'
+              )}
+            >
+              {!isConfession && (
+                <button
+                  type="button"
+                  onClick={() => setShowImagePicker((v) => !v)}
+                  className={cn(
+                    'inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition',
+                    showImagePicker || imageUrls.length > 0
+                      ? 'border-[#526457] bg-[#EDF1EE] text-[#526457]'
+                      : 'border-[#E7E3DC] text-[#55544E] hover:bg-slate-50'
+                  )}
+                >
+                  <ImagePlus className="h-3.5 w-3.5" />
+                  Images{imageUrls.length > 0 ? ` (${imageUrls.length})` : ''}
+                </button>
+              )}
 
               <button
                 type="submit"

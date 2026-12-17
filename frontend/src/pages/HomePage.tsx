@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
-import { motion, useReducedMotion } from 'framer-motion';
-import { Plus } from 'lucide-react';
+import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
+import { MessageSquareText, Plus, VenetianMask } from 'lucide-react';
 import type {
   CommunityPost,
   ModerationStatus,
@@ -124,6 +124,7 @@ export const HomePage: React.FC<HomePageProps> = ({
   };
   const isAdmin = isAdminRole(user.role);
   const isNavVisible = useSharedNavVisible();
+  const [fabMenuOpen, setFabMenuOpen] = useState(false);
 
   const visiblePosts = useMemo(() => {
     const filtered = posts.filter((post) => {
@@ -373,16 +374,88 @@ export const HomePage: React.FC<HomePageProps> = ({
         )}
       </div>
 
-      {/* Sleek Floating Action Button (+) */}
+      {/* Quick-Action Popover & Floating Action Button (+) */}
+      <AnimatePresence>
+        {fabMenuOpen && (
+          <>
+            <div
+              className="fixed inset-0 z-20"
+              aria-hidden="true"
+              onClick={() => setFabMenuOpen(false)}
+            />
+            <motion.div
+              initial={{ opacity: 0, y: 10, scale: 0.96 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 8, scale: 0.96 }}
+              transition={{ duration: 0.15, ease: 'easeOut' }}
+              role="menu"
+              aria-label="Choose post type"
+              className="fixed bottom-36 right-4 lg:bottom-24 lg:right-8 z-30 w-56 rounded-2xl border border-[#E7E3DC] bg-white p-1.5 shadow-[0_14px_34px_-8px_rgba(15,23,42,0.18)]"
+            >
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setFabMenuOpen(false);
+                  onOpenComposer({ category: 'opinion' });
+                }}
+                className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left transition hover:bg-[#F5F2EC] active:scale-[0.99] cursor-pointer"
+              >
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#F5F2EC] text-[#20211F]">
+                  <MessageSquareText className="h-4 w-4" />
+                </span>
+                <span className="min-w-0">
+                  <span className="block text-xs font-bold text-[#20211F]">
+                    Opinion
+                  </span>
+                  <span className="block text-[11px] text-[#77766F]">
+                    Share a campus take
+                  </span>
+                </span>
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setFabMenuOpen(false);
+                  onOpenComposer({ category: 'confession', anonymous: true });
+                }}
+                className="mt-0.5 flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left transition hover:bg-[#F5F2EC] active:scale-[0.99] cursor-pointer"
+              >
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#20211F] text-white">
+                  <VenetianMask className="h-4 w-4" />
+                </span>
+                <span className="min-w-0">
+                  <span className="block text-xs font-bold text-[#20211F]">
+                    Confession
+                  </span>
+                  <span className="block text-[11px] text-[#77766F]">
+                    Post anonymously
+                  </span>
+                </span>
+              </button>
+            </motion.div>
+          </>
+        )}
+      </AnimatePresence>
+
       <button
         type="button"
-        onClick={() => onOpenComposer()}
+        onClick={() => setFabMenuOpen((prev) => !prev)}
         disabled={user.isSuspended}
         aria-label="Create new post"
+        aria-expanded={fabMenuOpen}
+        aria-haspopup="menu"
         title={user.isSuspended ? 'Account suspended from posting' : 'Create new post'}
         className="fixed bottom-20 right-4 lg:bottom-8 lg:right-8 z-30 flex h-14 w-14 items-center justify-center rounded-full bg-[#20211F] text-white shadow-lg hover:bg-[#333532] hover:scale-105 disabled:opacity-40 transition-all duration-200 active:scale-95 cursor-pointer"
       >
-        <Plus className="h-6 w-6 stroke-[2.4]" />
+        <Plus
+          className={cn(
+            'h-6 w-6 stroke-[2.4] transition-transform duration-200',
+            fabMenuOpen && 'rotate-45'
+          )}
+        />
       </button>
     </div>
   );
