@@ -71,7 +71,7 @@ def process_image_variants(
 
         feed_img.thumbnail((1080, 1080))
         feed_buf = io.BytesIO()
-        feed_img.save(feed_buf, format="WEBP", quality=82)
+        feed_img.save(feed_buf, format="WEBP", quality=84)
 
         thumb_img = feed_img.copy()
         feed_img.close()
@@ -79,7 +79,7 @@ def process_image_variants(
 
         thumb_img.thumbnail((320, 320))
         thumb_buf = io.BytesIO()
-        thumb_img.save(thumb_buf, format="WEBP", quality=78)
+        thumb_img.save(thumb_buf, format="WEBP", quality=80)
         thumb_img.close()
         thumb_img = None
     finally:
@@ -92,8 +92,23 @@ def process_image_variants(
 
     storage = get_media_storage(visibility)
     thumb_key, feed_key = variant_object_keys(base_object_key)
-    uploaded_thumb = storage.upload(thumb_key, thumb_buf.getvalue(), "image/webp")
-    uploaded_feed = storage.upload(feed_key, feed_buf.getvalue(), "image/webp")
+    variant_cache_control = (
+        "public, max-age=31536000, immutable"
+        if visibility == "public"
+        else "private, no-store"
+    )
+    uploaded_thumb = storage.upload_with_cache(
+        thumb_key,
+        thumb_buf.getvalue(),
+        "image/webp",
+        cache_control=variant_cache_control,
+    )
+    uploaded_feed = storage.upload_with_cache(
+        feed_key,
+        feed_buf.getvalue(),
+        "image/webp",
+        cache_control=variant_cache_control,
+    )
 
     return ProcessedImageVariants(
         thumbnail_url=uploaded_thumb if visibility == "public" else "",

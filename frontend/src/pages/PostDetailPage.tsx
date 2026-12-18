@@ -23,7 +23,7 @@ import type {
 } from '../types';
 import { apiClient, ApiError, isBackendConfigured } from '../services/api';
 import { authStorage } from '../features/auth/mockAuth';
-import { compressImageToWebP } from '../utils/imageCompress';
+import { compressImageToWebP, IMAGE_COMPRESS_PRESETS } from '../utils/imageCompress';
 import { mapBackendPost } from '../services/mappers';
 import { PostCard } from '../components/PostCard';
 import { UserAvatar } from '../components/UserAvatar';
@@ -141,8 +141,8 @@ export const PostDetailPage: React.FC<PostDetailPageProps> = ({
       )
     );
     try {
-      const processed = item.file.type.startsWith('image/')
-        ? await compressImageToWebP(item.file, { maxDimension: 2048, quality: 0.82 })
+      const processed = item.file.type.startsWith('image/') || /\.(heic|heif)$/i.test(item.file.name)
+        ? await compressImageToWebP(item.file, IMAGE_COMPRESS_PRESETS.reply_image)
         : item.file;
       if (controller.signal.aborted) return;
 

@@ -4,7 +4,11 @@ from sqlalchemy import and_, func
 from sqlalchemy.orm import Session, selectinload
 
 from app.database.session import get_db
-from app.integrations.realtime.socketio_server import emit_realtime_event, revoke_user_community_room, sio
+from app.integrations.realtime.socketio_server import (
+    emit_realtime_sync,
+    revoke_user_community_room,
+    run_async_from_thread,
+)
 from app.middleware.rate_limit import content_write_rate_limiter
 from app.models import (
     AuditLog,
@@ -261,7 +265,7 @@ def list_communities(
     status_code=status.HTTP_201_CREATED,
     dependencies=[Depends(require_roles(UserRole.ADMIN, UserRole.SUPER_ADMIN))],
 )
-async def create_community(
+def create_community(
     body: CreateCommunityRequest,
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -313,7 +317,7 @@ async def create_community(
     db.refresh(comm)
     payload = _serialize_community_summary(comm, 0, None)
     if comm.isActive and not comm.isArchived:
-        await emit_realtime_event(
+        emit_realtime_sync(
             "community:created",
             {"community": payload},
             rooms=["campus:global"],
@@ -325,7 +329,7 @@ async def create_community(
     "/{community_id}",
     dependencies=[Depends(require_roles(UserRole.ADMIN, UserRole.SUPER_ADMIN))],
 )
-async def update_community(
+def update_community(
     community_id: str,
     body: UpdateCommunityRequest,
     auth: AuthPayload = Depends(get_current_user),
@@ -393,7 +397,7 @@ async def update_community(
         .first()
     )
     summary = _serialize_community_summary(comm, member_count, my_m)
-    await emit_realtime_event(
+    emit_realtime_sync(
         "community:updated",
         {"community": _serialize_community_summary(comm, member_count, None)},
         rooms=["campus:global"],
@@ -407,21 +411,21 @@ def get_community(
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    comm = (
-        db.query(Community)
-        .filter(Community.id == community_id)
-        .options(
-            selectinload(Community.members).selectinload(CommunityMember.user),
-        )
-        .first()
-    )
+    comm = db.query(Community).filter(Community.id == community_id).first()
     if comm is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Community not found.")
 
     if (not comm.isActive or comm.isArchived) and not _is_portal_admin(auth.role):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Community is unavailable.")
 
-    my_membership = next((m for m in comm.members if m.userId == auth.user_id), None)
+    my_membership = (
+        db.query(CommunityMember)
+        .filter(
+            CommunityMember.communityId == comm.id,
+            CommunityMember.userId == auth.user_id,
+        )
+        .first()
+    )
     is_joined = bool(my_membership and my_membership.status == "JOINED")
 
     if comm.visibility == "PRIVATE" and not is_joined and not _is_portal_staff(auth.role):
@@ -430,14 +434,40 @@ def get_community(
             detail="Private community content is restricted to approved members.",
         )
 
-    joined_members = [m for m in comm.members if m.status == "JOINED"]
-    managers = [
-        _safe_member_payload(m)
-        for m in joined_members
-        if m.role in {"COMMUNITY_OWNER", "COMMUNITY_MODERATOR"}
-    ]
+    member_count = (
+        db.query(func.count(CommunityMember.id))
+        .filter(
+            CommunityMember.communityId == comm.id,
+            CommunityMember.status == "JOINED",
+        )
+        .scalar()
+        or 0
+    )
+    manager_rows = (
+        db.query(CommunityMember)
+        .filter(
+            CommunityMember.communityId == comm.id,
+            CommunityMember.status == "JOINED",
+            CommunityMember.role.in_(("COMMUNITY_OWNER", "COMMUNITY_MODERATOR")),
+        )
+        .options(selectinload(CommunityMember.user))
+        .all()
+    )
+    managers = [_safe_member_payload(m) for m in manager_rows]
 
-    from app.api.routes.posts import _post_load_options, _serialize_post
+    member_rows = (
+        db.query(CommunityMember)
+        .filter(
+            CommunityMember.communityId == comm.id,
+            CommunityMember.status == "JOINED",
+        )
+        .options(selectinload(CommunityMember.user))
+        .order_by(CommunityMember.joinedAt.asc())
+        .limit(100)
+        .all()
+    )
+
+    from app.api.routes.posts import _post_load_options, _serialize_post, load_post_viewer_context
 
     posts_q = (
         db.query(Post)
@@ -457,16 +487,39 @@ def get_community(
         .all()
     )
 
-    announcements = [_serialize_post(p, auth.user_id) for p in posts_rows if p.isAnnouncement]
-    regular_posts = [_serialize_post(p, auth.user_id) for p in posts_rows if not p.isAnnouncement]
+    bookmarked_ids, poll_counts_map, user_poll_votes_map = load_post_viewer_context(
+        db, posts_rows, auth.user_id
+    )
+    announcements = [
+        _serialize_post(
+            p,
+            auth.user_id,
+            bookmarked_post_ids=bookmarked_ids,
+            poll_counts_map=poll_counts_map,
+            user_poll_votes_map=user_poll_votes_map,
+        )
+        for p in posts_rows
+        if p.isAnnouncement
+    ]
+    regular_posts = [
+        _serialize_post(
+            p,
+            auth.user_id,
+            bookmarked_post_ids=bookmarked_ids,
+            poll_counts_map=poll_counts_map,
+            user_poll_votes_map=user_poll_votes_map,
+        )
+        for p in posts_rows
+        if not p.isAnnouncement
+    ]
 
-    base = _serialize_community_summary(comm, len(joined_members), my_membership)
+    base = _serialize_community_summary(comm, int(member_count), my_membership)
     return {
         "community": {
             **base,
             "postCount": len(posts_rows),
             "managers": managers,
-            "members": [_safe_member_payload(m) for m in joined_members[:100]],
+            "members": [_safe_member_payload(m) for m in member_rows],
             "announcements": announcements,
             "posts": regular_posts,
         }
@@ -522,7 +575,7 @@ def join_community(
 
 @router.post("/{community_id}/leave")
 @router.delete("/{community_id}/join")
-async def leave_community(
+def leave_community(
     community_id: str,
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -538,7 +591,7 @@ async def leave_community(
     if existing:
         db.delete(existing)
         db.commit()
-    await revoke_user_community_room(auth.user_id, community_id)
+    run_async_from_thread(revoke_user_community_room, auth.user_id, community_id)
     return {"joined": False, "membershipStatus": "NOT_JOINED"}
 
 
@@ -594,7 +647,7 @@ def _require_community_manager(db: Session, community_id: str, auth: AuthPayload
 
 
 @router.post("/{community_id}/announcements", status_code=status.HTTP_201_CREATED)
-async def create_community_announcement(
+def create_community_announcement(
     community_id: str,
     body: CreateAnnouncementRequest,
     request: Request,
@@ -617,7 +670,7 @@ async def create_community_announcement(
     from app.api.routes.posts import _serialize_new_post
 
     author = getattr(request.state, "current_user", None) or db.get(User, auth.user_id)
-    await emit_realtime_event(
+    emit_realtime_sync(
         "post:created",
         {"post": _serialize_new_post(post, author, comm.name)},
         rooms=[f"community:{community_id}"],
@@ -656,7 +709,7 @@ def list_community_members(
 
 
 @router.patch("/{community_id}/members/{target_user_id}")
-async def update_community_member(
+def update_community_member(
     community_id: str,
     target_user_id: str,
     body: UpdateMemberRequest,
@@ -717,12 +770,12 @@ async def update_community_member(
     db.commit()
     db.refresh(member)
     if member.status != "JOINED":
-        await revoke_user_community_room(target_user_id, community_id)
+        run_async_from_thread(revoke_user_community_room, target_user_id, community_id)
     return {"ok": True, "role": member.role, "status": member.status}
 
 
 @router.delete("/{community_id}/members/{target_user_id}")
-async def remove_community_member(
+def remove_community_member(
     community_id: str,
     target_user_id: str,
     auth: AuthPayload = Depends(get_current_user),
@@ -749,7 +802,7 @@ async def remove_community_member(
         )
     )
     db.commit()
-    await revoke_user_community_room(target_user_id, community_id)
+    run_async_from_thread(revoke_user_community_room, target_user_id, community_id)
     return {"ok": True}
 
 
@@ -766,7 +819,7 @@ def list_community_messages(
             CommunityMessage.communityId == community_id,
             CommunityMessage.moderationStatus == ModerationStatus.PUBLISHED,
         )
-        .order_by(CommunityMessage.createdAt.asc())
+        .order_by(CommunityMessage.createdAt.desc(), CommunityMessage.id.desc())
         .limit(100)
         .options(
             selectinload(CommunityMessage.author),
@@ -774,6 +827,7 @@ def list_community_messages(
         )
         .all()
     )
+    msgs = list(reversed(msgs))
 
     msg_att_map = load_attachments_map(db, "community_message", [m.id for m in msgs])
 
@@ -815,7 +869,7 @@ def list_community_messages(
     status_code=status.HTTP_201_CREATED,
     dependencies=[Depends(content_write_rate_limiter)],
 )
-async def send_community_message(
+def send_community_message(
     community_id: str,
     body: SendMessageRequest,
     request: Request,
@@ -858,7 +912,7 @@ async def send_community_message(
 
     if msg.moderationStatus == ModerationStatus.PUBLISHED:
         author = None if msg.isAnonymous else (getattr(request.state, "current_user", None) or db.get(User, auth.user_id))
-        await sio.emit(
+        emit_realtime_sync(
             "community:message",
             {
                 "id": msg.id,
@@ -873,7 +927,7 @@ async def send_community_message(
                 "fileName": msg.fileName,
                 "createdAt": msg.createdAt.isoformat(),
             },
-            room=f"community:{community_id}",
+            rooms=[f"community:{community_id}"],
         )
 
     return {
@@ -912,7 +966,7 @@ def react_community_message(
 
 
 @router.delete("/{community_id}/messages/{message_id}")
-async def delete_community_message(
+def delete_community_message(
     community_id: str,
     message_id: str,
     reason: str = Query(default="Inappropriate chat message", max_length=300),
@@ -984,7 +1038,7 @@ async def delete_community_message(
         )
     db.commit()
     execute_media_cleanup(db, cleanup_ids)
-    await emit_realtime_event(
+    emit_realtime_sync(
         "community:message:deleted",
         {"communityId": community_id, "messageId": msg.id},
         rooms=[f"community:{community_id}"],

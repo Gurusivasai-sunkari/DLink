@@ -20,7 +20,7 @@ import GlassSelect from './ui/GlassSelect';
 import { cn } from '../utils/cn';
 import { apiClient, isBackendConfigured } from '../services/api';
 import { authStorage } from '../features/auth/mockAuth';
-import { compressImageToWebP } from '../utils/imageCompress';
+import { compressImageToWebP, IMAGE_COMPRESS_PRESETS } from '../utils/imageCompress';
 
 const CATEGORIES: { id: PostCategory; label: string }[] = [
   { id: 'opinion', label: 'Opinion' },
@@ -177,10 +177,10 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
       try {
         for (const file of files) {
           try {
-            const compressed = await compressImageToWebP(file, {
-              maxDimension: 2048,
-              quality: 0.82,
-            });
+            const compressed = await compressImageToWebP(
+              file,
+              IMAGE_COMPRESS_PRESETS.post_image
+            );
             const res = await apiClient.uploadFileDirectToR2(compressed, 'post_image', {
               onProgress: (pct) => setUploadProgress(pct),
             });
@@ -204,19 +204,28 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
       }
       return;
     }
-    files.forEach(async (file) => {
-      const compressed = await compressImageToWebP(file, {
-        maxDimension: 2048,
-        quality: 0.82,
-      });
-      const reader = new FileReader();
-      reader.onload = () => {
-        if (typeof reader.result === 'string') {
-          setImageUrls((prev) => [...prev, reader.result as string].slice(0, 4));
-        }
-      };
-      reader.readAsDataURL(compressed);
-    });
+    for (const file of files) {
+      try {
+        const compressed = await compressImageToWebP(
+          file,
+          IMAGE_COMPRESS_PRESETS.post_image
+        );
+        const reader = new FileReader();
+        reader.onload = () => {
+          if (typeof reader.result === 'string') {
+            setImageUrls((prev) => [...prev, reader.result as string].slice(0, 4));
+          }
+        };
+        reader.readAsDataURL(compressed);
+      } catch (err) {
+        setUploadError(
+          err instanceof Error
+            ? err.message
+            : 'Could not process selected image.'
+        );
+        break;
+      }
+    }
   };
 
   const buildDraftPost = (): CommunityPost => {

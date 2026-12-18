@@ -6,7 +6,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
 from app.database.session import get_db
-from app.integrations.realtime.socketio_server import emit_realtime_event
+from app.integrations.realtime.socketio_server import emit_realtime_sync
 from app.middleware.rate_limit import content_write_rate_limiter, report_rate_limiter
 from app.models import DoubtAnswer, Report, StudyDoubt, StudyNote, UserRole
 from app.moderation.pipeline import moderation_pipeline
@@ -132,7 +132,7 @@ def list_doubts(
 
 
 @router.post("/doubts", status_code=status.HTTP_201_CREATED, dependencies=[Depends(content_write_rate_limiter)])
-async def create_doubt(
+def create_doubt(
     body: CreateDoubtRequest,
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -149,7 +149,7 @@ async def create_doubt(
         attach_media_assets(db, claimed_assets, target_type="study_doubt", target_id=doubt.id)
     db.commit()
     serialized_attachments = [serialize_media_asset(a) for a in claimed_assets]
-    await emit_realtime_event(
+    emit_realtime_sync(
         "study:doubt_created",
         {"id": doubt.id, "title": doubt.title, "solved": doubt.solved},
         rooms=["campus:global"],
@@ -165,7 +165,7 @@ async def create_doubt(
 
 
 @router.post("/doubts/{doubt_id}/answers", status_code=status.HTTP_201_CREATED, dependencies=[Depends(content_write_rate_limiter)])
-async def add_doubt_answer(
+def add_doubt_answer(
     doubt_id: str,
     body: CreateAnswerRequest,
     auth: AuthPayload = Depends(get_current_user),
@@ -195,7 +195,7 @@ async def add_doubt_answer(
         attach_media_assets(db, claimed_assets, target_type="doubt_answer", target_id=ans.id)
     db.commit()
     serialized_attachments = [serialize_media_asset(a) for a in claimed_assets]
-    await emit_realtime_event(
+    emit_realtime_sync(
         "study:doubt_updated",
         {"doubtId": doubt_id, "answerId": ans.id},
         rooms=["campus:global"],
@@ -211,7 +211,7 @@ async def add_doubt_answer(
 
 
 @router.post("/doubts/{doubt_id}/answers/{answer_id}/upvote")
-async def upvote_doubt_answer(
+def upvote_doubt_answer(
     doubt_id: str,
     answer_id: str,
     _auth: AuthPayload = Depends(get_current_user),
@@ -226,7 +226,7 @@ async def upvote_doubt_answer(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Answer not found.")
     ans.upvotes += 1
     db.commit()
-    await emit_realtime_event(
+    emit_realtime_sync(
         "study:doubt_updated",
         {"doubtId": doubt_id, "answerId": ans.id, "upvotes": ans.upvotes},
         rooms=["campus:global"],
@@ -235,7 +235,7 @@ async def upvote_doubt_answer(
 
 
 @router.post("/doubts/{doubt_id}/answers/{answer_id}/accept")
-async def accept_doubt_answer(
+def accept_doubt_answer(
     doubt_id: str,
     answer_id: str,
     auth: AuthPayload = Depends(get_current_user),
@@ -261,7 +261,7 @@ async def accept_doubt_answer(
     ans.isAccepted = True
     doubt.solved = True
     db.commit()
-    await emit_realtime_event(
+    emit_realtime_sync(
         "study:doubt_updated",
         {"doubtId": doubt_id, "answerId": ans.id, "isAccepted": True, "solved": True},
         rooms=["campus:global"],
@@ -270,7 +270,7 @@ async def accept_doubt_answer(
 
 
 @router.patch("/doubts/{doubt_id}/solved")
-async def toggle_doubt_solved(
+def toggle_doubt_solved(
     doubt_id: str,
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -290,7 +290,7 @@ async def toggle_doubt_solved(
 
     doubt.solved = not doubt.solved
     db.commit()
-    await emit_realtime_event(
+    emit_realtime_sync(
         "study:doubt_updated",
         {"doubtId": doubt.id, "solved": doubt.solved},
         rooms=["campus:global"],
@@ -384,7 +384,7 @@ def list_notes(
 
 
 @router.post("/notes", status_code=status.HTTP_201_CREATED, dependencies=[Depends(content_write_rate_limiter)])
-async def create_note(
+def create_note(
     body: CreateNoteRequest,
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -404,7 +404,7 @@ async def create_note(
         db.flush()
         attach_media_assets(db, claimed_assets, target_type="study_note", target_id=note.id)
     db.commit()
-    await emit_realtime_event(
+    emit_realtime_sync(
         "study:note_created",
         {"id": note.id, "title": note.title},
         rooms=["campus:global"],

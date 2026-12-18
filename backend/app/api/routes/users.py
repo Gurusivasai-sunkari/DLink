@@ -13,7 +13,7 @@ from app.core.profile_constants import (
     SUPPORTED_YEARS,
 )
 from app.database.session import get_db
-from app.integrations.realtime.socketio_server import emit_realtime_event
+from app.integrations.realtime.socketio_server import emit_realtime_sync
 from app.models import (
     Appeal,
     Bookmark,
@@ -64,7 +64,7 @@ FREE_DISPLAY_NAME_CHANGES = 3
 
 
 @router.patch("/me")
-async def update_profile(
+def update_profile(
     body: UpdateProfileRequest,
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -164,7 +164,7 @@ async def update_profile(
     from app.api.routes.auth import _serialize_self_user
 
     db.commit()
-    await emit_realtime_event(
+    emit_realtime_sync(
         "user:profile_updated",
         {
             "user": {
@@ -225,7 +225,7 @@ def list_my_profile_posts(
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    from app.api.routes.posts import _post_load_options, _serialize_post
+    from app.api.routes.posts import _post_load_options, _serialize_post, load_post_viewer_context
 
     offset = (page - 1) * limit
     rows = (
@@ -240,7 +240,22 @@ def list_my_profile_posts(
         .limit(limit)
         .all()
     )
-    return {"posts": [_serialize_post(p, auth.user_id) for p in rows], "page": page}
+    bookmarked_ids, poll_counts_map, user_poll_votes_map = load_post_viewer_context(
+        db, rows, auth.user_id
+    )
+    return {
+        "posts": [
+            _serialize_post(
+                p,
+                auth.user_id,
+                bookmarked_post_ids=bookmarked_ids,
+                poll_counts_map=poll_counts_map,
+                user_poll_votes_map=user_poll_votes_map,
+            )
+            for p in rows
+        ],
+        "page": page,
+    }
 
 
 @router.get("/display-name-requests")
@@ -650,7 +665,7 @@ def get_public_student_profile(
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    from app.api.routes.posts import _apply_global_visibility_filter, _post_load_options, _serialize_post
+    from app.api.routes.posts import _apply_global_visibility_filter, _post_load_options, _serialize_post, load_post_viewer_context
 
     target = db.query(User).filter(User.id == user_id).first()
     if target is None or target.isSuspended:
@@ -684,6 +699,9 @@ def get_public_student_profile(
     has_more = len(rows) > limit
     rows = rows[:limit]
 
+    bookmarked_ids, poll_counts_map, user_poll_votes_map = load_post_viewer_context(
+        db, rows, auth.user_id
+    )
     return {
         "profile": {
             "id": target.id,
@@ -694,7 +712,16 @@ def get_public_student_profile(
             "avatarId": target.avatarId,
             "discoverable": target.discoverable,
         },
-        "posts": [_serialize_post(p, auth.user_id) for p in rows],
+        "posts": [
+            _serialize_post(
+                p,
+                auth.user_id,
+                bookmarked_post_ids=bookmarked_ids,
+                poll_counts_map=poll_counts_map,
+                user_poll_votes_map=user_poll_votes_map,
+            )
+            for p in rows
+        ],
         "page": page,
         "limit": limit,
         "hasMore": has_more,

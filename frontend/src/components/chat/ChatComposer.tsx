@@ -4,7 +4,7 @@ import { ImagePlus, Loader2, Paperclip, RotateCcw, Send, X } from 'lucide-react'
 import type { CommunityMessage, MediaAttachmentItem } from '../../types';
 import { apiClient, isBackendConfigured } from '../../services/api';
 import { authStorage } from '../../features/auth/mockAuth';
-import { compressImageToWebP } from '../../utils/imageCompress';
+import { compressImageToWebP, IMAGE_COMPRESS_PRESETS } from '../../utils/imageCompress';
 import { IdentitySelectorPill } from '../../features/anonymous-system/IdentityBadge';
 import type { PendingAttachmentItem } from '../media/MediaAttachmentPicker';
 
@@ -64,8 +64,8 @@ const ChatComposerInner: React.FC<ChatComposerProps> = ({
     );
 
     try {
-      const processed = item.file.type.startsWith('image/')
-        ? await compressImageToWebP(item.file, { maxDimension: 2048, quality: 0.82 })
+      const processed = item.file.type.startsWith('image/') || /\.(heic|heif)$/i.test(item.file.name)
+        ? await compressImageToWebP(item.file, IMAGE_COMPRESS_PRESETS.chat_attachment)
         : item.file;
 
       if (controller.signal.aborted) return;

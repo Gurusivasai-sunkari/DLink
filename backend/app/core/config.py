@@ -14,6 +14,8 @@ class Settings(BaseSettings):
     port: int = 4000
     environment: str = "development"
     frontend_url: str = "http://localhost:5173"
+    trust_proxy_headers: bool = False
+    trusted_proxy_hops: int = 1
 
     # Database (provider-independent PostgreSQL)
     database_url: str = ""

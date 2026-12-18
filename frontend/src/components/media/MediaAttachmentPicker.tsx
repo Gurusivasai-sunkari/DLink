@@ -2,7 +2,7 @@ import React, { useRef } from 'react';
 import { ImagePlus, Loader2, RotateCcw, X } from 'lucide-react';
 import { apiClient, isBackendConfigured } from '../../services/api';
 import { authStorage } from '../../features/auth/mockAuth';
-import { compressImageToWebP } from '../../utils/imageCompress';
+import { compressImageToWebP, IMAGE_COMPRESS_PRESETS } from '../../utils/imageCompress';
 
 export type UploadPurpose =
   | 'post_image'
@@ -58,8 +58,9 @@ export const MediaAttachmentPicker: React.FC<MediaAttachmentPickerProps> = ({
     );
 
     try {
-      const processed = item.file.type.startsWith('image/')
-        ? await compressImageToWebP(item.file, { maxDimension: 2048, quality: 0.82 })
+      const preset = IMAGE_COMPRESS_PRESETS[purpose] ?? IMAGE_COMPRESS_PRESETS.post_image;
+      const processed = item.file.type.startsWith('image/') || /\.(heic|heif)$/i.test(item.file.name)
+        ? await compressImageToWebP(item.file, preset)
         : item.file;
 
       if (controller.signal.aborted) return;

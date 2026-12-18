@@ -2,6 +2,7 @@ import logging
 import re
 from typing import Iterable
 
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
@@ -106,9 +107,20 @@ def find_assets_for_urls(db: Session, urls: Iterable[str]) -> list[MediaAsset]:
         return []
 
     media_ids = _extract_media_ids(url_set)
+    conditions = [
+        MediaAsset.publicUrl.in_(url_set),
+        MediaAsset.variantsJson["feedUrl"].as_string().in_(url_set),
+        MediaAsset.variantsJson["thumbnailUrl"].as_string().in_(url_set),
+    ]
+    if media_ids:
+        conditions.append(MediaAsset.id.in_(media_ids))
+
     candidates = (
         db.query(MediaAsset)
-        .filter(MediaAsset.status != MediaStatus.DELETED)
+        .filter(
+            MediaAsset.status != MediaStatus.DELETED,
+            or_(*conditions),
+        )
         .all()
     )
     matched: list[MediaAsset] = []

@@ -1,5 +1,9 @@
-from typing import Any
+import asyncio
+from collections.abc import Callable, Coroutine
+from functools import partial
+from typing import Any, TypeVar
 
+import anyio
 import socketio
 
 from app.core.config import get_settings
@@ -16,6 +20,23 @@ def _extract_token(environ: dict[str, Any], auth: Any) -> str | None:
     if isinstance(header, str) and header.lower().startswith("bearer "):
         return header[7:].strip()
     return None
+
+
+def _authenticate_socket_user(user_id: str, fallback_role: str) -> tuple[bool, str]:
+    """Verify live DB user status/onboarding for Socket.IO connect in a dedicated worker session."""
+    factory = get_session_factory()
+    if factory is None:
+        return (True, fallback_role)
+    db = factory()
+    try:
+        user = db.query(User).filter(User.id == user_id).first()
+        if user is None or user.isSuspended:
+            return (False, fallback_role)
+        if user.role == UserRole.STUDENT and not user.onboardingCompleted:
+            return (False, user.role.value)
+        return (True, user.role.value)
+    finally:
+        db.close()
 
 
 def _authorize_community_join(user_id: str, community_id: str) -> tuple[bool, str | None, str | None]:
@@ -83,20 +104,11 @@ def create_socketio_server() -> socketio.AsyncServer:
             payload = decode_auth_token(token)
         except Exception:
             return False
-        factory = get_session_factory()
-        if factory is not None:
-            db = factory()
-            try:
-                user = db.query(User).filter(User.id == payload.user_id).first()
-                if user is None or user.isSuspended:
-                    return False
-                if user.role == UserRole.STUDENT and not user.onboardingCompleted:
-                    return False
-                live_role = user.role.value
-            finally:
-                db.close()
-        else:
-            live_role = payload.role.value
+        allowed, live_role = await anyio.to_thread.run_sync(
+            _authenticate_socket_user, payload.user_id, payload.role.value
+        )
+        if not allowed:
+            return False
         await sio.save_session(sid, {"user_id": payload.user_id, "role": live_role})
         await sio.enter_room(sid, f"user:{payload.user_id}")
         await sio.enter_room(sid, "campus:global")
@@ -115,7 +127,9 @@ def create_socketio_server() -> socketio.AsyncServer:
         if not user_id:
             return {"ok": False, "error": "Authentication required"}
         clean_id = community_id.strip()
-        allowed, live_role, err = _authorize_community_join(user_id, clean_id)
+        allowed, live_role, err = await anyio.to_thread.run_sync(
+            _authorize_community_join, user_id, clean_id
+        )
         if live_role:
             await sio.save_session(sid, {"user_id": user_id, "role": live_role})
         if not allowed:
@@ -138,6 +152,29 @@ def create_socketio_server() -> socketio.AsyncServer:
 sio = create_socketio_server()
 
 
+_T = TypeVar("_T")
+_main_loop: asyncio.AbstractEventLoop | None = None
+
+
+def set_socketio_event_loop(loop: asyncio.AbstractEventLoop | None) -> None:
+    """Register the ASGI event loop that owns `sio`."""
+    global _main_loop
+    _main_loop = loop
+
+
+def run_async_from_thread(
+    fn: Callable[..., Coroutine[Any, Any, _T]], *args: Any, **kwargs: Any
+) -> _T:
+    """Run an async Socket.IO coroutine on the main event loop from a sync worker thread."""
+    call = partial(fn, *args, **kwargs)
+    try:
+        return anyio.from_thread.run(call)
+    except RuntimeError:
+        if _main_loop is not None and _main_loop.is_running():
+            return asyncio.run_coroutine_threadsafe(call(), _main_loop).result(timeout=10)
+        return asyncio.run(call())
+
+
 async def emit_realtime_event(
     event: str,
     payload: dict[str, Any],
@@ -148,6 +185,16 @@ async def emit_realtime_event(
     for room in rooms:
         if room:
             await sio.emit(event, payload, room=room)
+
+
+def emit_realtime_sync(
+    event: str,
+    payload: dict[str, Any],
+    *,
+    rooms: list[str] | tuple[str, ...],
+) -> None:
+    """Thread-safe wrapper for def FastAPI routes to emit Socket.IO events."""
+    run_async_from_thread(emit_realtime_event, event, payload, rooms=rooms)
 
 
 async def revoke_user_community_room(user_id: str, community_id: str) -> int:
@@ -172,3 +219,16 @@ async def revoke_user_sockets(user_id: str) -> int:
         await sio.disconnect(sid)
         revoked += 1
     return revoked
+
+
+async def graceful_shutdown_socketio() -> int:
+    """Disconnect all active Socket.IO clients cleanly during server shutdown."""
+    sids = [sid for sid, _ in list(sio.manager.get_participants("/", None))]
+    closed = 0
+    for sid in sids:
+        try:
+            await sio.disconnect(sid)
+            closed += 1
+        except Exception:
+            pass
+    return closed

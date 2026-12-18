@@ -31,6 +31,7 @@ import { apiClient, isBackendConfigured } from '../../services/api';
 import { authStorage } from '../auth/mockAuth';
 import { CAMPUS_REACTIONS } from '../../utils/reactions';
 import { sharePost, type SharePayload } from '../../utils/share';
+import { compressImageToWebP, IMAGE_COMPRESS_PRESETS } from '../../utils/imageCompress';
 
 type MemeTheme = 'obsidian' | 'indigo' | 'peach' | 'mint';
 type QotdQuickReaction = 'like' | 'fire' | 'laugh';
@@ -783,13 +784,24 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
     });
   };
 
-  const handleImageFileUpload = (
+  const handleImageFileUpload = async (
     file: File | undefined,
     setter: (val: string) => void
   ) => {
     if (!file) return;
-    if (file.size > 4 * 1024 * 1024) {
-      onNotify('Image should be under 4 MB.');
+    let processed: File;
+    try {
+      processed = await compressImageToWebP(file, IMAGE_COMPRESS_PRESETS.fun_zone);
+    } catch (err) {
+      onNotify(
+        err instanceof Error
+          ? err.message
+          : 'Could not process this image. Please choose a valid JPG, PNG, or WebP file.'
+      );
+      return;
+    }
+    if (processed.size > 4 * 1024 * 1024) {
+      onNotify('Image should be under 4 MB after compression.');
       return;
     }
     const reader = new FileReader();
@@ -798,7 +810,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
         setter(reader.result);
       }
     };
-    reader.readAsDataURL(file);
+    reader.readAsDataURL(processed);
   };
 
   // QOTD Handlers

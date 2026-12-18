@@ -65,9 +65,34 @@ class S3CompatibleStorageProvider(MediaStorageProvider):
         public_url = s.s3_public_url.strip().rstrip("/") if self.visibility == "public" else ""
         return client, bucket, public_url
 
-    def upload(self, object_key: str, data: bytes, mime_type: str) -> str:
+    def upload(
+        self,
+        object_key: str,
+        data: bytes,
+        mime_type: str,
+    ) -> str:
+        return self.upload_with_cache(object_key, data, mime_type)
+
+    def upload_with_cache(
+        self,
+        object_key: str,
+        data: bytes,
+        mime_type: str,
+        *,
+        cache_control: str | None = None,
+    ) -> str:
         client, bucket, public_url = self._client_and_bucket()
-        client.put_object(Bucket=bucket, Key=object_key, Body=data, ContentType=mime_type)
+        put_kwargs: dict[str, object] = {
+            "Bucket": bucket,
+            "Key": object_key,
+            "Body": data,
+            "ContentType": mime_type,
+        }
+        if self.visibility == "private":
+            put_kwargs["CacheControl"] = "private, no-store"
+        elif cache_control:
+            put_kwargs["CacheControl"] = cache_control
+        client.put_object(**put_kwargs)
         if public_url:
             return f"{public_url}/{object_key}"
         return self.generate_access_url(object_key, 3600)

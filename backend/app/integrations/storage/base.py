@@ -40,6 +40,17 @@ class MediaStorageProvider(ABC):
     @abstractmethod
     def upload(self, object_key: str, data: bytes, mime_type: str) -> str: ...
 
+    def upload_with_cache(
+        self,
+        object_key: str,
+        data: bytes,
+        mime_type: str,
+        *,
+        cache_control: str | None = None,
+    ) -> str:
+        """Upload an object with optional Cache-Control metadata (falls back to upload)."""
+        return self.upload(object_key, data, mime_type)
+
     @abstractmethod
     def create_presigned_upload_url(
         self,

@@ -58,8 +58,8 @@ from app.recommendations.ranker import (
 from app.security.jwt import AuthPayload
 from app.security.rbac import get_current_user
 from app.security.sanitize import clean_name, clean_text, require_text, validate_https_url
-from app.integrations.realtime.socketio_server import emit_realtime_event
-from app.services.notifications import emit_report_notifications, notify_staff_on_new_report
+from app.integrations.realtime.socketio_server import emit_realtime_sync
+from app.services.notifications import emit_report_notifications_sync, notify_staff_on_new_report
 
 router = APIRouter(prefix="/api/posts", tags=["Posts"])
 
@@ -360,16 +360,24 @@ def _get_published_post(db: Session, post_id: str, auth: AuthPayload | None = No
     return post
 
 
-def _build_poll_payload(post: Post, current_user_id: str) -> dict[str, Any] | None:
+def _build_poll_payload(
+    post: Post,
+    current_user_id: str,
+    *,
+    vote_counts: dict[str, int] | None = None,
+    voted_option_id: str | None = None,
+) -> dict[str, Any] | None:
     if not post.pollJson or not isinstance(post.pollJson, dict):
         return None
     raw_options = post.pollJson.get("options") or []
-    counts: dict[str, int] = {}
-    voted_option_id: str | None = None
-    for v in post.pollVotes:
-        counts[v.optionId] = counts.get(v.optionId, 0) + 1
-        if v.userId == current_user_id:
-            voted_option_id = v.optionId
+    if vote_counts is None:
+        counts: dict[str, int] = {}
+        for v in post.pollVotes:
+            counts[v.optionId] = counts.get(v.optionId, 0) + 1
+            if v.userId == current_user_id:
+                voted_option_id = v.optionId
+    else:
+        counts = vote_counts
     total_votes = sum(counts.values())
     options = []
     for opt in raw_options:
@@ -411,13 +419,46 @@ def _post_load_options():
         selectinload(Post.author),
         selectinload(Post.community),
         selectinload(Post.reactions),
-        selectinload(Post.bookmarks),
-        selectinload(Post.pollVotes),
         selectinload(Post.comments).selectinload(Comment.author),
         selectinload(Post.comments).selectinload(Comment.likes),
         selectinload(Post.comments).selectinload(Comment.replies).selectinload(Comment.author),
         selectinload(Post.comments).selectinload(Comment.replies).selectinload(Comment.likes),
     )
+
+
+def load_post_viewer_context(
+    db: Session,
+    posts: list[Post],
+    current_user_id: str,
+) -> tuple[set[str], dict[str, dict[str, int]], dict[str, str]]:
+    """Batch-load viewer bookmarks and aggregated poll counts for a page of posts."""
+    if not posts:
+        return set(), {}, {}
+    post_ids = [p.id for p in posts]
+    bookmarked_ids = {
+        row[0]
+        for row in db.query(Bookmark.postId)
+        .filter(Bookmark.userId == current_user_id, Bookmark.postId.in_(post_ids))
+        .all()
+    }
+    poll_post_ids = [p.id for p in posts if p.pollJson and isinstance(p.pollJson, dict)]
+    poll_counts_map: dict[str, dict[str, int]] = {}
+    user_poll_votes_map: dict[str, str] = {}
+    if poll_post_ids:
+        for pid, option_id, cnt in (
+            db.query(PollVote.postId, PollVote.optionId, func.count(PollVote.id))
+            .filter(PollVote.postId.in_(poll_post_ids))
+            .group_by(PollVote.postId, PollVote.optionId)
+            .all()
+        ):
+            poll_counts_map.setdefault(pid, {})[option_id] = int(cnt)
+        for pid, option_id in (
+            db.query(PollVote.postId, PollVote.optionId)
+            .filter(PollVote.postId.in_(poll_post_ids), PollVote.userId == current_user_id)
+            .all()
+        ):
+            user_poll_votes_map[pid] = option_id
+    return bookmarked_ids, poll_counts_map, user_poll_votes_map
 
 
 def _serialize_post(
@@ -426,6 +467,9 @@ def _serialize_post(
     *,
     post_attachments: list[dict[str, Any]] | None = None,
     comment_attachments_map: dict[str, list[dict[str, Any]]] | None = None,
+    bookmarked_post_ids: set[str] | None = None,
+    poll_counts_map: dict[str, dict[str, int]] | None = None,
+    user_poll_votes_map: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     top_comments = [
         c
@@ -434,6 +478,21 @@ def _serialize_post(
     ]
     is_confession = (p.category or "").strip().lower() in {"confession", "confessions"}
     is_anon = bool(p.isAnonymous or is_confession)
+    is_bookmarked = (
+        p.id in bookmarked_post_ids
+        if bookmarked_post_ids is not None
+        else any(b.userId == current_user_id for b in p.bookmarks)
+    )
+    poll_payload = (
+        _build_poll_payload(
+            p,
+            current_user_id,
+            vote_counts=poll_counts_map.get(p.id, {}),
+            voted_option_id=(user_poll_votes_map or {}).get(p.id),
+        )
+        if poll_counts_map is not None
+        else _build_poll_payload(p, current_user_id)
+    )
     return {
         "id": p.id,
         "communityId": p.communityId,
@@ -446,14 +505,14 @@ def _serialize_post(
         "isArchived": bool(p.isArchived),
         "moderationStatus": p.moderationStatus.value,
         "isOwnPost": p.authorId == current_user_id,
-        "bookmarked": any(b.userId == current_user_id for b in p.bookmarks),
+        "bookmarked": is_bookmarked,
         "author": None if is_anon else _public_author(p.author),
         "title": p.title,
         "content": p.content,
         "imageUrls": p.imageUrls,
         "attachments": post_attachments or [],
         "tags": p.tags,
-        "poll": _build_poll_payload(p, current_user_id),
+        "poll": poll_payload,
         "createdAt": p.createdAt.isoformat(),
         "reactions": [{"userId": r.userId, "type": r.type} for r in p.reactions],
         "comments": [
@@ -1041,8 +1100,18 @@ def list_posts(
     sliced = sorted(hydrated, key=lambda p: order_map[p.id])
 
     post_att_map = load_attachments_map(db, "post", [p.id for p in sliced])
+    bookmarked_ids, poll_counts_map, user_poll_votes_map = load_post_viewer_context(
+        db, sliced, auth.user_id
+    )
     sanitized = [
-        _serialize_post(p, auth.user_id, post_attachments=post_att_map.get(p.id, []))
+        _serialize_post(
+            p,
+            auth.user_id,
+            post_attachments=post_att_map.get(p.id, []),
+            bookmarked_post_ids=bookmarked_ids,
+            poll_counts_map=poll_counts_map,
+            user_poll_votes_map=user_poll_votes_map,
+        )
         for p in sliced
     ]
 
@@ -1129,12 +1198,18 @@ def get_post_detail(
     post_att_map = load_attachments_map(db, "post", [post.id])
     all_comment_ids = [c.id for c in post.comments]
     comment_att_map = load_attachments_map(db, "comment", all_comment_ids)
+    bookmarked_ids, poll_counts_map, user_poll_votes_map = load_post_viewer_context(
+        db, [post], auth.user_id
+    )
     return {
         "post": _serialize_post(
             post,
             auth.user_id,
             post_attachments=post_att_map.get(post.id, []),
             comment_attachments_map=comment_att_map,
+            bookmarked_post_ids=bookmarked_ids,
+            poll_counts_map=poll_counts_map,
+            user_poll_votes_map=user_poll_votes_map,
         )
     }
 
@@ -1175,7 +1250,7 @@ def _post_target_rooms(post: Post) -> list[str]:
 
 
 @router.post("", status_code=status.HTTP_201_CREATED, dependencies=[Depends(content_write_rate_limiter)])
-async def create_post(
+def create_post(
     body: CreatePostRequest,
     request: Request,
     auth: AuthPayload = Depends(get_current_user),
@@ -1262,7 +1337,7 @@ async def create_post(
     serialized_attachments = [serialize_media_asset(a) for a in claimed_assets]
     if post.moderationStatus == ModerationStatus.PUBLISHED:
         author = None if post.isAnonymous else (getattr(request.state, "current_user", None) or db.get(User, auth.user_id))
-        await emit_realtime_event(
+        emit_realtime_sync(
             "post:created",
             {"post": _serialize_new_post(post, author, community_name, serialized_attachments)},
             rooms=_post_target_rooms(post),
@@ -1317,7 +1392,7 @@ def toggle_archive_post(
 
 
 @router.patch("/{post_id}", dependencies=[Depends(content_write_rate_limiter)])
-async def edit_post(
+def edit_post(
     post_id: str,
     body: EditPostRequest,
     auth: AuthPayload = Depends(get_current_user),
@@ -1345,7 +1420,7 @@ async def edit_post(
 
     rooms = _post_target_rooms(existing)
     if existing.moderationStatus == ModerationStatus.PUBLISHED:
-        await emit_realtime_event(
+        emit_realtime_sync(
             "post:updated",
             {
                 "id": existing.id,
@@ -1356,7 +1431,7 @@ async def edit_post(
             rooms=rooms,
         )
     else:
-        await emit_realtime_event("post:deleted", {"id": existing.id}, rooms=rooms)
+        emit_realtime_sync("post:deleted", {"id": existing.id}, rooms=rooms)
 
     return {
         "post": {
@@ -1369,7 +1444,7 @@ async def edit_post(
 
 
 @router.delete("/{post_id}")
-async def delete_post(
+def delete_post(
     post_id: str,
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -1390,12 +1465,12 @@ async def delete_post(
             cleanup_ids.append(aid)
     db.commit()
     execute_media_cleanup(db, cleanup_ids)
-    await emit_realtime_event("post:deleted", {"id": post_id}, rooms=target_rooms)
+    emit_realtime_sync("post:deleted", {"id": post_id}, rooms=target_rooms)
     return {"ok": True}
 
 
 @router.post("/{post_id}/comments", status_code=status.HTTP_201_CREATED, dependencies=[Depends(content_write_rate_limiter)])
-async def create_comment(
+def create_comment(
     post_id: str,
     body: CreateCommentRequest,
     request: Request,
@@ -1458,7 +1533,7 @@ async def create_comment(
             u = getattr(request.state, "current_user", None) or db.query(User).filter(User.id == auth.user_id).first()
             if u is not None:
                 author_obj = _public_author(u)
-        await emit_realtime_event(
+        emit_realtime_sync(
             "comment:created",
             {
                 "postId": post.id,
@@ -1490,7 +1565,7 @@ async def create_comment(
 
 
 @router.delete("/{post_id}/comments/{comment_id}")
-async def delete_comment(
+def delete_comment(
     post_id: str,
     comment_id: str,
     auth: AuthPayload = Depends(get_current_user),
@@ -1526,7 +1601,7 @@ async def delete_comment(
     cleanup_ids = prepare_media_cleanup_by_ids(db, released_ids)
     db.commit()
     execute_media_cleanup(db, cleanup_ids)
-    await emit_realtime_event(
+    emit_realtime_sync(
         "comment:deleted",
         {"postId": post.id, "commentId": comment_id},
         rooms=_post_target_rooms(post),
@@ -1535,7 +1610,7 @@ async def delete_comment(
 
 
 @router.post("/{post_id}/react")
-async def react_to_post(
+def react_to_post(
     post_id: str,
     body: ReactRequest,
     auth: AuthPayload = Depends(get_current_user),
@@ -1578,7 +1653,7 @@ async def react_to_post(
         .all()
     )
     counts = {rtype: int(cnt) for rtype, cnt in counts_rows}
-    await emit_realtime_event(
+    emit_realtime_sync(
         "reaction:updated",
         {"postId": post.id, "reactions": counts, "likes": sum(counts.values())},
         rooms=_post_target_rooms(post),
@@ -1587,7 +1662,7 @@ async def react_to_post(
 
 
 @router.post("/{post_id}/report", status_code=status.HTTP_201_CREATED, dependencies=[Depends(report_rate_limiter)])
-async def report_post(
+def report_post(
     post_id: str,
     body: ReportRequest,
     auth: AuthPayload = Depends(get_current_user),
@@ -1622,7 +1697,7 @@ async def report_post(
     recipient_ids = notify_staff_on_new_report(db, report)
     db.commit()
     db.refresh(report)
-    await emit_report_notifications(report, recipient_ids)
+    emit_report_notifications_sync(report, recipient_ids)
 
     return {"report": {"id": report.id, "status": report.status.value}}
 
@@ -1666,7 +1741,7 @@ def vote_poll(
 
 
 @router.post("/{post_id}/comments/{comment_id}/like")
-async def toggle_comment_like(
+def toggle_comment_like(
     post_id: str,
     comment_id: str,
     auth: AuthPayload = Depends(get_current_user),
@@ -1703,7 +1778,7 @@ async def toggle_comment_like(
             liked = True
 
     total = db.query(CommentLike).filter(CommentLike.commentId == comment.id).count()
-    await emit_realtime_event(
+    emit_realtime_sync(
         "comment:liked",
         {"postId": post.id, "commentId": comment.id, "likes": total},
         rooms=_post_target_rooms(post),

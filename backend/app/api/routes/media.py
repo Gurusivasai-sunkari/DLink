@@ -52,7 +52,7 @@ router = APIRouter(prefix="/api/media", tags=["Media"])
 # /complete downloads and decodes the image (CPU + memory heavy), so it is rate limited too.
 # Separate instance so presign + complete do not halve each other's budget.
 complete_rate_limiter = SlidingWindowRateLimiter(
-    30, 900, "Upload verification rate limit exceeded. Please wait before trying again."
+    30, 900, "Upload verification rate limit exceeded. Please wait before trying again.", prefer_user=True
 )
 
 # Roles that may remove other people's media (previously: every non-student role).
@@ -214,66 +214,78 @@ async def complete_media_upload(
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    asset = db.query(MediaAsset).filter(MediaAsset.id == media_id).first()
-    # Someone else's upload looks exactly like a missing one (404, not 403), so media ids
-    # cannot be probed.
-    if asset is None or asset.status == MediaStatus.DELETED or asset.ownerId != auth.user_id:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Media upload record not found.",
-        )
+    def _prepare_completion():
+        asset = db.query(MediaAsset).filter(MediaAsset.id == media_id).first()
+        # Someone else's upload looks exactly like a missing one (404, not 403), so media ids
+        # cannot be probed.
+        if asset is None or asset.status == MediaStatus.DELETED or asset.ownerId != auth.user_id:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Media upload record not found.",
+            )
 
-    visibility = visibility_for_purpose(asset.purpose)
-    if asset.status == MediaStatus.VERIFIED:
-        return {
-            "media": {
-                "id": asset.id,
-                "status": asset.status.value,
-                "publicUrl": asset.publicUrl if visibility == "public" else None,
-                "accessUrl": f"/api/media/{asset.id}/access" if visibility == "private" else None,
-                "objectKey": asset.objectKey,
-                "variants": (
-                    {"width": asset.variantsJson.get("width"), "height": asset.variantsJson.get("height")}
-                    if visibility == "private" and isinstance(asset.variantsJson, dict)
-                    else asset.variantsJson
-                ),
-            }
-        }
+        visibility = visibility_for_purpose(asset.purpose)
+        if asset.status == MediaStatus.VERIFIED:
+            return (
+                {
+                    "media": {
+                        "id": asset.id,
+                        "status": asset.status.value,
+                        "publicUrl": asset.publicUrl if visibility == "public" else None,
+                        "accessUrl": f"/api/media/{asset.id}/access" if visibility == "private" else None,
+                        "objectKey": asset.objectKey,
+                        "variants": (
+                            {"width": asset.variantsJson.get("width"), "height": asset.variantsJson.get("height")}
+                            if visibility == "private" and isinstance(asset.variantsJson, dict)
+                            else asset.variantsJson
+                        ),
+                    }
+                },
+                None,
+            )
 
-    expires_at = asset.expiresAt
-    if expires_at.tzinfo is None:
-        expires_at = expires_at.replace(tzinfo=timezone.utc)
-    if expires_at < datetime.now(timezone.utc):
-        raise HTTPException(
-            status_code=status.HTTP_410_GONE,
-            detail="Upload URL has expired. Request a new upload URL.",
-        )
+        expires_at = asset.expiresAt
+        if expires_at.tzinfo is None:
+            expires_at = expires_at.replace(tzinfo=timezone.utc)
+        if expires_at < datetime.now(timezone.utc):
+            raise HTTPException(
+                status_code=status.HTTP_410_GONE,
+                detail="Upload URL has expired. Request a new upload URL.",
+            )
 
-    storage = get_media_storage(visibility)
-    try:
-        meta = storage.get_metadata(asset.objectKey)
-    except StorageNotConfiguredError:
-        logger.exception("Storage not configured while reading object metadata")
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Media storage is temporarily unavailable.",
-        )
+        storage = get_media_storage(visibility)
+        try:
+            meta = storage.get_metadata(asset.objectKey)
+        except StorageNotConfiguredError:
+            logger.exception("Storage not configured while reading object metadata")
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Media storage is temporarily unavailable.",
+            )
 
-    if meta is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Uploaded object not found in storage.",
-        )
+        if meta is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Uploaded object not found in storage.",
+            )
 
-    rule = ALLOWED_MEDIA_RULES.get(asset.mimeType)
-    max_bytes = int(rule["max_bytes"]) if rule else 0  # type: ignore[arg-type]
-    if rule is None or meta.content_length <= 0 or meta.content_length > max_bytes:
-        _reject_upload(db, storage, asset, "Uploaded file size is invalid.")
+        rule = ALLOWED_MEDIA_RULES.get(asset.mimeType)
+        max_bytes = int(rule["max_bytes"]) if rule else 0  # type: ignore[arg-type]
+        if rule is None or meta.content_length <= 0 or meta.content_length > max_bytes:
+            _reject_upload(db, storage, asset, "Uploaded file size is invalid.")
 
-    if not validate_magic_bytes(meta.header_bytes, asset.mimeType):
-        _reject_upload(
-            db, storage, asset, "Uploaded file content does not match the declared MIME type."
-        )
+        if not validate_magic_bytes(meta.header_bytes, asset.mimeType):
+            _reject_upload(
+                db, storage, asset, "Uploaded file content does not match the declared MIME type."
+            )
+
+        return (None, (asset, visibility, storage, max_bytes, meta.content_length))
+
+    early_response, prepared = await anyio.to_thread.run_sync(_prepare_completion)
+    if early_response is not None:
+        return early_response
+    assert prepared is not None
+    asset, visibility, storage, max_bytes, content_length = prepared
 
     variants_json = None
     if asset.mimeType.startswith("image/"):
@@ -308,37 +320,40 @@ async def complete_media_upload(
             except Exception:
                 # Never echo library/exception text to the client (paths, library versions, etc.).
                 logger.exception("Image processing failed for %s", asset.objectKey)
-                _reject_upload(
+                await anyio.to_thread.run_sync(
+                    _reject_upload,
                     db,
                     storage,
                     asset,
                     "Image could not be processed. It may be corrupted or too large.",
                 )
 
-    public_url = storage.generate_access_url(asset.objectKey, 3600) if visibility == "public" else None
-    asset.status = MediaStatus.VERIFIED
-    asset.sizeBytes = meta.content_length
-    asset.publicUrl = public_url
-    asset.variantsJson = variants_json
-    db.commit()
-    db.refresh(asset)
-
-    return {
-        "media": {
-            "id": asset.id,
-            "status": asset.status.value,
-            "mediaKind": asset.mediaKind,
-            "durationSeconds": asset.durationSeconds,
-            "publicUrl": asset.publicUrl if visibility == "public" else None,
-            "accessUrl": f"/api/media/{asset.id}/access" if visibility == "private" else None,
-            "objectKey": asset.objectKey,
-            "variants": (
-                {"width": variants_json.get("width"), "height": variants_json.get("height")}
-                if visibility == "private" and isinstance(variants_json, dict)
-                else asset.variantsJson
-            ),
+    def _finalize_completion():
+        public_url = storage.generate_access_url(asset.objectKey, 3600) if visibility == "public" else None
+        asset.status = MediaStatus.VERIFIED
+        asset.sizeBytes = content_length
+        asset.publicUrl = public_url
+        asset.variantsJson = variants_json
+        db.commit()
+        db.refresh(asset)
+        return {
+            "media": {
+                "id": asset.id,
+                "status": asset.status.value,
+                "mediaKind": asset.mediaKind,
+                "durationSeconds": asset.durationSeconds,
+                "publicUrl": asset.publicUrl if visibility == "public" else None,
+                "accessUrl": f"/api/media/{asset.id}/access" if visibility == "private" else None,
+                "objectKey": asset.objectKey,
+                "variants": (
+                    {"width": variants_json.get("width"), "height": variants_json.get("height")}
+                    if visibility == "private" and isinstance(variants_json, dict)
+                    else asset.variantsJson
+                ),
+            }
         }
-    }
+
+    return await anyio.to_thread.run_sync(_finalize_completion)
 
 
 @router.get("/{media_id}/access")

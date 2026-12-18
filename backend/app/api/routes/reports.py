@@ -18,7 +18,7 @@ from app.models import (
 from app.security.jwt import AuthPayload
 from app.security.rbac import get_current_user
 from app.security.sanitize import clean_text, require_text
-from app.services.notifications import emit_report_notifications, notify_staff_on_new_report
+from app.services.notifications import emit_report_notifications_sync, notify_staff_on_new_report
 
 router = APIRouter(prefix="/api/reports", tags=["Reports"])
 
@@ -31,7 +31,7 @@ class CreateUnifiedReportRequest(BaseModel):
 
 
 @router.post("", status_code=status.HTTP_201_CREATED, dependencies=[Depends(report_rate_limiter)])
-async def create_report(
+def create_report(
     body: CreateUnifiedReportRequest,
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -105,7 +105,7 @@ async def create_report(
     )
     db.commit()
     db.refresh(report)
-    await emit_report_notifications(report, recipient_ids)
+    emit_report_notifications_sync(report, recipient_ids)
     return {
         "report": {
             "id": report.id,

@@ -7,7 +7,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
 from app.database.session import get_db
-from app.integrations.realtime.socketio_server import emit_realtime_event
+from app.integrations.realtime.socketio_server import emit_realtime_sync
 from app.middleware.rate_limit import content_write_rate_limiter
 from app.models import (
     CampusBattle,
@@ -237,7 +237,7 @@ def get_qotd(
 
 
 @router.post("/qotd/responses", status_code=status.HTTP_201_CREATED, dependencies=[Depends(content_write_rate_limiter)])
-async def submit_qotd_response(
+def submit_qotd_response(
     body: QotdResponseRequest,
     request: Request,
     auth: AuthPayload = Depends(get_current_user),
@@ -274,7 +274,7 @@ async def submit_qotd_response(
         "createdAt": resp.createdAt.isoformat(),
     }
     if resp.moderationStatus == ModerationStatus.PUBLISHED:
-        await emit_realtime_event(
+        emit_realtime_sync(
             "fun_zone:response_created",
             {"questionId": q.id, "response": {**payload, "isOwn": False}},
             rooms=["campus:global", "role:admin"],
@@ -287,7 +287,7 @@ async def submit_qotd_response(
 
 
 @router.delete("/qotd/responses/{response_id}")
-async def delete_qotd_response(
+def delete_qotd_response(
     response_id: str,
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -310,7 +310,7 @@ async def delete_qotd_response(
     question_id = resp.questionId
     db.delete(resp)
     db.commit()
-    await emit_realtime_event(
+    emit_realtime_sync(
         "fun_zone:response_deleted",
         {"id": response_id, "questionId": question_id},
         rooms=["campus:global", "role:admin"],
@@ -319,7 +319,7 @@ async def delete_qotd_response(
 
 
 @router.post("/qotd/suggest", status_code=status.HTTP_201_CREATED, dependencies=[Depends(content_write_rate_limiter)])
-async def suggest_qotd(
+def suggest_qotd(
     body: SuggestQotdRequest,
     request: Request,
     auth: AuthPayload = Depends(get_current_user),
@@ -343,7 +343,7 @@ async def suggest_qotd(
         "responseCount": 0,
         "createdAt": q.createdAt.isoformat(),
     }
-    await emit_realtime_event(
+    emit_realtime_sync(
         "fun_zone:suggestion_created",
         {"kind": "qotd", "item": item},
         rooms=["role:admin"],
@@ -531,7 +531,7 @@ def list_battles(
 
 
 @router.post("/battles/suggest", status_code=status.HTTP_201_CREATED, dependencies=[Depends(content_write_rate_limiter)])
-async def suggest_battle(
+def suggest_battle(
     body: SuggestBattleRequest,
     request: Request,
     auth: AuthPayload = Depends(get_current_user),
@@ -561,7 +561,7 @@ async def suggest_battle(
         "myVote": None,
         "createdAt": b.createdAt.isoformat(),
     }
-    await emit_realtime_event(
+    emit_realtime_sync(
         "fun_zone:suggestion_created",
         {
             "kind": "battle",
@@ -576,7 +576,7 @@ async def suggest_battle(
 
 
 @router.post("/battles/{battle_id}/vote")
-async def vote_battle(
+def vote_battle(
     battle_id: str,
     body: VoteBattleRequest,
     auth: AuthPayload = Depends(get_current_user),
@@ -619,7 +619,7 @@ async def vote_battle(
         counts["right"],
         body.side,
     )
-    await emit_realtime_event(
+    emit_realtime_sync(
         "fun_zone:battle_voted",
         {
             "id": battle.id,

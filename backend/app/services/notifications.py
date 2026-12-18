@@ -1,6 +1,6 @@
 from sqlalchemy.orm import Session
 
-from app.integrations.realtime.socketio_server import sio
+from app.integrations.realtime.socketio_server import run_async_from_thread, sio
 from app.models import Notification, Report, User, UserRole
 
 
@@ -45,3 +45,8 @@ async def emit_report_notifications(report: Report, recipient_ids: list[str]) ->
     }
     for uid in recipient_ids:
         await sio.emit("admin:report_created", payload, room=f"user:{uid}")
+
+
+def emit_report_notifications_sync(report: Report, recipient_ids: list[str]) -> None:
+    """Thread-safe wrapper for def FastAPI routes to emit admin report notifications."""
+    run_async_from_thread(emit_report_notifications, report, recipient_ids)

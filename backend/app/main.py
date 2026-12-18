@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 import time
@@ -13,8 +14,12 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.api.routes import admin, auth, communities, events, fun_zone, media, posts, reports, study, users
 from app.core.config import get_settings
-from app.database.session import check_database_readiness, get_session_factory
-from app.integrations.realtime.socketio_server import sio
+from app.database.session import check_database_readiness, get_session_factory, reset_engine_cache
+from app.integrations.realtime.socketio_server import (
+    graceful_shutdown_socketio,
+    set_socketio_event_loop,
+    sio,
+)
 from app.integrations.storage.registry import get_media_storage
 from app.services.bootstrap import ensure_super_admin_bootstrap
 
@@ -22,7 +27,9 @@ logger = logging.getLogger("dlink")
 
 
 @asynccontextmanager
-async def lifespan(_app: FastAPI):
+async def lifespan(app_instance: FastAPI):
+    app_instance.state.shutting_down = False
+    set_socketio_event_loop(asyncio.get_running_loop())
     factory = get_session_factory()
     if factory is not None:
         try:
@@ -33,7 +40,16 @@ async def lifespan(_app: FastAPI):
             print(f"[bootstrap] Database not reachable yet: {type(exc).__name__}")
     else:
         print("[startup] DATABASE_URL not set; skipping database bootstrap.")
-    yield
+    try:
+        yield
+    finally:
+        app_instance.state.shutting_down = True
+        try:
+            await asyncio.wait_for(graceful_shutdown_socketio(), timeout=5.0)
+        except Exception:
+            pass
+        set_socketio_event_loop(None)
+        reset_engine_cache()
 
 
 def create_fastapi_app() -> FastAPI:
@@ -141,6 +157,25 @@ def create_fastapi_app() -> FastAPI:
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             content={"error": "Database is currently unreachable."},
         )
+
+    @app.get("/api/health/live", tags=["System"])
+    def liveness_check():
+        return {"ok": True, "service": "dlink-fastapi-backend"}
+
+    @app.get("/api/health/ready", tags=["System"])
+    def readiness_check(request: Request):
+        if getattr(request.app.state, "shutting_down", False):
+            return JSONResponse(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                content={"ok": False, "service": "dlink-fastapi-backend", "status": "shutting_down"},
+            )
+        database = check_database_readiness()
+        if database != "connected":
+            return JSONResponse(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                content={"ok": False, "service": "dlink-fastapi-backend", "database": database},
+            )
+        return {"ok": True, "service": "dlink-fastapi-backend", "database": database}
 
     @app.get("/api/health", tags=["System"])
     def health_check():
