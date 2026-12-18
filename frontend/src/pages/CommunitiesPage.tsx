@@ -18,7 +18,7 @@ import type {
   ReactionType,
   UserProfile,
 } from '../types';
-import { isAdminRole } from '../features/auth/roleAccess';
+import { isAdminRole, isModeratorRole } from '../features/auth/roleAccess';
 import { PostCard } from '../components/PostCard';
 import { apiClient, isBackendConfigured } from '../services/api';
 import { mapBackendPost } from '../services/mappers';
@@ -213,7 +213,7 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
   const [chatLoadError, setChatLoadError] = useState<string | null>(null);
   const prefersReducedMotion = useReducedMotion();
 
-  const isStaff = isAdminRole(user.role);
+  const isStaff = isAdminRole(user.role) || isModeratorRole(user.role);
 
   const setActiveChat = useCallback(
     (nextId: string | null) => {
