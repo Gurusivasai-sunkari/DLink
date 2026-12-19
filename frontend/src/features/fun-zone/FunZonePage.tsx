@@ -440,6 +440,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
   const [qotdPrompt, setQotdPrompt] = useState(
     "What's one unwritten campus rule every fresher learns in Week 1?"
   );
+  const [qotdId, setQotdId] = useState<string | null>(null);
   const [qotdSuggestedBy, setQotdSuggestedBy] = useState<string>(
     isDemoMode ? 'Diya Krishnan' : 'Campus Member'
   );
@@ -566,6 +567,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
     ]).then(([qRes, mRes, bRes]) => {
       if (cancelled) return;
       if (qRes.status === 'fulfilled') {
+        setQotdId(qRes.value.question?.id ?? null);
         setQotdPrompt(qRes.value.question.prompt);
         const maybeSuggester = (qRes.value.question as { suggestedBy?: string })
           .suggestedBy;
@@ -619,10 +621,34 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
         suggestedBy?: string;
         isActive?: boolean;
       };
+      replacement?: { id: string; prompt: string; suggestedBy?: string };
     }>('fun_zone:item_updated', (ev) => {
       if (ev.kind === 'qotd' && ev.action === 'activated' && ev.item?.prompt) {
+        setQotdId(ev.id);
         setQotdPrompt(ev.item.prompt);
         if (ev.item.suggestedBy) setQotdSuggestedBy(ev.item.suggestedBy);
+        setQotdAnswers([]);
+        void apiClient.getQotd().then((res) => {
+          if (res.question?.id !== ev.id) return;
+          setQotdAnswers(res.responses.map((r) => ({
+            id: r.id, authorLabel: r.authorLabel, isAnonymous: r.isAnonymous,
+            isOwn: Boolean(r.isOwn), text: r.text, timestamp: 'Today',
+            reactions: { like: 0, fire: 0, laugh: 0 }, myReaction: '', replies: [],
+          })));
+        }).catch(() => {});
+      } else if (ev.kind === 'qotd' && ev.action === 'deleted' && ev.id === qotdId) {
+        setQotdId(ev.replacement?.id ?? null);
+        setQotdPrompt(ev.replacement?.prompt ?? 'Loading current question...');
+        setQotdSuggestedBy(ev.replacement?.suggestedBy ?? 'Campus Member');
+        setQotdAnswers([]);
+        void apiClient.getQotd().then((res) => {
+          if (res.question?.id !== ev.replacement?.id) return;
+          setQotdAnswers(res.responses.map((r) => ({
+            id: r.id, authorLabel: r.authorLabel, isAnonymous: r.isAnonymous,
+            isOwn: Boolean(r.isOwn), text: r.text, timestamp: 'Today',
+            reactions: { like: 0, fire: 0, laugh: 0 }, myReaction: '', replies: [],
+          })));
+        }).catch(() => {});
       } else if (ev.kind === 'battle' && ev.action === 'activated' && ev.item) {
         const b = ev.item;
         setBattles((prev) => {
@@ -699,7 +725,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
       unsubRespCreated();
       unsubRespDeleted();
     };
-  }, [hasBackend]);
+  }, [hasBackend, qotdId, setQotdAnswers]);
 
   const activeBattle = battles[0] ?? null;
 
@@ -837,7 +863,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
       if (hasBackend) {
         try {
           const res = await apiClient.submitQotdResponse(trimmed, qotdAnon);
-          setQotdAnswers((prev) => [
+          setQotdAnswers((prev) => prev.some((answer) => answer.id === res.response.id) ? prev : [
             {
               id: res.response.id,
               authorLabel: res.response.authorLabel,

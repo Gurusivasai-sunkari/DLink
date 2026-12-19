@@ -8,6 +8,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
 from app.database.session import get_db
+from app.api.routes.fun_zone import _ensure_default_qotd, _suggested_by_label
 from app.integrations.realtime.socketio_server import (
     emit_realtime_sync,
     revoke_user_sockets,
@@ -2415,6 +2416,7 @@ def delete_fun_zone_qotd(
     target = db.query(DailyQuestion).filter(DailyQuestion.id == question_id).first()
     if target is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Question not found.")
+    deleted_prompt = target.prompt
     db.delete(target)
     db.add(
         AuditLog(
@@ -2425,9 +2427,15 @@ def delete_fun_zone_qotd(
         )
     )
     db.commit()
+    replacement = _ensure_default_qotd(db, avoid_prompt=deleted_prompt)
+    replacement_payload = {
+        "id": replacement.id,
+        "prompt": replacement.prompt,
+        "suggestedBy": _suggested_by_label(bool(replacement.isAnonymous), replacement.suggestedBy),
+    }
     emit_realtime_sync(
         "fun_zone:item_updated",
-        {"kind": "qotd", "action": "deleted", "id": question_id},
+        {"kind": "qotd", "action": "deleted", "id": question_id, "replacement": replacement_payload},
         rooms=["role:admin", "campus:global"],
     )
     return {"ok": True}

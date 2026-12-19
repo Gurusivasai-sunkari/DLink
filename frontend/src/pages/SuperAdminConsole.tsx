@@ -319,6 +319,42 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
   // Real-time cross-portal synchronization for Fun Zone Queue, Hashtags, and Governance
   useEffect(() => {
     const unsubs = [
+      realtimeClient.subscribe<{ questionId: string; responseId: string }>(
+        'fun_zone:response_pending',
+        (ev) => {
+          if (!ev.questionId || !ev.responseId) return;
+          setFunZoneQotds((prev) => prev.map((q) =>
+            q.id === ev.questionId ? { ...q, responseCount: q.responseCount + 1 } : q
+          ));
+        }
+      ),
+      realtimeClient.subscribe<{ questionId: string; response: { id: string } }>(
+        'fun_zone:response_created',
+        (ev) => {
+          if (!ev.questionId || !ev.response?.id) return;
+          setFunZoneQotds((prev) => prev.map((q) =>
+            q.id === ev.questionId ? { ...q, responseCount: q.responseCount + 1 } : q
+          ));
+        }
+      ),
+      realtimeClient.subscribe<{ questionId: string; id: string }>(
+        'fun_zone:response_deleted',
+        (ev) => {
+          if (!ev.questionId || !ev.id) return;
+          setFunZoneQotds((prev) => prev.map((q) =>
+            q.id === ev.questionId ? { ...q, responseCount: Math.max(0, q.responseCount - 1) } : q
+          ));
+        }
+      ),
+      realtimeClient.subscribe<{
+        id: string; left: { votes: number }; right: { votes: number }; totalVotes: number;
+      }>('fun_zone:battle_voted', (ev) => {
+        if (!ev.id) return;
+        setFunZoneBattles((prev) => prev.map((b) => b.id === ev.id
+          ? { ...b, leftVotes: ev.left.votes, rightVotes: ev.right.votes, totalVotes: ev.totalVotes }
+          : b
+        ));
+      }),
       realtimeClient.subscribe<{ kind: 'qotd' | 'battle'; item: any }>(
         'fun_zone:suggestion_created',
         (ev) => {

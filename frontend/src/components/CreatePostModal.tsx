@@ -21,6 +21,7 @@ import { cn } from '../utils/cn';
 import { apiClient, isBackendConfigured } from '../services/api';
 import { authStorage } from '../features/auth/mockAuth';
 import { compressImageToWebP, IMAGE_COMPRESS_PRESETS } from '../utils/imageCompress';
+import { realtimeClient } from '../services/realtime';
 
 const CATEGORIES: { id: PostCategory; label: string }[] = [
   { id: 'opinion', label: 'Opinion' },
@@ -104,12 +105,6 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
     setUploadError(null);
     setFormError(null);
 
-    if (isBackendConfigured() && authStorage.getToken()) {
-      apiClient
-        .listOfficialHashtags()
-        .then((res) => setOfficialHashtags(res.hashtags || []))
-        .catch(() => setOfficialHashtags([]));
-    }
   }, [
     open,
     initialCategory,
@@ -117,6 +112,41 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
     initialCommunityId,
     user.defaultAnonymous,
   ]);
+
+  React.useEffect(() => {
+    if (!open || !isBackendConfigured() || !authStorage.getToken()) return;
+    let active = true;
+    let requestVersion = 0;
+    const refresh = () => {
+      const version = ++requestVersion;
+      void apiClient.listOfficialHashtags()
+        .then((res) => {
+          if (active && version === requestVersion) {
+            setOfficialHashtags(res.hashtags || []);
+          }
+        })
+        .catch(() => {});
+    };
+    const unsubscribe = realtimeClient.subscribe<{
+      action: 'created' | 'updated'; hashtag: OfficialHashtag;
+    }>('hashtag:updated', (ev) => {
+      const tag = ev.hashtag;
+      if (!tag?.id) return;
+      setOfficialHashtags((prev) => {
+        const rest = prev.filter((item) => item.id !== tag.id);
+        return tag.isOfficial && tag.status === 'ACTIVE'
+          ? [...rest, tag].sort((a, b) => a.displayName.localeCompare(b.displayName))
+          : rest;
+      });
+      refresh();
+    });
+    refresh();
+    return () => {
+      active = false;
+      requestVersion += 1;
+      unsubscribe();
+    };
+  }, [open]);
 
   const isConfession = category === 'confession';
   const joinedCommunities = communities.filter((c) => c.isJoined || c.id === initialCommunityId);

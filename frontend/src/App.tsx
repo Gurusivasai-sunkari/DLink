@@ -69,7 +69,6 @@ import {
   mapBackendUser,
 } from './services/mappers';
 import { AppLayout } from './layouts/AppLayout';
-import { CreatePostModal } from './components/CreatePostModal';
 import { ReportModal } from './components/ReportModal';
 import { ShareSheetModal } from './components/ShareSheetModal';
 import { ToastBanner, type ToastMessage } from './components/Toast';
@@ -79,6 +78,9 @@ import { type FeedFilter } from './pages/HomePage';
 import { sharePost, type SharePayload } from './utils/share';
 
 const HomePage = lazy(() => import('./pages/HomePage').then((m) => ({ default: m.HomePage })));
+const CreatePostModal = lazy(() =>
+  import('./components/CreatePostModal').then((m) => ({ default: m.CreatePostModal }))
+);
 const LandingPage = lazy(() => import('./pages/LandingPage').then((m) => ({ default: m.LandingPage })));
 const CommunitiesPage = lazy(() =>
   import('./pages/CommunitiesPage').then((m) => ({ default: m.CommunitiesPage }))
@@ -820,15 +822,6 @@ export function App() {
       realtimeClient.subscribe<{ post: any }>('post:created', (ev) => {
         if (!isMountedRef.current || !ev?.post?.id) return;
         const mapped = mapBackendPost(ev.post, currentUserIdRef.current);
-        if (
-          feedFilterRef.current === 'for_you' &&
-          mapped.author?.id !== currentUserIdRef.current
-        ) {
-          setPendingFeedPosts((prev) =>
-            prev.some((p) => p.id === mapped.id) ? prev : [mapped, ...prev]
-          );
-          return;
-        }
         setPosts((prev) => {
           if (prev.some((p) => p.id === mapped.id)) return prev;
           return [mapped, ...prev];
@@ -1562,8 +1555,8 @@ export function App() {
         .getMe()
         .then((res) => {
           if (cancelled || epoch !== sessionEpoch.current) return;
-          applyRestoredRoute();
           startSession(token, mapBackendUser(res.user), speculativePostsPromise);
+          applyRestoredRoute();
         })
         .catch((err) => {
           if (cancelled || epoch !== sessionEpoch.current) return;
@@ -4358,17 +4351,21 @@ export function App() {
         )}
       </Suspense>
 
-      <CreatePostModal
-        open={createOpen}
-        onClose={() => setCreateOpen(false)}
-        user={user}
-        communities={communities}
-        initialCategory={composerPreset.category}
-        initialAnonymous={composerPreset.anonymous}
-        initialWithPoll={composerPreset.withPoll}
-        initialCommunityId={composerPreset.communityId}
-        onPublish={handlePublishPost}
-      />
+      {createOpen && (
+        <Suspense fallback={null}>
+          <CreatePostModal
+            open
+            onClose={() => setCreateOpen(false)}
+            user={user}
+            communities={communities}
+            initialCategory={composerPreset.category}
+            initialAnonymous={composerPreset.anonymous}
+            initialWithPoll={composerPreset.withPoll}
+            initialCommunityId={composerPreset.communityId}
+            onPublish={handlePublishPost}
+          />
+        </Suspense>
+      )}
 
       <ReportModal
         post={reportTarget}

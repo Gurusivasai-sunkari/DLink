@@ -115,7 +115,7 @@ def _suggested_by_label(is_anonymous: bool, suggester: User | None) -> str:
     return suggester.displayName if suggester else "Campus Member"
 
 
-def _ensure_default_qotd(db: Session) -> DailyQuestion:
+def _ensure_default_qotd(db: Session, avoid_prompt: str | None = None) -> DailyQuestion:
     q = (
         db.query(DailyQuestion)
         .options(selectinload(DailyQuestion.suggestedBy))
@@ -124,8 +124,10 @@ def _ensure_default_qotd(db: Session) -> DailyQuestion:
         .first()
     )
     if q is None:
+        default_prompt = "If you could add one hidden feature to SRM AP overnight, what would it be?"
+        alternate_prompt = "What is one campus tradition you would start at SRM AP?"
         q = DailyQuestion(
-            prompt="If you could add one hidden feature to SRM AP overnight, what would it be?",
+            prompt=alternate_prompt if avoid_prompt == default_prompt else default_prompt,
             isActive=True,
         )
         db.add(q)
@@ -278,6 +280,12 @@ def submit_qotd_response(
             "fun_zone:response_created",
             {"questionId": q.id, "response": {**payload, "isOwn": False}},
             rooms=["campus:global", "role:admin"],
+        )
+    else:
+        emit_realtime_sync(
+            "fun_zone:response_pending",
+            {"questionId": q.id, "responseId": resp.id},
+            rooms=["role:admin"],
         )
 
     return {

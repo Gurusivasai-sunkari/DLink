@@ -8,6 +8,7 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 import socketio
@@ -19,6 +20,38 @@ from app.database.session import Base, get_db
 from app.main import app as asgi_app, fastapi_app
 from app.models import Community, CommunityCategory, CommunityMember, User, UserRole
 from app.security.jwt import sign_auth_token
+
+
+@pytest.mark.anyio
+async def test_overlapping_realtime_rooms_deliver_once_per_socket(monkeypatch):
+    import app.integrations.realtime.socketio_server as sio_mod
+
+    participants = {
+        "campus:global": [("student-sid", "student-eio"), ("admin-sid", "admin-eio")],
+        "role:admin": [("admin-sid", "admin-eio")],
+    }
+    monkeypatch.setattr(
+        sio_mod.sio.manager,
+        "get_participants",
+        lambda namespace, room: iter(participants.get(room, [])),
+    )
+    emitted = AsyncMock()
+    monkeypatch.setattr(sio_mod.sio, "emit", emitted)
+
+    await sio_mod.emit_realtime_event(
+        "fun_zone:response_created", {"response": {"id": "one"}},
+        rooms=["campus:global", "role:admin"],
+    )
+
+    assert emitted.await_count == 1
+    assert emitted.await_args.kwargs["room"] == "campus:global"
+
+    emitted.reset_mock()
+    await sio_mod.emit_realtime_event(
+        "example", {}, rooms=["role:admin", "campus:global"],
+    )
+    assert emitted.await_count == 2
+    assert emitted.await_args_list[1].kwargs["skip_sid"] == ["admin-sid"]
 
 
 def _free_port() -> int:

@@ -3,7 +3,7 @@ import re
 import secrets
 from datetime import date, datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
@@ -11,7 +11,10 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.database.session import get_db
-from app.integrations.authentication.google_oauth import verify_google_id_token
+from app.integrations.authentication.google_oauth import (
+    google_verification_failure_category,
+    verify_google_id_token,
+)
 from app.middleware.rate_limit import auth_rate_limiter
 from app.models import User, UserRole
 from app.security.jwt import AuthPayload, sign_auth_token
@@ -162,7 +165,7 @@ def google_sign_in(body: GoogleSignInRequest, db: Session = Depends(get_db)):
         identity = verify_google_id_token(body.idToken)
     except RuntimeError:
         # Configuration problems (missing client id etc.) must not be echoed to clients.
-        logger.exception("Google sign-in is misconfigured")
+        logger.warning("Google token verification failed: category=configuration_error")
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Sign-in is temporarily unavailable.",
@@ -170,7 +173,10 @@ def google_sign_in(body: GoogleSignInRequest, db: Session = Depends(get_db)):
     except PermissionError as exc:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc))
     except Exception as exc:
-        logger.warning("Google token verification failed: %s", type(exc).__name__)
+        logger.warning(
+            "Google token verification failed: category=%s",
+            google_verification_failure_category(exc),
+        )
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Google token verification failed.",
@@ -375,12 +381,8 @@ def change_admin_password(
 
 
 @router.get("/me")
-def get_me(auth: AuthPayload = Depends(get_current_user_allow_suspended), db: Session = Depends(get_db)):
-    user = db.query(User).filter(User.id == auth.user_id).first()
-    if user is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found.")
-
-    return {"user": _serialize_self_user(user)}
+def get_me(request: Request, _auth: AuthPayload = Depends(get_current_user_allow_suspended)):
+    return {"user": _serialize_self_user(request.state.current_user)}
 
 
 @router.post("/logout")

@@ -182,9 +182,19 @@ async def emit_realtime_event(
     rooms: list[str] | tuple[str, ...],
 ) -> None:
     """Emit a Socket.IO event to one or more authorized rooms after DB commit."""
+    delivered: set[str] = set()
     for room in rooms:
-        if room:
-            await sio.emit(event, payload, room=room)
+        if not room:
+            continue
+        participants = {sid for sid, _ in sio.manager.get_participants("/", room)}
+        if not participants.difference(delivered):
+            continue
+        duplicates = participants.intersection(delivered)
+        await sio.emit(
+            event, payload, room=room,
+            skip_sid=list(duplicates) if duplicates else None,
+        )
+        delivered.update(participants)
 
 
 def emit_realtime_sync(

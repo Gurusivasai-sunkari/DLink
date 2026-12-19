@@ -3,7 +3,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.database.session import get_db
 from app.integrations.realtime.socketio_server import emit_realtime_sync
@@ -65,8 +65,8 @@ def list_doubts(
     db: Session = Depends(get_db),
 ):
     q = db.query(StudyDoubt).options(
-        selectinload(StudyDoubt.author),
-        selectinload(StudyDoubt.answers).selectinload(DoubtAnswer.author),
+        joinedload(StudyDoubt.author),
+        selectinload(StudyDoubt.answers).joinedload(DoubtAnswer.author),
     )
     if department and department != "All":
         q = q.filter(StudyDoubt.department == department)
