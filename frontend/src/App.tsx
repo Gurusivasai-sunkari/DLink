@@ -540,7 +540,16 @@ export function App() {
   const [reportTarget, setReportTarget] = useState<CommunityPost | null>(null);
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const [backendLoading, setBackendLoading] = useState(false);
+  const [communitiesLoading, setCommunitiesLoading] = useState(false);
   const [backendError, setBackendError] = useState<string | null>(null);
+  const optimisticSeqRef = useRef(0);
+  const chatHistoryInFlightRef = useRef<Map<string, Promise<void>>>(new Map());
+  const sectionLoadStateRef = useRef<{
+    communities: 'idle' | 'loading' | 'loaded';
+    study: 'idle' | 'loading' | 'loaded';
+    funZone: 'idle' | 'loading' | 'loaded';
+    admin: 'idle' | 'loading' | 'loaded';
+  }>({ communities: 'idle', study: 'idle', funZone: 'idle', admin: 'idle' });
   const [realtimeError, setRealtimeError] = useState<string | null>(null);
   const isMountedRef = useRef(true);
   const currentUserIdRef = useRef(user.id);
@@ -570,128 +579,239 @@ export function App() {
 
   const hasBackendAuth = () => isBackendConfigured() && Boolean(authStorage.getToken());
 
-  const hydrateFromBackend = useCallback(async (activeRole: UserRole, currentUid?: string) => {
-    if (!isBackendConfigured() || !authStorage.getToken()) return;
-    const epoch = sessionEpoch.current;
-    setBackendLoading(true);
-    setBackendError(null);
-    try {
-      const [postsRes, commRes, doubtsRes, notesRes, notifRes, creativeRes] =
-        await Promise.allSettled([
-          apiClient.listPosts({ page: 1, limit: 20, filter: 'for_you' }),
-          apiClient.listCommunities(),
-          apiClient.listDoubts(),
-          apiClient.listNotes(),
-          apiClient.getNotifications(),
-          apiClient.listCreativeEntries(),
-        ]);
+  const ensureSectionData = useCallback(
+    async (section: NavSection, activeRole?: UserRole) => {
+      if (!isBackendConfigured() || !authStorage.getToken()) return;
+      const epoch = sessionEpoch.current;
+      const state = sectionLoadStateRef.current;
 
-      if (epoch !== sessionEpoch.current) return;
-      if (postsRes.status === 'fulfilled') {
-        setPosts(postsRes.value.posts.map((p) => mapBackendPost(p, currentUid)));
-        setPendingFeedPosts([]);
-        setPostsPage(1);
-        setHasMorePosts(postsRes.value.posts.length === 20);
-      } else {
-        const reason = postsRes.reason;
-        setBackendError(reason instanceof Error ? reason.message : 'Unable to load campus feed.');
-      }
-      if (commRes.status === 'fulfilled') {
-        const mappedComms = commRes.value.communities.map(mapBackendCommunity);
-        setCommunities(mappedComms);
-        const joined = mappedComms.filter((c) => c.isJoined);
-        joined.forEach((c) => realtimeClient.joinCommunity(c.id));
-        // Fetch community messages in the background without blocking primary feed loading.
-        Promise.allSettled(
-          joined.slice(0, 8).map((c) => apiClient.listCommunityMessages(c.id))
-        ).then((msgResults) => {
-          if (epoch !== sessionEpoch.current) return;
-          const loadedMsgs: CommunityMessage[] = [];
-          msgResults.forEach((r) => {
-            if (r.status === 'fulfilled') {
-              loadedMsgs.push(...r.value.messages.map(mapBackendMessage));
+      if (section === 'communities' || section === 'search') {
+        if (state.communities === 'idle') {
+          state.communities = 'loading';
+          setCommunitiesLoading(true);
+          try {
+            const res = await apiClient.listCommunities();
+            if (epoch !== sessionEpoch.current) return;
+            const mappedComms = res.communities.map(mapBackendCommunity);
+            setCommunities(mappedComms);
+            const joined = mappedComms.filter((c) => c.isJoined);
+            joined.forEach((c) => realtimeClient.joinCommunity(c.id));
+            const activeCid = activeChatIdRef.current;
+            if (activeCid) {
+              void loadCommunityMessages(activeCid).catch(() => undefined);
             }
-          });
-          if (loadedMsgs.length > 0) {
-            setCommunityMessages(loadedMsgs);
+            state.communities = 'loaded';
+          } catch {
+            if (epoch === sessionEpoch.current) state.communities = 'idle';
+          } finally {
+            if (epoch === sessionEpoch.current) setCommunitiesLoading(false);
+          }
+        }
+      }
+
+      if (section === 'study-hub' || section === 'saved' || section === 'search') {
+        if (state.study === 'idle') {
+          state.study = 'loading';
+          const [doubtsRes, notesRes] = await Promise.allSettled([
+            apiClient.listDoubts(),
+            apiClient.listNotes(),
+          ]);
+          if (epoch !== sessionEpoch.current) return;
+          if (doubtsRes.status === 'fulfilled') {
+            setDoubts(doubtsRes.value.doubts.map(mapBackendDoubt));
+          }
+          if (notesRes.status === 'fulfilled') {
+            setNotes(notesRes.value.notes.map(mapBackendNote));
+          }
+          state.study =
+            doubtsRes.status === 'fulfilled' || notesRes.status === 'fulfilled'
+              ? 'loaded'
+              : 'idle';
+        }
+      }
+
+      if (section === 'fun-zone') {
+        if (state.funZone === 'idle') {
+          state.funZone = 'loading';
+          try {
+            const creativeRes = await apiClient.listCreativeEntries();
+            if (epoch !== sessionEpoch.current) return;
+            setOpenMic(creativeRes.entries.map(mapBackendOpenMic));
+            state.funZone = 'loaded';
+          } catch {
+            if (epoch === sessionEpoch.current) state.funZone = 'idle';
+          }
+        }
+      }
+
+      if (section === 'admin') {
+        const effectiveRole = activeRole ?? roleRef.current;
+        if (isAdminRole(effectiveRole) && state.admin === 'idle') {
+          state.admin = 'loading';
+          const isSuper = effectiveRole === 'super_admin';
+          const [studentsRes, reportsRes, dictRes, appealsRes, logsRes, queueRes] =
+            await Promise.allSettled([
+              apiClient.listStudents(),
+              apiClient.listReports(),
+              isSuper ? apiClient.listDictionary() : Promise.resolve({ keywords: [] }),
+              apiClient.listAppeals(),
+              isSuper ? apiClient.listAuditLogs() : Promise.resolve({ logs: [] }),
+              apiClient.getModerationQueue(),
+            ]);
+          if (epoch !== sessionEpoch.current) return;
+          if (studentsRes.status === 'fulfilled') {
+            setStudentDirectory(studentsRes.value.students.map(mapBackendUser));
+          }
+          if (reportsRes.status === 'fulfilled') {
+            setReports(reportsRes.value.reports.map(mapBackendReport));
+          }
+          if (dictRes.status === 'fulfilled') {
+            setKeywords(dictRes.value.keywords.map(mapBackendKeyword));
+          }
+          if (appealsRes.status === 'fulfilled') {
+            setAppeals(appealsRes.value.appeals.map(mapBackendAppeal));
+          }
+          if (logsRes.status === 'fulfilled') {
+            setAuditLogs(logsRes.value.logs.map(mapBackendAuditLog));
+          }
+          if (queueRes.status === 'fulfilled' && Array.isArray(queueRes.value.flaggedPosts)) {
+            const flaggedMapped: CommunityPost[] = queueRes.value.flaggedPosts.map((fp: any) => ({
+              id: fp.id,
+              category: 'campus_voice',
+              isAnonymous: Boolean(fp.isAnonymous),
+              realAuthorId: fp.authorId ?? undefined,
+              title: fp.title ?? undefined,
+              content: fp.content ?? '',
+              tags: [],
+              timestamp: fp.createdAt ? new Date(fp.createdAt).toLocaleString() : 'Just now',
+              createdAtMs: fp.createdAt ? Date.parse(fp.createdAt) : Date.now(),
+              likes: 0,
+              reactions: {},
+              shares: 0,
+              comments: [],
+              moderationStatus: 'pending_review',
+              moderationFlagReason: fp.moderationEvidence?.matchedWords?.join(', ') || 'Flagged for review',
+              reportedBy: [],
+            }));
+            setPosts((prev) => {
+              const existingIds = new Set(prev.map((p) => p.id));
+              const additions = flaggedMapped.filter((p) => !existingIds.has(p.id));
+              return additions.length > 0 ? [...additions, ...prev] : prev;
+            });
+          }
+          state.admin = 'loaded';
+        }
+      }
+    },
+    []
+  );
+
+  const mergeCommunityHistory = useCallback(
+    (prev: CommunityMessage[], communityId: string, mapped: CommunityMessage[]): CommunityMessage[] => {
+      const others = prev.filter((m) => m.communityId !== communityId);
+      const serverIds = new Set(mapped.map((m) => m.id));
+      const pending = prev.filter(
+        (m) => m.communityId === communityId && m.id.startsWith('msg-tmp-') && !serverIds.has(m.id)
+      );
+      const newerRealtime = prev.filter(
+        (m) =>
+          m.communityId === communityId &&
+          !m.id.startsWith('msg-tmp-') &&
+          !serverIds.has(m.id) &&
+          seenRealtimeIdsRef.current.has(m.id)
+      );
+      return [...others, ...mapped, ...newerRealtime, ...pending];
+    },
+    []
+  );
+
+  const loadCommunityMessages = useCallback(
+    (communityId: string): Promise<void> => {
+      if (!isBackendConfigured() || !authStorage.getToken()) return Promise.resolve();
+      const existing = chatHistoryInFlightRef.current.get(communityId);
+      if (existing) return existing;
+
+      const epoch = sessionEpoch.current;
+      const promise = apiClient
+        .listCommunityMessages(communityId)
+        .then((res) => {
+          if (epoch !== sessionEpoch.current || !isMountedRef.current) return;
+          const mapped = res.messages.map(mapBackendMessage);
+          setCommunityMessages((prev) => mergeCommunityHistory(prev, communityId, mapped));
+        })
+        .finally(() => {
+          if (chatHistoryInFlightRef.current.get(communityId) === promise) {
+            chatHistoryInFlightRef.current.delete(communityId);
           }
         });
-      }
-      if (doubtsRes.status === 'fulfilled') {
-        setDoubts(doubtsRes.value.doubts.map(mapBackendDoubt));
-      }
-      if (notesRes.status === 'fulfilled') {
-        setNotes(notesRes.value.notes.map(mapBackendNote));
-      }
-      if (notifRes.status === 'fulfilled') {
-        setNotifications(notifRes.value.notifications.map(mapBackendNotification));
-      }
-      if (creativeRes.status === 'fulfilled') {
-        setOpenMic(creativeRes.value.entries.map(mapBackendOpenMic));
-      }
+      chatHistoryInFlightRef.current.set(communityId, promise);
+      return promise;
+    },
+    [mergeCommunityHistory]
+  );
 
-      // Primary feed/study/fun-zone hydration complete; unblock skeletons immediately.
-      setBackendLoading(false);
-
-      if (isAdminRole(activeRole)) {
-        const isSuper = activeRole === 'super_admin';
-        const [studentsRes, reportsRes, dictRes, appealsRes, logsRes, queueRes] =
-          await Promise.allSettled([
-            apiClient.listStudents(),
-            apiClient.listReports(),
-            isSuper ? apiClient.listDictionary() : Promise.resolve({ keywords: [] }),
-            apiClient.listAppeals(),
-            isSuper ? apiClient.listAuditLogs() : Promise.resolve({ logs: [] }),
-            apiClient.getModerationQueue(),
-          ]);
-        if (epoch !== sessionEpoch.current) return;
-        if (studentsRes.status === 'fulfilled') {
-          setStudentDirectory(studentsRes.value.students.map(mapBackendUser));
-        }
-        if (reportsRes.status === 'fulfilled') {
-          setReports(reportsRes.value.reports.map(mapBackendReport));
-        }
-        if (dictRes.status === 'fulfilled') {
-          setKeywords(dictRes.value.keywords.map(mapBackendKeyword));
-        }
-        if (appealsRes.status === 'fulfilled') {
-          setAppeals(appealsRes.value.appeals.map(mapBackendAppeal));
-        }
-        if (logsRes.status === 'fulfilled') {
-          setAuditLogs(logsRes.value.logs.map(mapBackendAuditLog));
-        }
-        if (queueRes.status === 'fulfilled' && Array.isArray(queueRes.value.flaggedPosts)) {
-          const flaggedMapped: CommunityPost[] = queueRes.value.flaggedPosts.map((fp: any) => ({
-            id: fp.id,
-            category: 'campus_voice',
-            isAnonymous: Boolean(fp.isAnonymous),
-            realAuthorId: fp.authorId ?? undefined,
-            title: fp.title ?? undefined,
-            content: fp.content ?? '',
-            tags: [],
-            timestamp: fp.createdAt ? new Date(fp.createdAt).toLocaleString() : 'Just now',
-            createdAtMs: fp.createdAt ? Date.parse(fp.createdAt) : Date.now(),
-            likes: 0,
-            reactions: {},
-            shares: 0,
-            comments: [],
-            moderationStatus: 'pending_review',
-            moderationFlagReason: fp.moderationEvidence?.matchedWords?.join(', ') || 'Flagged for review',
-            reportedBy: [],
-          }));
-          setPosts((prev) => {
-            const existingIds = new Set(prev.map((p) => p.id));
-            const additions = flaggedMapped.filter((p) => !existingIds.has(p.id));
-            return additions.length > 0 ? [...additions, ...prev] : prev;
-          });
-        }
-      }
-    } catch (err) {
-      setBackendError(err instanceof Error ? err.message : 'Failed to sync with DLink backend.');
-    } finally {
-      setBackendLoading(false);
-    }
+  const handleMarkChatRead = useCallback((communityId: string) => {
+    setUnreadByCommunity((prev) => {
+      if (!prev[communityId]) return prev;
+      const next = { ...prev };
+      delete next[communityId];
+      return next;
+    });
   }, []);
+
+  const hydrateFromBackend = useCallback(
+    async (
+      activeRole: UserRole,
+      currentUid?: string,
+      preloadedPostsPromise?: ReturnType<typeof apiClient.listPosts>
+    ) => {
+      if (!isBackendConfigured() || !authStorage.getToken()) return;
+      const epoch = sessionEpoch.current;
+      feedCacheRef.current = {};
+      feedRequestSeqRef.current += 1;
+      sectionLoadStateRef.current = {
+        communities: 'idle',
+        study: 'idle',
+        funZone: 'idle',
+        admin: 'idle',
+      };
+      setBackendLoading(true);
+      setBackendError(null);
+      try {
+        const postsPromise =
+          preloadedPostsPromise ?? apiClient.listPosts({ page: 1, limit: 20, filter: 'for_you' });
+
+        // Fetch notifications in parallel without blocking Home feed readiness.
+        void apiClient
+          .getNotifications()
+          .then((notifRes) => {
+            if (epoch !== sessionEpoch.current) return;
+            setNotifications(notifRes.notifications.map(mapBackendNotification));
+          })
+          .catch(() => undefined);
+
+        const postsVal = await postsPromise;
+        if (epoch !== sessionEpoch.current) return;
+
+        setPosts(postsVal.posts.map((p) => mapBackendPost(p, currentUid)));
+        setPendingFeedPosts([]);
+        setPostsPage(1);
+        setHasMorePosts(postsVal.posts.length === 20);
+        setBackendLoading(false);
+
+        // Non-blocking background room subscription so realtime unread chat badges stay live on Home.
+        void ensureSectionData('communities', activeRole);
+        if (activeSectionRef.current !== 'home' && activeSectionRef.current !== 'communities') {
+          void ensureSectionData(activeSectionRef.current, activeRole);
+        }
+      } catch (err) {
+        if (epoch !== sessionEpoch.current) return;
+        setBackendError(err instanceof Error ? err.message : 'Unable to load campus feed.');
+        setBackendLoading(false);
+      }
+    },
+    [ensureSectionData]
+  );
 
   const hasSocketConnectedRef = useRef(false);
 
@@ -1034,15 +1154,20 @@ export function App() {
               m.text === (payload.text ?? '') &&
               Boolean(m.isAnonymous) === Boolean(payload.isAnonymous)
           );
-          const mapped = mapBackendMessage(payload);
+          const mapped = {
+            ...mapBackendMessage(payload),
+            isOwnMessage: payload.author?.id === currentUserIdRef.current,
+          };
           if (tempIdx !== -1) {
-            return prev.map((m, idx) => (idx === tempIdx ? mapped : m));
+            return prev.map((m, idx) =>
+              idx === tempIdx ? { ...mapped, isOwnMessage: m.isOwnMessage || mapped.isOwnMessage } : m
+            );
           }
           return [...prev, mapped];
         });
         if (
           activeChatIdRef.current !== payload.communityId &&
-          payload.author?.id !== user.id
+          payload.author?.id !== currentUserIdRef.current
         ) {
           setUnreadByCommunity((prev) => ({
             ...prev,
@@ -1074,22 +1199,7 @@ export function App() {
               .catch(() => undefined);
             const activeCid = activeChatIdRef.current;
             if (activeCid) {
-              void apiClient
-                .listCommunityMessages(activeCid)
-                .then((res) => {
-                  if (!isMountedRef.current) return;
-                  const mapped = res.messages.map(mapBackendMessage);
-                  setCommunityMessages((prev) => {
-                    const others = prev.filter((m) => m.communityId !== activeCid);
-                    const pending = prev.filter(
-                      (m) => m.communityId === activeCid && m.id.startsWith('msg-tmp-')
-                    );
-                    const seenIds = new Set(mapped.map((m) => m.id));
-                    const keepPending = pending.filter((p) => !seenIds.has(p.id));
-                    return [...others, ...mapped, ...keepPending];
-                  });
-                })
-                .catch(() => undefined);
+              void loadCommunityMessages(activeCid).catch(() => undefined);
             }
             // Reconcile existing feed items (reactions/comments/edits) without reshuffling For You
             const activeFeed = feedFilterRef.current;
@@ -1147,18 +1257,37 @@ export function App() {
   };
 
   // The role comes only from a server response, never from browser storage.
-  const startSession = (token: string, profile: UserProfile) => {
+  const startSession = (
+    token: string,
+    profile: UserProfile,
+    preloadedPostsPromise?: ReturnType<typeof apiClient.listPosts>
+  ) => {
     applyRole(profile.role);
     setStoredUser(profile);
     if (profile.role === 'student' && !profile.onboardingCompleted) {
+      preloadedPostsPromise?.catch(() => undefined);
       return;
     }
     connectRealtime(token);
-    hydrateFromBackend(profile.role, profile.id);
+    hydrateFromBackend(profile.role, profile.id, preloadedPostsPromise);
   };
 
   const endSession = () => {
     sessionEpoch.current += 1;
+    feedRequestSeqRef.current += 1;
+    feedCacheRef.current = {};
+    seenRealtimeIdsRef.current.clear();
+    chatHistoryInFlightRef.current.clear();
+    sectionLoadStateRef.current = {
+      communities: 'idle',
+      study: 'idle',
+      funZone: 'idle',
+      admin: 'idle',
+    };
+    setPendingFeedPosts([]);
+    setUnreadByCommunity({});
+    setActiveTagFilter(null);
+    setFeedFilter('for_you');
     passwordChangePending.current = false;
     authStorage.clearSession();
     realtimeClient.disconnect();
@@ -1419,12 +1548,22 @@ export function App() {
     };
 
     const validateSession = (attempt: number) => {
+      const canSpeculateHomePosts =
+        attempt === 0 &&
+        storedUser.id !== 'guest' &&
+        !(storedUser.role === 'student' && !storedUser.onboardingCompleted) &&
+        parseSectionFromLocation() === 'home';
+      const speculativePostsPromise = canSpeculateHomePosts
+        ? apiClient.listPosts({ page: 1, limit: 20, filter: 'for_you' })
+        : undefined;
+      speculativePostsPromise?.catch(() => undefined);
+
       apiClient
         .getMe()
         .then((res) => {
           if (cancelled || epoch !== sessionEpoch.current) return;
-          startSession(token, mapBackendUser(res.user));
           applyRestoredRoute();
+          startSession(token, mapBackendUser(res.user), speculativePostsPromise);
         })
         .catch((err) => {
           if (cancelled || epoch !== sessionEpoch.current) return;
@@ -1492,6 +1631,7 @@ export function App() {
       }
       activeSectionRef.current = targetSection;
       setActiveSection(targetSection);
+      void ensureSectionData(targetSection);
       setSubTabHint(targetSection === 'access-denied' ? undefined : subTab);
       if (targetSection !== prevSection && targetSection !== 'search') {
         setSearchQuery('');
@@ -2607,7 +2747,12 @@ export function App() {
     attachments?: import('./types').MediaAttachmentItem[]
   ) => {
     if (hasBackendAuth()) {
-      const tempId = `msg-tmp-${Date.now()}`;
+      const epoch = sessionEpoch.current;
+      const rand =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : Math.random().toString(36).slice(2, 10);
+      const tempId = `msg-tmp-${++optimisticSeqRef.current}-${rand}`;
       const optimisticMsg: CommunityMessage = {
         id: tempId,
         communityId,
@@ -2643,6 +2788,7 @@ export function App() {
           replyToId: replyTo?.id,
         })
         .then((res) => {
+          if (epoch !== sessionEpoch.current) return;
           if (res.heldForReview) {
             setCommunityMessages((prev) => prev.filter((m) => m.id !== tempId));
             showToast('Message matched restricted terms and was held for review.', 'warning');
@@ -2665,6 +2811,7 @@ export function App() {
           });
         })
         .catch((err) => {
+          if (epoch !== sessionEpoch.current) return;
           setCommunityMessages((prev) => prev.filter((m) => m.id !== tempId));
           showToast(err instanceof Error ? err.message : 'Message failed', 'warning');
         });
@@ -3292,32 +3439,17 @@ export function App() {
             posts={visiblePosts}
             communities={communities}
             messages={communityMessages}
-            isLoading={backendLoading || feedLoading}
+            isLoading={backendLoading || feedLoading || communitiesLoading}
             loadError={backendError}
             unreadByCommunity={unreadByCommunity}
             activeChatId={activeCommunityChatId}
             activeDetailId={activeCommunityDetailId}
             activeSegment={communitiesSegment}
-            onMarkChatRead={(communityId) => {
-              setUnreadByCommunity((prev) => {
-                if (!prev[communityId]) return prev;
-                const next = { ...prev };
-                delete next[communityId];
-                return next;
-              });
-            }}
+            onMarkChatRead={handleMarkChatRead}
             onActiveChatChange={handleCommunityChatChange}
             onActiveDetailChange={handleCommunityDetailChange}
             onActiveSegmentChange={handleCommunitiesSegmentChange}
-            onLoadCommunityMessages={async (communityId) => {
-              if (!hasBackendAuth()) return;
-              const res = await apiClient.listCommunityMessages(communityId);
-              const mapped = res.messages.map(mapBackendMessage);
-              setCommunityMessages((prev) => {
-                const others = prev.filter((m) => m.communityId !== communityId);
-                return [...others, ...mapped];
-              });
-            }}
+            onLoadCommunityMessages={loadCommunityMessages}
             onToggleJoinCommunity={handleToggleJoinCommunity}
             onJoinCommunity={handleJoinCommunity}
             onLeaveCommunity={handleLeaveCommunity}

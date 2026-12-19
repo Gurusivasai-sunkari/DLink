@@ -5,7 +5,7 @@ from urllib.parse import urlsplit
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field, field_validator, model_validator, model_validator
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, case, func, literal, select, union_all
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.core.config import get_settings
@@ -416,14 +416,51 @@ def _public_author(u: User | None) -> dict[str, Any] | None:
 
 def _post_load_options():
     return (
-        selectinload(Post.author),
-        selectinload(Post.community),
+        joinedload(Post.author),
+        joinedload(Post.community),
         selectinload(Post.reactions),
-        selectinload(Post.comments).selectinload(Comment.author),
-        selectinload(Post.comments).selectinload(Comment.likes),
-        selectinload(Post.comments).selectinload(Comment.replies).selectinload(Comment.author),
-        selectinload(Post.comments).selectinload(Comment.replies).selectinload(Comment.likes),
     )
+
+
+def _load_comments_for_posts(
+    db: Session,
+    post_ids: list[str],
+    current_user_id: str,
+) -> tuple[dict[str, list[Comment]], dict[str, tuple[int, bool]]]:
+    """Batch-load published comments, replies, authors, and like aggregates in 2 queries."""
+    if not post_ids:
+        return {}, {}
+    rows = (
+        db.query(Comment)
+        .options(joinedload(Comment.author))
+        .filter(
+            Comment.postId.in_(post_ids),
+            Comment.moderationStatus == ModerationStatus.PUBLISHED,
+        )
+        .order_by(Comment.createdAt.asc(), Comment.id.asc())
+        .all()
+    )
+    comments_by_post: dict[str, list[Comment]] = {}
+    comment_ids: list[str] = []
+    for c in rows:
+        comments_by_post.setdefault(c.postId, []).append(c)
+        comment_ids.append(c.id)
+
+    likes_map: dict[str, tuple[int, bool]] = {}
+    if comment_ids:
+        like_rows = (
+            db.query(
+                CommentLike.commentId,
+                func.count(CommentLike.id),
+                func.max(case((CommentLike.userId == current_user_id, 1), else_=0)),
+            )
+            .filter(CommentLike.commentId.in_(comment_ids))
+            .group_by(CommentLike.commentId)
+            .all()
+        )
+        for cid, cnt, liked in like_rows:
+            likes_map[cid] = (int(cnt), bool(liked))
+    return comments_by_post, likes_map
 
 
 def load_post_viewer_context(
@@ -470,12 +507,37 @@ def _serialize_post(
     bookmarked_post_ids: set[str] | None = None,
     poll_counts_map: dict[str, dict[str, int]] | None = None,
     user_poll_votes_map: dict[str, str] | None = None,
+    preloaded_comments: list[Comment] | None = None,
+    comment_likes_map: dict[str, tuple[int, bool]] | None = None,
 ) -> dict[str, Any]:
-    top_comments = [
-        c
-        for c in p.comments
-        if c.parentId is None and c.moderationStatus == ModerationStatus.PUBLISHED
-    ]
+    if preloaded_comments is not None:
+        replies_by_parent: dict[str, list[Comment]] = {}
+        top_comments: list[Comment] = []
+        for c in preloaded_comments:
+            if c.moderationStatus != ModerationStatus.PUBLISHED:
+                continue
+            if c.parentId is None:
+                top_comments.append(c)
+            else:
+                replies_by_parent.setdefault(c.parentId, []).append(c)
+    else:
+        replies_by_parent = {}
+        top_comments = [
+            c
+            for c in p.comments
+            if c.parentId is None and c.moderationStatus == ModerationStatus.PUBLISHED
+        ]
+
+    def _likes_for(comment: Comment) -> tuple[int, bool]:
+        if comment_likes_map is not None:
+            return comment_likes_map.get(comment.id, (0, False))
+        return (len(comment.likes), any(lk.userId == current_user_id for lk in comment.likes))
+
+    def _replies_for(comment: Comment) -> list[Comment]:
+        if preloaded_comments is not None:
+            return replies_by_parent.get(comment.id, [])
+        return [r for r in comment.replies if r.moderationStatus == ModerationStatus.PUBLISHED]
+
     is_confession = (p.category or "").strip().lower() in {"confession", "confessions"}
     is_anon = bool(p.isAnonymous or is_confession)
     is_bookmarked = (
@@ -523,8 +585,8 @@ def _serialize_post(
                 "isOwnComment": c.authorId == current_user_id,
                 "author": None if c.isAnonymous else _public_author(c.author),
                 "content": c.content,
-                "likes": len(c.likes),
-                "likedByMe": any(lk.userId == current_user_id for lk in c.likes),
+                "likes": _likes_for(c)[0],
+                "likedByMe": _likes_for(c)[1],
                 "createdAt": c.createdAt.isoformat(),
                 "attachments": (comment_attachments_map or {}).get(c.id, []),
                 "replies": [
@@ -535,13 +597,12 @@ def _serialize_post(
                         "isOwnComment": r.authorId == current_user_id,
                         "author": None if r.isAnonymous else _public_author(r.author),
                         "content": r.content,
-                        "likes": len(r.likes),
-                        "likedByMe": any(lk.userId == current_user_id for lk in r.likes),
+                        "likes": _likes_for(r)[0],
+                        "likedByMe": _likes_for(r)[1],
                         "createdAt": r.createdAt.isoformat(),
                         "attachments": (comment_attachments_map or {}).get(r.id, []),
                     }
-                    for r in c.replies
-                    if r.moderationStatus == ModerationStatus.PUBLISHED
+                    for r in _replies_for(c)
                 ],
             }
             for c in top_comments
@@ -602,7 +663,7 @@ def _serialize_new_post(
 
 
 def _compute_topic_affinities(db: Session, user_id: str) -> dict[str, float]:
-    """Build decayed hashtag/category affinity from bounded recent user interactions."""
+    """Build decayed hashtag/category affinity from bounded recent user interactions in 1 query."""
     now = datetime.now(timezone.utc)
     affinities: dict[str, float] = {}
 
@@ -620,45 +681,71 @@ def _compute_topic_affinities(db: Session, user_id: str) -> dict[str, float]:
             cat_key = f"cat:{category.strip().lower()}"
             affinities[cat_key] = affinities.get(cat_key, 0.0) + decayed
 
-    for tags, cat, ts in (
-        db.query(Post.tags, Post.category, PostReaction.createdAt)
+    react_sq = (
+        select(
+            Post.tags.label("tags"),
+            Post.category.label("category"),
+            PostReaction.createdAt.label("ts"),
+            literal(1.0).label("weight"),
+        )
+        .select_from(Post)
         .join(PostReaction, PostReaction.postId == Post.id)
-        .filter(PostReaction.userId == user_id)
+        .where(PostReaction.userId == user_id)
         .order_by(PostReaction.createdAt.desc())
         .limit(50)
-        .all()
-    ):
-        _add_signal(tags, cat, ts, 1.0)
-
-    for tags, cat, ts in (
-        db.query(Post.tags, Post.category, Bookmark.createdAt)
+        .subquery()
+    )
+    bookmark_sq = (
+        select(
+            Post.tags.label("tags"),
+            Post.category.label("category"),
+            Bookmark.createdAt.label("ts"),
+            literal(1.5).label("weight"),
+        )
+        .select_from(Post)
         .join(Bookmark, Bookmark.postId == Post.id)
-        .filter(Bookmark.userId == user_id)
+        .where(Bookmark.userId == user_id)
         .order_by(Bookmark.createdAt.desc())
         .limit(50)
-        .all()
-    ):
-        _add_signal(tags, cat, ts, 1.5)
-
-    for tags, cat, ts in (
-        db.query(Post.tags, Post.category, Comment.createdAt)
+        .subquery()
+    )
+    comment_sq = (
+        select(
+            Post.tags.label("tags"),
+            Post.category.label("category"),
+            Comment.createdAt.label("ts"),
+            literal(1.5).label("weight"),
+        )
+        .select_from(Post)
         .join(Comment, Comment.postId == Post.id)
-        .filter(Comment.authorId == user_id)
+        .where(Comment.authorId == user_id)
         .order_by(Comment.createdAt.desc())
         .limit(50)
-        .all()
-    ):
-        _add_signal(tags, cat, ts, 1.5)
-
-    for tags, cat, ts in (
-        db.query(Post.tags, Post.category, PostView.createdAt)
+        .subquery()
+    )
+    view_sq = (
+        select(
+            Post.tags.label("tags"),
+            Post.category.label("category"),
+            PostView.createdAt.label("ts"),
+            literal(0.5).label("weight"),
+        )
+        .select_from(Post)
         .join(PostView, PostView.postId == Post.id)
-        .filter(PostView.userId == user_id)
+        .where(PostView.userId == user_id)
         .order_by(PostView.createdAt.desc())
         .limit(50)
-        .all()
-    ):
-        _add_signal(tags, cat, ts, 0.5)
+        .subquery()
+    )
+
+    combined = union_all(
+        select(react_sq.c.tags, react_sq.c.category, react_sq.c.ts, react_sq.c.weight),
+        select(bookmark_sq.c.tags, bookmark_sq.c.category, bookmark_sq.c.ts, bookmark_sq.c.weight),
+        select(comment_sq.c.tags, comment_sq.c.category, comment_sq.c.ts, comment_sq.c.weight),
+        select(view_sq.c.tags, view_sq.c.category, view_sq.c.ts, view_sq.c.weight),
+    )
+    for tags, cat, ts, weight in db.execute(combined).all():
+        _add_signal(tags, cat, ts, float(weight))
 
     return affinities
 
@@ -903,178 +990,268 @@ def list_posts(
 
         highlights_out = []
         if not communityId and not category and page == 1:
-            # Softly include eligible Study & Fun Zone highlights (~20% Study, ~20% Fun Zone) on page 1
+            # Softly include eligible Study & Fun Zone highlights (~20% Study, ~20% Fun Zone) on page 1 in 1 query
             answer_counts = (
-                db.query(DoubtAnswer.doubtId.label("doubt_id"), func.count(DoubtAnswer.id).label("cnt"))
+                select(DoubtAnswer.doubtId.label("doubt_id"), func.count(DoubtAnswer.id).label("cnt"))
                 .group_by(DoubtAnswer.doubtId)
                 .subquery()
             )
-            doubts = (
-                db.query(StudyDoubt, func.coalesce(answer_counts.c.cnt, 0).label("answer_cnt"))
+            doubt_sq = (
+                select(
+                    literal("study_doubt").label("src"),
+                    StudyDoubt.id.label("item_id"),
+                    StudyDoubt.category.label("cat"),
+                    StudyDoubt.subject.label("extra1"),
+                    StudyDoubt.department.label("extra2"),
+                    StudyDoubt.title.label("title"),
+                    StudyDoubt.details.label("summary_raw"),
+                    StudyDoubt.isAnonymous.label("is_anon"),
+                    func.coalesce(answer_counts.c.cnt, 0).label("eng"),
+                    StudyDoubt.createdAt.label("created_at"),
+                    User.id.label("auth_id"),
+                    User.displayName.label("auth_name"),
+                    User.avatarId.label("auth_avatar"),
+                )
+                .select_from(StudyDoubt)
                 .outerjoin(answer_counts, StudyDoubt.id == answer_counts.c.doubt_id)
+                .outerjoin(User, StudyDoubt.authorId == User.id)
                 .order_by(StudyDoubt.createdAt.desc())
                 .limit(10)
-                .options(joinedload(StudyDoubt.author))
-                .all()
+                .subquery()
             )
-            for d, answer_cnt in doubts:
-                pool_items.append(
-                    CandidateItem(
-                        id=f"study_doubt:{d.id}",
-                        source_type="study_doubt",
-                        bucket="study",
-                        category=d.category,
-                        tags=[d.subject, d.department],
-                        community_id=None,
-                        department=d.department,
-                        engagement_raw=float(answer_cnt * 2),
-                        created_at=d.createdAt,
-                        payload={
-                            "id": d.id,
-                            "sourceType": "study_doubt",
-                            "targetSection": "study-hub",
-                            "title": d.title,
-                            "summary": d.details[:200],
-                            "category": d.subject,
-                            "isAnonymous": d.isAnonymous,
-                            "author": None if d.isAnonymous else _public_author(d.author),
-                            "createdAt": d.createdAt.isoformat(),
-                        },
-                    )
+            note_sq = (
+                select(
+                    literal("study_note").label("src"),
+                    StudyNote.id.label("item_id"),
+                    literal("Study Resource").label("cat"),
+                    StudyNote.subject.label("extra1"),
+                    StudyNote.department.label("extra2"),
+                    StudyNote.title.label("title"),
+                    StudyNote.description.label("summary_raw"),
+                    literal(False).label("is_anon"),
+                    StudyNote.downloads.label("eng"),
+                    StudyNote.createdAt.label("created_at"),
+                    User.id.label("auth_id"),
+                    User.displayName.label("auth_name"),
+                    User.avatarId.label("auth_avatar"),
                 )
-
-            notes = (
-                db.query(StudyNote)
+                .select_from(StudyNote)
+                .outerjoin(User, StudyNote.uploaderId == User.id)
                 .order_by(StudyNote.createdAt.desc())
                 .limit(8)
-                .options(joinedload(StudyNote.uploader))
-                .all()
+                .subquery()
             )
-            for n in notes:
-                pool_items.append(
-                    CandidateItem(
-                        id=f"study_note:{n.id}",
-                        source_type="study_note",
-                        bucket="study",
-                        category="Study Resource",
-                        tags=[n.subject, n.department],
-                        community_id=None,
-                        department=n.department,
-                        engagement_raw=float(n.downloads),
-                        created_at=n.createdAt,
-                        payload={
-                            "id": n.id,
-                            "sourceType": "study_note",
-                            "targetSection": "study-hub",
-                            "title": n.title,
-                            "summary": n.description[:200],
-                            "category": n.subject,
-                            "isAnonymous": False,
-                            "author": _public_author(n.uploader),
-                            "createdAt": n.createdAt.isoformat(),
-                        },
-                    )
+            qotd_sq = (
+                select(
+                    literal("daily_question").label("src"),
+                    DailyQuestion.id.label("item_id"),
+                    literal("Question of the Day").label("cat"),
+                    literal(None).label("extra1"),
+                    literal(None).label("extra2"),
+                    literal("Question of the Day").label("title"),
+                    DailyQuestion.prompt.label("summary_raw"),
+                    literal(False).label("is_anon"),
+                    literal(5).label("eng"),
+                    DailyQuestion.createdAt.label("created_at"),
+                    literal(None).label("auth_id"),
+                    literal(None).label("auth_name"),
+                    literal(None).label("auth_avatar"),
                 )
-
-            qotd = db.query(DailyQuestion).order_by(DailyQuestion.createdAt.desc()).first()
-            if qotd is not None:
-                pool_items.append(
-                    CandidateItem(
-                        id=f"daily_question:{qotd.id}",
-                        source_type="daily_question",
-                        bucket="fun_zone",
-                        category="Question of the Day",
-                        tags=["qotd", "campus"],
-                        community_id=None,
-                        department=None,
-                        engagement_raw=5.0,
-                        created_at=qotd.createdAt,
-                        payload={
-                            "id": qotd.id,
-                            "sourceType": "daily_question",
-                            "targetSection": "fun-zone",
-                            "title": "Question of the Day",
-                            "summary": qotd.prompt,
-                            "category": "Fun Zone",
-                            "isAnonymous": False,
-                            "author": None,
-                            "createdAt": qotd.createdAt.isoformat(),
-                        },
-                    )
-                )
-
+                .select_from(DailyQuestion)
+                .order_by(DailyQuestion.createdAt.desc())
+                .limit(1)
+                .subquery()
+            )
             vote_counts = (
-                db.query(CampusBattleVote.battleId.label("battle_id"), func.count(CampusBattleVote.id).label("cnt"))
+                select(CampusBattleVote.battleId.label("battle_id"), func.count(CampusBattleVote.id).label("cnt"))
                 .group_by(CampusBattleVote.battleId)
                 .subquery()
             )
-            battles = (
-                db.query(CampusBattle, func.coalesce(vote_counts.c.cnt, 0).label("vote_cnt"))
+            battle_sq = (
+                select(
+                    literal("campus_battle").label("src"),
+                    CampusBattle.id.label("item_id"),
+                    literal("Campus Battle").label("cat"),
+                    CampusBattle.leftLabel.label("extra1"),
+                    CampusBattle.rightLabel.label("extra2"),
+                    CampusBattle.title.label("title"),
+                    literal("").label("summary_raw"),
+                    literal(False).label("is_anon"),
+                    func.coalesce(vote_counts.c.cnt, 0).label("eng"),
+                    CampusBattle.createdAt.label("created_at"),
+                    literal(None).label("auth_id"),
+                    literal(None).label("auth_name"),
+                    literal(None).label("auth_avatar"),
+                )
+                .select_from(CampusBattle)
                 .outerjoin(vote_counts, CampusBattle.id == vote_counts.c.battle_id)
-                .filter(CampusBattle.isActive.is_(True))
+                .where(CampusBattle.isActive.is_(True))
                 .order_by(CampusBattle.createdAt.desc())
                 .limit(5)
-                .all()
+                .subquery()
             )
-            for b, vote_cnt in battles:
-                pool_items.append(
-                    CandidateItem(
-                        id=f"campus_battle:{b.id}",
-                        source_type="campus_battle",
-                        bucket="fun_zone",
-                        category="Campus Battle",
-                        tags=["battle", "fun"],
-                        community_id=None,
-                        department=None,
-                        engagement_raw=float(vote_cnt),
-                        created_at=b.createdAt,
-                        payload={
-                            "id": b.id,
-                            "sourceType": "campus_battle",
-                            "targetSection": "fun-zone",
-                            "title": b.title,
-                            "summary": f"{b.leftLabel} vs {b.rightLabel}",
-                            "category": "Campus Battle",
-                            "isAnonymous": False,
-                            "author": None,
-                            "createdAt": b.createdAt.isoformat(),
-                        },
-                    )
+            meme_sq = (
+                select(
+                    literal("campus_meme").label("src"),
+                    CampusMeme.id.label("item_id"),
+                    CampusMeme.tag.label("cat"),
+                    literal(None).label("extra1"),
+                    literal(None).label("extra2"),
+                    CampusMeme.tag.label("title"),
+                    CampusMeme.caption.label("summary_raw"),
+                    CampusMeme.isAnonymous.label("is_anon"),
+                    literal(3).label("eng"),
+                    CampusMeme.createdAt.label("created_at"),
+                    User.id.label("auth_id"),
+                    User.displayName.label("auth_name"),
+                    User.avatarId.label("auth_avatar"),
                 )
-
-            memes = (
-                db.query(CampusMeme)
-                .filter(CampusMeme.moderationStatus == ModerationStatus.PUBLISHED)
+                .select_from(CampusMeme)
+                .outerjoin(User, CampusMeme.authorId == User.id)
+                .where(CampusMeme.moderationStatus == ModerationStatus.PUBLISHED)
                 .order_by(CampusMeme.createdAt.desc())
                 .limit(6)
-                .options(joinedload(CampusMeme.author))
-                .all()
+                .subquery()
             )
-            for m in memes:
-                pool_items.append(
-                    CandidateItem(
-                        id=f"campus_meme:{m.id}",
-                        source_type="campus_meme",
-                        bucket="fun_zone",
-                        category=m.tag or "Campus Meme",
-                        tags=[m.tag or "meme", "fun"],
-                        community_id=None,
-                        department=None,
-                        engagement_raw=3.0,
-                        created_at=m.createdAt,
-                        payload={
-                            "id": m.id,
-                            "sourceType": "campus_meme",
-                            "targetSection": "fun-zone",
-                            "title": m.tag or "Campus Shot / Meme",
-                            "summary": m.caption[:200],
-                            "category": "Fun Zone",
-                            "isAnonymous": m.isAnonymous,
-                            "author": None if m.isAnonymous else _public_author(m.author),
-                            "createdAt": m.createdAt.isoformat(),
-                        },
-                    )
+
+            hl_union = union_all(
+                select(doubt_sq),
+                select(note_sq),
+                select(qotd_sq),
+                select(battle_sq),
+                select(meme_sq),
+            )
+            for row in db.execute(hl_union).all():
+                author_obj = (
+                    {"id": row.auth_id, "displayName": row.auth_name, "avatarId": row.auth_avatar}
+                    if (not row.is_anon and row.auth_id is not None)
+                    else None
                 )
+                if row.src == "study_doubt":
+                    pool_items.append(
+                        CandidateItem(
+                            id=f"study_doubt:{row.item_id}",
+                            source_type="study_doubt",
+                            bucket="study",
+                            category=row.cat,
+                            tags=[row.extra1, row.extra2],
+                            community_id=None,
+                            department=row.extra2,
+                            engagement_raw=float(row.eng * 2),
+                            created_at=row.created_at,
+                            payload={
+                                "id": row.item_id,
+                                "sourceType": "study_doubt",
+                                "targetSection": "study-hub",
+                                "title": row.title,
+                                "summary": (row.summary_raw or "")[:200],
+                                "category": row.extra1,
+                                "isAnonymous": bool(row.is_anon),
+                                "author": author_obj,
+                                "createdAt": row.created_at.isoformat(),
+                            },
+                        )
+                    )
+                elif row.src == "study_note":
+                    pool_items.append(
+                        CandidateItem(
+                            id=f"study_note:{row.item_id}",
+                            source_type="study_note",
+                            bucket="study",
+                            category="Study Resource",
+                            tags=[row.extra1, row.extra2],
+                            community_id=None,
+                            department=row.extra2,
+                            engagement_raw=float(row.eng),
+                            created_at=row.created_at,
+                            payload={
+                                "id": row.item_id,
+                                "sourceType": "study_note",
+                                "targetSection": "study-hub",
+                                "title": row.title,
+                                "summary": (row.summary_raw or "")[:200],
+                                "category": row.extra1,
+                                "isAnonymous": False,
+                                "author": author_obj,
+                                "createdAt": row.created_at.isoformat(),
+                            },
+                        )
+                    )
+                elif row.src == "daily_question":
+                    pool_items.append(
+                        CandidateItem(
+                            id=f"daily_question:{row.item_id}",
+                            source_type="daily_question",
+                            bucket="fun_zone",
+                            category="Question of the Day",
+                            tags=["qotd", "campus"],
+                            community_id=None,
+                            department=None,
+                            engagement_raw=5.0,
+                            created_at=row.created_at,
+                            payload={
+                                "id": row.item_id,
+                                "sourceType": "daily_question",
+                                "targetSection": "fun-zone",
+                                "title": "Question of the Day",
+                                "summary": row.summary_raw,
+                                "category": "Fun Zone",
+                                "isAnonymous": False,
+                                "author": None,
+                                "createdAt": row.created_at.isoformat(),
+                            },
+                        )
+                    )
+                elif row.src == "campus_battle":
+                    pool_items.append(
+                        CandidateItem(
+                            id=f"campus_battle:{row.item_id}",
+                            source_type="campus_battle",
+                            bucket="fun_zone",
+                            category="Campus Battle",
+                            tags=["battle", "fun"],
+                            community_id=None,
+                            department=None,
+                            engagement_raw=float(row.eng),
+                            created_at=row.created_at,
+                            payload={
+                                "id": row.item_id,
+                                "sourceType": "campus_battle",
+                                "targetSection": "fun-zone",
+                                "title": row.title,
+                                "summary": f"{row.extra1} vs {row.extra2}",
+                                "category": "Campus Battle",
+                                "isAnonymous": False,
+                                "author": None,
+                                "createdAt": row.created_at.isoformat(),
+                            },
+                        )
+                    )
+                elif row.src == "campus_meme":
+                    pool_items.append(
+                        CandidateItem(
+                            id=f"campus_meme:{row.item_id}",
+                            source_type="campus_meme",
+                            bucket="fun_zone",
+                            category=row.cat or "Campus Meme",
+                            tags=[row.cat or "meme", "fun"],
+                            community_id=None,
+                            department=None,
+                            engagement_raw=3.0,
+                            created_at=row.created_at,
+                            payload={
+                                "id": row.item_id,
+                                "sourceType": "campus_meme",
+                                "targetSection": "fun-zone",
+                                "title": row.title or "Campus Shot / Meme",
+                                "summary": (row.summary_raw or "")[:200],
+                                "category": "Fun Zone",
+                                "isAnonymous": bool(row.is_anon),
+                                "author": author_obj,
+                                "createdAt": row.created_at.isoformat(),
+                            },
+                        )
+                    )
 
         ranked_all = diversify_ranked_items(pool_items, ctx, limit=start + limit)
         page_items = ranked_all[start : start + limit]
@@ -1100,6 +1277,9 @@ def list_posts(
     sliced = sorted(hydrated, key=lambda p: order_map[p.id])
 
     post_att_map = load_attachments_map(db, "post", [p.id for p in sliced])
+    comments_by_post, comment_likes_map = _load_comments_for_posts(
+        db, [p.id for p in sliced], auth.user_id
+    )
     bookmarked_ids, poll_counts_map, user_poll_votes_map = load_post_viewer_context(
         db, sliced, auth.user_id
     )
@@ -1111,6 +1291,8 @@ def list_posts(
             bookmarked_post_ids=bookmarked_ids,
             poll_counts_map=poll_counts_map,
             user_poll_votes_map=user_poll_votes_map,
+            preloaded_comments=comments_by_post.get(p.id, []),
+            comment_likes_map=comment_likes_map,
         )
         for p in sliced
     ]
@@ -1196,7 +1378,11 @@ def get_post_detail(
                 db.rollback()
 
     post_att_map = load_attachments_map(db, "post", [post.id])
-    all_comment_ids = [c.id for c in post.comments]
+    comments_by_post, comment_likes_map = _load_comments_for_posts(
+        db, [post.id], auth.user_id
+    )
+    post_comments = comments_by_post.get(post.id, [])
+    all_comment_ids = [c.id for c in post_comments]
     comment_att_map = load_attachments_map(db, "comment", all_comment_ids)
     bookmarked_ids, poll_counts_map, user_poll_votes_map = load_post_viewer_context(
         db, [post], auth.user_id
@@ -1210,6 +1396,8 @@ def get_post_detail(
             bookmarked_post_ids=bookmarked_ids,
             poll_counts_map=poll_counts_map,
             user_poll_votes_map=user_poll_votes_map,
+            preloaded_comments=post_comments,
+            comment_likes_map=comment_likes_map,
         )
     }
 

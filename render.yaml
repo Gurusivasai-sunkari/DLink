@@ -1,33 +1,59 @@
+# Render Web Service (Docker) — Singapore
+# Note: Use plan: starter ($7/mo, 0.5 vCPU / 512 MB) for always-on staging only.
+# For production, upgrade to plan: standard ($25/mo, 1 vCPU / 2 GB) or higher.
+# Never use plan: free for production (free tier spins down after 15m inactivity).
 services:
   - type: web
-    name: dlink-api
-    runtime: python
-    plan: free
+    name: dlink-api-staging
+    runtime: docker
+    region: singapore
+    plan: starter
     rootDir: backend
-    buildCommand: pip install -r requirements.txt
-    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT --workers 1
-    healthCheckPath: /api/health
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    numInstances: 1
+    healthCheckPath: /api/health/ready
     envVars:
       - key: ENVIRONMENT
-        value: production
+        value: staging
+      - key: TRUST_PROXY_HEADERS
+        value: "true"
+      - key: TRUSTED_PROXY_HOPS
+        value: "1"
       - key: DB_POOL_SIZE
         value: "3"
       - key: DB_MAX_OVERFLOW
         value: "5"
+      - key: JWT_EXPIRES_MINUTES
+        value: "1440"
+      - key: IMAGE_PROCESSING_CONCURRENCY
+        value: "1"
+      - key: IMAGE_PROCESSING_MAX_QUEUE
+        value: "2"
+      - key: IMAGE_PROCESSING_ACQUIRE_TIMEOUT_SECONDS
+        value: "5.0"
+      - key: VIDEO_STREAM_PROVIDER
+        value: none
+      - key: VIDEO_STREAM_ENABLED
+        value: "false"
+      - key: FRONTEND_URL
+        sync: false
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: SUPER_ADMIN_REG_NO
+        value: DLINK-SUPER-001
+      - key: SUPER_ADMIN_EMAIL
+        sync: false
       - key: DATABASE_URL
         sync: false
       - key: DIRECT_URL
         sync: false
       - key: JWT_SECRET
         sync: false
-      - key: GOOGLE_CLIENT_ID
-        sync: false
-      - key: FRONTEND_URL
-        sync: false
       - key: SUPER_ADMIN_INITIAL_PASSWORD
         sync: false
       - key: MEDIA_STORAGE_PROVIDER
-        sync: false
+        value: s3_compatible
       - key: S3_ENDPOINT_URL
         sync: false
       - key: S3_ACCESS_KEY_ID
@@ -39,6 +65,6 @@ services:
       - key: S3_PRIVATE_BUCKET_NAME
         sync: false
       - key: S3_REGION
-        sync: false
+        value: auto
       - key: S3_PUBLIC_URL
         sync: false

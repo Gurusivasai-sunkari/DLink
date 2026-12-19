@@ -315,3 +315,29 @@ def test_super_admin_cli_recovery(sec_env):
         assert audit.metadataJson["source"] == "cli_recovery"
         assert audit.metadataJson["actor"] == "ops-cli"
         assert audit.metadataJson["reason"] == "Emergency credential rotation"
+
+
+def test_graceful_shutdown_socketio_disconnects_all_clients():
+    async def _run():
+        sids = [
+            await sio_mod.sio.manager.connect("eio-shutdown-1", "/"),
+            await sio_mod.sio.manager.connect("eio-shutdown-2", "/"),
+            await sio_mod.sio.manager.connect("eio-shutdown-3", "/"),
+        ]
+        try:
+            active_before = {sid for sid, _ in sio_mod.sio.manager.get_participants("/", None)}
+            assert set(sids).issubset(active_before)
+
+            closed = await sio_mod.graceful_shutdown_socketio()
+            assert closed >= len(sids)
+
+            active_after = list(sio_mod.sio.manager.get_participants("/", None))
+            assert active_after == []
+        finally:
+            for sid in sids:
+                try:
+                    await sio_mod.sio.disconnect(sid)
+                except Exception:
+                    pass
+
+    asyncio.run(_run())

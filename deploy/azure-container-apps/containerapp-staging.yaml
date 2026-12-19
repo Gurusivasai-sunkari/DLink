@@ -1,0 +1,118 @@
+# Azure Container Apps (Southeast Asia / Singapore) — Staging Manifest
+# Note: Consumption plan requires valid CPU/Memory pairs (e.g. 0.5/1.0Gi or 1.0/2.0Gi).
+# 1.0 vCPU / 2.0Gi is used here for 1-worker FastAPI + Pillow + Socket.IO headroom.
+location: southeastasia
+properties:
+  environmentId: /subscriptions/<AZURE_SUBSCRIPTION_ID>/resourceGroups/<RG_NAME>/providers/Microsoft.App/managedEnvironments/<ACA_ENV_NAME>
+  configuration:
+    activeRevisionsMode: Single
+    ingress:
+      external: true
+      targetPort: 8080
+      transport: auto
+      allowInsecure: false
+    registries:
+      - server: <ACR_NAME>.azurecr.io
+        identity: <USER_ASSIGNED_MANAGED_IDENTITY_ID>
+    secrets:
+      - name: database-url
+        keyVaultUrl: https://<KEY_VAULT_NAME>.vault.azure.net/secrets/dlink-staging-database-url
+        identity: <USER_ASSIGNED_MANAGED_IDENTITY_ID>
+      - name: jwt-secret
+        keyVaultUrl: https://<KEY_VAULT_NAME>.vault.azure.net/secrets/dlink-staging-jwt-secret
+        identity: <USER_ASSIGNED_MANAGED_IDENTITY_ID>
+      - name: super-admin-pw
+        keyVaultUrl: https://<KEY_VAULT_NAME>.vault.azure.net/secrets/dlink-staging-super-admin-pw
+        identity: <USER_ASSIGNED_MANAGED_IDENTITY_ID>
+      - name: r2-access-key
+        keyVaultUrl: https://<KEY_VAULT_NAME>.vault.azure.net/secrets/dlink-staging-r2-access-key
+        identity: <USER_ASSIGNED_MANAGED_IDENTITY_ID>
+      - name: r2-secret-key
+        keyVaultUrl: https://<KEY_VAULT_NAME>.vault.azure.net/secrets/dlink-staging-r2-secret-key
+        identity: <USER_ASSIGNED_MANAGED_IDENTITY_ID>
+  template:
+    scale:
+      minReplicas: 1
+      maxReplicas: 1
+    containers:
+      - name: dlink-api
+        image: <ACR_NAME>.azurecr.io/dlink-api:staging
+        resources:
+          cpu: 1.0
+          memory: 2.0Gi
+        probes:
+          - type: Startup
+            httpGet:
+              path: /api/health/ready
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 6
+          - type: Readiness
+            httpGet:
+              path: /api/health/ready
+              port: 8080
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 3
+          - type: Liveness
+            httpGet:
+              path: /api/health/live
+              port: 8080
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 3
+        env:
+          - name: ENVIRONMENT
+            value: staging
+          - name: FRONTEND_URL
+            value: <STAGING_FRONTEND_HTTPS_URL>
+          - name: TRUST_PROXY_HEADERS
+            value: "true"
+          - name: TRUSTED_PROXY_HOPS
+            value: "1"
+          - name: DB_POOL_SIZE
+            value: "3"
+          - name: DB_MAX_OVERFLOW
+            value: "5"
+          - name: JWT_EXPIRES_MINUTES
+            value: "1440"
+          - name: GOOGLE_CLIENT_ID
+            value: <STAGING_GOOGLE_CLIENT_ID>
+          - name: SUPER_ADMIN_REG_NO
+            value: DLINK-SUPER-001
+          - name: SUPER_ADMIN_EMAIL
+            value: <STAGING_SUPER_ADMIN_EMAIL>
+          - name: MEDIA_STORAGE_PROVIDER
+            value: s3_compatible
+          - name: S3_ENDPOINT_URL
+            value: <R2_ENDPOINT_URL>
+          - name: S3_REGION
+            value: auto
+          - name: S3_PUBLIC_BUCKET_NAME
+            value: <R2_STAGING_PUBLIC_BUCKET>
+          - name: S3_PRIVATE_BUCKET_NAME
+            value: <R2_STAGING_PRIVATE_BUCKET>
+          - name: S3_PUBLIC_URL
+            value: <R2_STAGING_PUBLIC_URL>
+          - name: IMAGE_PROCESSING_CONCURRENCY
+            value: "1"
+          - name: IMAGE_PROCESSING_MAX_QUEUE
+            value: "2"
+          - name: IMAGE_PROCESSING_ACQUIRE_TIMEOUT_SECONDS
+            value: "5.0"
+          - name: VIDEO_STREAM_PROVIDER
+            value: none
+          - name: VIDEO_STREAM_ENABLED
+            value: "false"
+          - name: DATABASE_URL
+            secretRef: database-url
+          - name: JWT_SECRET
+            secretRef: jwt-secret
+          - name: SUPER_ADMIN_INITIAL_PASSWORD
+            secretRef: super-admin-pw
+          - name: S3_ACCESS_KEY_ID
+            secretRef: r2-access-key
+          - name: S3_SECRET_ACCESS_KEY
+            secretRef: r2-secret-key

@@ -51,7 +51,8 @@ class RealtimeService {
 
     const sock = io(baseUrl, {
       auth: { token },
-      transports: ['polling', 'websocket'],
+      transports: ['websocket', 'polling'],
+      tryAllTransports: true,
       reconnection: true,
       reconnectionAttempts: 10,
       reconnectionDelay: 1000,

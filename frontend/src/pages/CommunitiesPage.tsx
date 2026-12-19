@@ -204,6 +204,7 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
   const savedScrollYRef = useRef<number>(0);
   const prevChatIdRef = useRef<string | null>(null);
   const loadedChatIdsRef = useRef<Set<string>>(new Set());
+  const inFlightChatIdsRef = useRef<Set<string>>(new Set());
   const loadedDetailIdRef = useRef<string | null>(null);
   const [detailTab, setDetailTab] = useState<DetailTab>('posts');
   const [detailData, setDetailData] = useState<Community | null>(null);
@@ -235,21 +236,38 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
     prevChatIdRef.current = activeChatId;
   }, [activeChatId]);
 
-  // Ensure messages load on refresh/deep-link when activeChatId is restored
+  // Single authoritative loader for activeChatId (initial open, deep-link, or retry)
+  const loadChatHistory = useCallback(
+    (communityId: string) => {
+      if (!onLoadCommunityMessages) return;
+      if (loadedChatIdsRef.current.has(communityId) || inFlightChatIdsRef.current.has(communityId)) {
+        return;
+      }
+      inFlightChatIdsRef.current.add(communityId);
+      setChatLoadError(null);
+      setLoadingChatId(communityId);
+      Promise.resolve(onLoadCommunityMessages(communityId))
+        .then(() => {
+          loadedChatIdsRef.current.add(communityId);
+        })
+        .catch((err) => {
+          setChatLoadError(
+            err instanceof Error ? err.message : 'Unable to load chat messages.'
+          );
+        })
+        .finally(() => {
+          inFlightChatIdsRef.current.delete(communityId);
+          setLoadingChatId((cur) => (cur === communityId ? null : cur));
+        });
+    },
+    [onLoadCommunityMessages]
+  );
+
   useEffect(() => {
-    if (!activeChatId || !onLoadCommunityMessages) return;
-    if (loadedChatIdsRef.current.has(activeChatId)) return;
-    loadedChatIdsRef.current.add(activeChatId);
+    if (!activeChatId) return;
     onMarkChatRead?.(activeChatId);
-    setLoadingChatId(activeChatId);
-    Promise.resolve(onLoadCommunityMessages(activeChatId))
-      .catch((err) => {
-        setChatLoadError(
-          err instanceof Error ? err.message : 'Unable to load chat messages.'
-        );
-      })
-      .finally(() => setLoadingChatId(null));
-  }, [activeChatId, onLoadCommunityMessages, onMarkChatRead]);
+    loadChatHistory(activeChatId);
+  }, [activeChatId, loadChatHistory, onMarkChatRead]);
 
   // Ensure community details load on refresh/deep-link when activeCommunityId is restored
   useEffect(() => {
@@ -322,18 +340,11 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
       setSegment('chats');
       setChatLoadError(null);
       onMarkChatRead?.(communityId);
-      if (onLoadCommunityMessages) {
-        setLoadingChatId(communityId);
-        Promise.resolve(onLoadCommunityMessages(communityId))
-          .catch((err) => {
-            setChatLoadError(
-              err instanceof Error ? err.message : 'Unable to load chat messages.'
-            );
-          })
-          .finally(() => setLoadingChatId(null));
+      if (activeChatId === communityId) {
+        loadChatHistory(communityId);
       }
     },
-    [activeChatId, onLoadCommunityMessages, onMarkChatRead, setActiveChat]
+    [activeChatId, loadChatHistory, onMarkChatRead, setActiveChat]
   );
 
   const handleJoinAction = (comm: Community) => {

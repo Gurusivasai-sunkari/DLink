@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from typing import Iterable
 
 from fastapi import HTTPException, status
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session, joinedload
 
 from app.integrations.storage.registry import visibility_for_purpose
 from app.models import MediaAsset, MediaAttachment, MediaStatus
@@ -175,7 +175,7 @@ def load_attachments_map(
         return {}
     rows = (
         db.query(MediaAttachment)
-        .options(selectinload(MediaAttachment.media))
+        .options(joinedload(MediaAttachment.media))
         .filter(
             MediaAttachment.targetType == target_type,
             MediaAttachment.targetId.in_(ids),
