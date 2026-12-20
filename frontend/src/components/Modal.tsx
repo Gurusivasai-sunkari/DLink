@@ -37,7 +37,7 @@ export const Modal: React.FC<ModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-[#20211F]/40 backdrop-blur-[2px] p-0 sm:p-4"
+      className="dlink-modal-backdrop fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-[#20211F]/40 backdrop-blur-[2px] p-0 sm:p-4"
       onClick={onClose}
     >
       <div
@@ -45,7 +45,7 @@ export const Modal: React.FC<ModalProps> = ({
         aria-modal="true"
         aria-label={title}
         className={cn(
-          'w-full bg-white border border-[#E7E3DC] rounded-t-3xl sm:rounded-2xl shadow-2xl overflow-hidden animate-fade-up max-h-[92vh] flex flex-col',
+          'dlink-modal-panel w-full bg-white border border-[#E7E3DC] rounded-t-3xl sm:rounded-2xl shadow-2xl overflow-hidden max-h-[92dvh] flex flex-col',
           maxWidthClass
         )}
         onClick={(e) => e.stopPropagation()}

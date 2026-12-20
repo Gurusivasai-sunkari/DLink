@@ -384,10 +384,10 @@ export const HomePage: React.FC<HomePageProps> = ({
               onClick={() => setFabMenuOpen(false)}
             />
             <motion.div
-              initial={{ opacity: 0, y: 10, scale: 0.96 }}
+              initial={prefersReducedMotion ? false : { opacity: 0, y: 12, scale: 0.97 }}
               animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={{ opacity: 0, y: 8, scale: 0.96 }}
-              transition={{ duration: 0.15, ease: 'easeOut' }}
+              exit={{ opacity: 0, y: prefersReducedMotion ? 0 : 8, scale: prefersReducedMotion ? 1 : 0.98 }}
+              transition={{ duration: prefersReducedMotion ? 0 : 0.18, ease: [0.22, 1, 0.36, 1] }}
               role="menu"
               aria-label="Choose post type"
               className="fixed bottom-36 right-4 lg:bottom-24 lg:right-8 z-30 w-56 rounded-2xl border border-[#E7E3DC] bg-white p-1.5 shadow-[0_14px_34px_-8px_rgba(15,23,42,0.18)]"
@@ -448,7 +448,7 @@ export const HomePage: React.FC<HomePageProps> = ({
         aria-expanded={fabMenuOpen}
         aria-haspopup="menu"
         title={user.isSuspended ? 'Account suspended from posting' : 'Create new post'}
-        className="fixed bottom-20 right-4 lg:bottom-8 lg:right-8 z-30 flex h-14 w-14 items-center justify-center rounded-full bg-[#20211F] text-white shadow-lg hover:bg-[#333532] hover:scale-105 disabled:opacity-40 transition-all duration-200 active:scale-95 cursor-pointer"
+        className="dlink-compose-fab fixed bottom-20 right-4 lg:bottom-8 lg:right-8 z-30 flex h-14 w-14 items-center justify-center rounded-full bg-[#20211F] text-white shadow-lg hover:bg-[#333532] disabled:opacity-40 cursor-pointer"
       >
         <Plus
           className={cn(

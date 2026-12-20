@@ -514,9 +514,23 @@ export const apiClient = {
   },
   sendCommunityMessage(
     communityId: string,
-    payload: { text: string; isAnonymous: boolean; imageUrl?: string; mediaIds?: string[]; fileName?: string; replyToId?: string }
+    payload: {
+      text: string;
+      isAnonymous: boolean;
+      imageUrl?: string;
+      mediaIds?: string[];
+      fileName?: string;
+      replyToId?: string;
+      clientMessageId?: string;
+    }
   ) {
-    return request<{ id: string; isOwnMessage?: boolean; attachments?: any[]; heldForReview: boolean }>(`/api/communities/${encodeURIComponent(communityId)}/messages`, {
+    return request<{
+      id: string;
+      isOwnMessage?: boolean;
+      attachments?: any[];
+      heldForReview: boolean;
+      deduplicated?: boolean;
+    }>(`/api/communities/${encodeURIComponent(communityId)}/messages`, {
       method: 'POST',
       body: JSON.stringify(payload),
     });

@@ -1,5 +1,93 @@
 @import "tailwindcss";
 
+:root {
+  --dlink-motion-fast: 140ms;
+  --dlink-motion-enter: 240ms;
+  --dlink-motion-ease: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Short touch feedback keeps repeated feed and chat actions responsive. */
+@layer base {
+  button, a, input, textarea, select {
+    -webkit-tap-highlight-color: transparent;
+  }
+  button {
+    touch-action: manipulation;
+  }
+  :where(input, textarea, select) {
+    transition: border-color var(--dlink-motion-fast) ease,
+      box-shadow var(--dlink-motion-fast) ease,
+      background-color var(--dlink-motion-fast) ease;
+  }
+  :where(button, a):focus-visible {
+    outline: 2px solid #526457;
+    outline-offset: 3px;
+  }
+}
+
+.dlink-modal-backdrop {
+  animation: dlink-backdrop-in 180ms ease-out both;
+}
+.dlink-modal-panel {
+  animation: dlink-sheet-in var(--dlink-motion-enter) var(--dlink-motion-ease) both;
+}
+.dlink-modal-panel > :last-child {
+  overscroll-behavior-y: contain;
+  padding-bottom: max(1.25rem, env(safe-area-inset-bottom));
+}
+.dlink-bottom-nav {
+  padding-bottom: env(safe-area-inset-bottom);
+}
+.dlink-nav-item > span {
+  transition: transform 180ms var(--dlink-motion-ease), color 140ms ease;
+}
+.dlink-nav-item[aria-current="page"] > span.relative {
+  transform: translateY(-2px);
+}
+.dlink-compose-fab {
+  transition: transform 180ms var(--dlink-motion-ease), background-color 140ms ease,
+    box-shadow 180ms ease;
+}
+.dlink-compose-fab:active {
+  transform: scale(0.94);
+}
+.lbi-eye {
+  transition: background-color var(--dlink-motion-fast) ease;
+}
+@media (hover: hover) and (pointer: fine) {
+  .dlink-compose-fab:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 12px 24px -8px #20211f55;
+  }
+}
+@keyframes dlink-backdrop-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes dlink-sheet-in {
+  from { opacity: 0; transform: translateY(24px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@media (min-width: 640px) {
+  .dlink-modal-panel {
+    animation-name: dlink-dialog-in;
+  }
+}
+@keyframes dlink-dialog-in {
+  from { opacity: 0; transform: translateY(8px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
+  }
+  .dlink-nav-item > span, .dlink-compose-fab {
+    transform: none !important;
+  }
+}
+
 @theme {
   --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   --font-display: "Plus Jakarta Sans", "Inter", sans-serif;

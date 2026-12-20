@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
-import { motion } from 'framer-motion';
+import { motion, useReducedMotion } from 'framer-motion';
 import {
   Bell,
   BookOpen,
@@ -129,6 +129,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
   hideChrome = false,
   children,
 }) => {
+  const prefersReducedMotion = useReducedMotion();
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [searchExpanded, setSearchExpanded] = useState(false);
   const [isDesktop, setIsDesktop] = useState(() =>
@@ -520,7 +521,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
       <nav
         aria-label="Mobile Bottom Navigation"
         className={cn(
-          'fixed bottom-0 inset-x-0 z-30 border-t border-slate-100 bg-white/95 backdrop-blur-md shadow-[0_-4px_20px_-4px_rgba(99,102,241,0.08)] lg:hidden will-change-transform transition-transform duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none',
+          'dlink-bottom-nav fixed bottom-0 inset-x-0 z-30 border-t border-slate-100 bg-white/95 backdrop-blur-md shadow-[0_-4px_20px_-4px_rgba(99,102,241,0.08)] lg:hidden will-change-transform transition-transform duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none',
           isKeyboardOpen || activeSection === 'post-detail'
             ? 'hidden'
             : isNavVisible
@@ -538,9 +539,10 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
               <button
                 key={item.id}
                 type="button"
+                aria-current={active ? 'page' : undefined}
                 onClick={() => handleNavClick(item.id)}
                 className={cn(
-                  'relative flex flex-col items-center justify-center gap-1 rounded-xl text-[11px] transition active:scale-95',
+                  'dlink-nav-item relative flex flex-col items-center justify-center gap-1 rounded-xl text-[11px] transition active:scale-95',
                   active ? 'text-[#20211F] font-bold' : 'text-[#77766F] font-medium'
                 )}
               >
@@ -548,7 +550,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
                   <motion.span
                     layoutId="mobile-nav-pill"
                     className="absolute top-1 h-1 w-8 rounded-full bg-[#20211F]"
-                    transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                    transition={prefersReducedMotion ? { duration: 0 } : { type: 'spring', stiffness: 420, damping: 32 }}
                   />
                 )}
                 <span className="relative inline-flex items-center justify-center">

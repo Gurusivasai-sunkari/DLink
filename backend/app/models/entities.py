@@ -266,6 +266,7 @@ class CommunityMessage(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_id)
     communityId: Mapped[str] = mapped_column(ForeignKey("Community.id", ondelete="CASCADE"), nullable=False)
     authorId: Mapped[str] = mapped_column(ForeignKey("User.id", ondelete="CASCADE"), nullable=False)
+    clientMessageId: Mapped[str | None] = mapped_column(String(80), nullable=True)
     isAnonymous: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     text: Mapped[str] = mapped_column(Text, nullable=False)
     imageUrl: Mapped[str | None] = mapped_column(String(500), nullable=True)
@@ -286,6 +287,12 @@ class CommunityMessage(Base):
 
     __table_args__ = (
         Index("CommunityMessage_communityId_moderationStatus_createdAt_idx", "communityId", "moderationStatus", "createdAt"),
+        UniqueConstraint(
+            "communityId",
+            "authorId",
+            "clientMessageId",
+            name="CommunityMessage_communityId_authorId_clientMessageId_key",
+        ),
     )
 
 

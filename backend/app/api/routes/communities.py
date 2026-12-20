@@ -1,6 +1,9 @@
+import logging
+
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import and_, func
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
 from app.database.session import get_db
@@ -128,6 +131,17 @@ class SendMessageRequest(BaseModel):
     mediaIds: list[str] = Field(default_factory=list, max_length=MAX_ATTACHMENTS_PER_ITEM)
     fileName: str | None = Field(default=None, max_length=180)
     replyToId: str | None = None
+    clientMessageId: str | None = Field(default=None, min_length=8, max_length=80)
+
+    @field_validator("clientMessageId", mode="before")
+    @classmethod
+    def _normalize_client_msg_id(cls, v: object) -> str | None:
+        if v is None:
+            return None
+        if not isinstance(v, str):
+            raise ValueError("clientMessageId must be a string")
+        cleaned = v.strip()
+        return cleaned or None
 
 
 class ReactMessageRequest(BaseModel):
@@ -193,7 +207,7 @@ def list_communities(
     joinedOnly: bool = Query(default=False),
     includeInactive: bool = Query(default=False),
     page: int = Query(default=1, ge=1),
-    limit: int = Query(default=50, ge=1, le=100),
+    limit: int = Query(default=100, ge=1, le=100),
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -809,6 +823,7 @@ def remove_community_member(
 @router.get("/{community_id}/messages")
 def list_community_messages(
     community_id: str,
+    limit: int = Query(default=100, ge=1, le=100),
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -820,7 +835,7 @@ def list_community_messages(
             CommunityMessage.moderationStatus == ModerationStatus.PUBLISHED,
         )
         .order_by(CommunityMessage.createdAt.desc(), CommunityMessage.id.desc())
-        .limit(100)
+        .limit(limit)
         .options(
             selectinload(CommunityMessage.author),
             selectinload(CommunityMessage.replyTo).selectinload(CommunityMessage.author),
@@ -864,6 +879,39 @@ def list_community_messages(
     }
 
 
+def _serialize_existing_idempotent_message(
+    db: Session,
+    existing: CommunityMessage,
+    body: SendMessageRequest,
+) -> dict:
+    """Validate that an idempotent retry matches the original message payload and return it."""
+    att_map = load_attachments_map(db, "community_message", [existing.id])
+    existing_attachments = att_map.get(existing.id, [])
+    existing_media_ids = sorted(
+        str(a.get("id")) for a in existing_attachments if a.get("id") is not None
+    )
+    requested_media_ids = sorted(str(mid) for mid in body.mediaIds)
+    if (
+        existing.text != body.text
+        or existing.isAnonymous != body.isAnonymous
+        or existing.fileName != body.fileName
+        or existing.replyToId != body.replyToId
+        or existing_media_ids != requested_media_ids
+        or (not body.mediaIds and existing.imageUrl != body.imageUrl)
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="clientMessageId already used with different message content.",
+        )
+    return {
+        "id": existing.id,
+        "isOwnMessage": True,
+        "attachments": existing_attachments,
+        "heldForReview": existing.moderationStatus != ModerationStatus.PUBLISHED,
+        "deduplicated": True,
+    }
+
+
 @router.post(
     "/{community_id}/messages",
     status_code=status.HTTP_201_CREATED,
@@ -877,6 +925,19 @@ def send_community_message(
     db: Session = Depends(get_db),
 ):
     _require_community_access(db, community_id, auth)
+
+    if body.clientMessageId:
+        existing = (
+            db.query(CommunityMessage)
+            .filter(
+                CommunityMessage.communityId == community_id,
+                CommunityMessage.authorId == auth.user_id,
+                CommunityMessage.clientMessageId == body.clientMessageId,
+            )
+            .first()
+        )
+        if existing is not None:
+            return _serialize_existing_idempotent_message(db, existing, body)
 
     claimed_assets = (
         validate_and_claim_media_ids(
@@ -894,6 +955,7 @@ def send_community_message(
     msg = CommunityMessage(
         communityId=community_id,
         authorId=auth.user_id,
+        clientMessageId=body.clientMessageId,
         isAnonymous=body.isAnonymous,
         text=body.text,
         imageUrl=resolved_image_url,
@@ -908,27 +970,51 @@ def send_community_message(
         attach_media_assets(
             db, claimed_assets, target_type="community_message", target_id=msg.id
         )
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        if body.clientMessageId:
+            existing = (
+                db.query(CommunityMessage)
+                .filter(
+                    CommunityMessage.communityId == community_id,
+                    CommunityMessage.authorId == auth.user_id,
+                    CommunityMessage.clientMessageId == body.clientMessageId,
+                )
+                .first()
+            )
+            if existing is not None:
+                return _serialize_existing_idempotent_message(db, existing, body)
+        raise
 
     if msg.moderationStatus == ModerationStatus.PUBLISHED:
         author = None if msg.isAnonymous else (getattr(request.state, "current_user", None) or db.get(User, auth.user_id))
-        emit_realtime_sync(
-            "community:message",
-            {
-                "id": msg.id,
-                "communityId": msg.communityId,
-                "isAnonymous": msg.isAnonymous,
-                "author": None
-                if (msg.isAnonymous or author is None)
-                else {"id": author.id, "displayName": author.displayName, "avatarId": author.avatarId},
-                "text": msg.text,
-                "imageUrl": msg.imageUrl,
-                "attachments": serialized_attachments,
-                "fileName": msg.fileName,
-                "createdAt": msg.createdAt.isoformat(),
-            },
-            rooms=[f"community:{community_id}"],
-        )
+        realtime_payload = {
+            "id": msg.id,
+            "communityId": msg.communityId,
+            "isAnonymous": msg.isAnonymous,
+            "author": None
+            if (msg.isAnonymous or author is None)
+            else {"id": author.id, "displayName": author.displayName, "avatarId": author.avatarId},
+            "text": msg.text,
+            "imageUrl": msg.imageUrl,
+            "attachments": serialized_attachments,
+            "fileName": msg.fileName,
+            "createdAt": msg.createdAt.isoformat(),
+        }
+        # Release the pooled DB connection before Redis pub/sub network I/O.
+        db.close()
+        try:
+            emit_realtime_sync(
+                "community:message",
+                realtime_payload,
+                rooms=[f"community:{community_id}"],
+            )
+        except Exception as exc:
+            logging.getLogger(__name__).warning(
+                "Chat realtime broadcast failed after commit (%s)", type(exc).__name__
+            )
 
     return {
         "id": msg.id,

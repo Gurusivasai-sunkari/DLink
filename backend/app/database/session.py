@@ -1,9 +1,14 @@
+import asyncio
 import logging
-from collections.abc import Generator
+import threading
+import time
+from collections.abc import AsyncGenerator
 from typing import Any, Literal
 from urllib.parse import parse_qs, urlparse
 
-from sqlalchemy import create_engine, text
+import anyio
+from fastapi import HTTPException, status
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
@@ -46,6 +51,38 @@ _engine: Engine | None = None
 _session_factory: sessionmaker[Session] | None = None
 _cached_url: str = ""
 
+_pool_lock = threading.Lock()
+_checkout_times: dict[int, float] = {}
+_pool_telemetry: dict[str, float | int] = {
+    "checkouts": 0,
+    "checkins": 0,
+    "totalHoldMs": 0.0,
+    "maxHoldMs": 0.0,
+    "sessionsOpened": 0,
+    "sessionsClosed": 0,
+}
+
+
+def _attach_pool_listeners(engine: Engine) -> None:
+    @event.listens_for(engine, "checkout")
+    def _on_checkout(dbapi_conn: Any, conn_record: Any, conn_proxy: Any) -> None:
+        now = time.perf_counter()
+        with _pool_lock:
+            _checkout_times[id(conn_record)] = now
+            _pool_telemetry["checkouts"] = int(_pool_telemetry["checkouts"]) + 1
+
+    @event.listens_for(engine, "checkin")
+    def _on_checkin(dbapi_conn: Any, conn_record: Any) -> None:
+        now = time.perf_counter()
+        with _pool_lock:
+            start = _checkout_times.pop(id(conn_record), None)
+            _pool_telemetry["checkins"] = int(_pool_telemetry["checkins"]) + 1
+            if start is not None:
+                hold_ms = (now - start) * 1000.0
+                _pool_telemetry["totalHoldMs"] = float(_pool_telemetry["totalHoldMs"]) + hold_ms
+                if hold_ms > float(_pool_telemetry["maxHoldMs"]):
+                    _pool_telemetry["maxHoldMs"] = hold_ms
+
 
 def get_engine() -> Engine | None:
     global _engine, _session_factory, _cached_url
@@ -67,7 +104,7 @@ def get_engine() -> Engine | None:
                 pool_size=settings.db_pool_size,
                 max_overflow=settings.db_max_overflow,
                 pool_recycle=300,
-                pool_timeout=15,
+                pool_timeout=5,
                 pool_pre_ping=True,
                 future=True,
             )
@@ -77,6 +114,7 @@ def get_engine() -> Engine | None:
             autocommit=False,
             expire_on_commit=False,
         )
+        _attach_pool_listeners(_engine)
         _cached_url = normalized
 
     return _engine
@@ -96,24 +134,108 @@ def get_session_factory() -> sessionmaker[Session] | None:
     return _session_factory
 
 
-def get_db() -> Generator[Session, None, None]:
+_DB_ADMISSION_TIMEOUT_SECONDS = 5.0
+_db_semaphores: dict[int, tuple[int, asyncio.Semaphore]] = {}
+
+
+def _get_db_semaphore() -> asyncio.Semaphore:
+    settings = get_settings()
+    limit = min(28, max(8, (settings.db_pool_size + settings.db_max_overflow) * 2))
+    loop = asyncio.get_running_loop()
+    loop_id = id(loop)
+    entry = _db_semaphores.get(loop_id)
+    if entry is None or entry[0] != limit:
+        sem = asyncio.Semaphore(limit)
+        _db_semaphores[loop_id] = (limit, sem)
+        return sem
+    return entry[1]
+
+
+async def get_db() -> AsyncGenerator[Session, None]:
     factory = get_session_factory()
     if factory is None:
         raise RuntimeError("DATABASE_URL is not configured.")
+    sem = _get_db_semaphore()
+    try:
+        await asyncio.wait_for(sem.acquire(), timeout=_DB_ADMISSION_TIMEOUT_SECONDS)
+    except asyncio.TimeoutError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database capacity temporarily saturated; please retry.",
+            headers={"Retry-After": "1"},
+        ) from exc
+
+    with _pool_lock:
+        _pool_telemetry["sessionsOpened"] = int(_pool_telemetry["sessionsOpened"]) + 1
     db = factory()
     try:
         yield db
     finally:
-        db.close()
+        try:
+            await anyio.to_thread.run_sync(db.close, abandon_on_cancel=True)
+        finally:
+            with _pool_lock:
+                _pool_telemetry["sessionsClosed"] = int(_pool_telemetry["sessionsClosed"]) + 1
+            sem.release()
 
 
-def check_database_readiness() -> Literal["connected", "not_configured", "unreachable"]:
+def get_pool_stats() -> dict[str, int | float | str]:
+    """Return non-blocking SQLAlchemy connection pool utilization metrics."""
     engine = get_engine()
     if engine is None:
+        return {"status": "not_configured"}
+    pool = engine.pool
+    stats: dict[str, int | float | str] = {"status": "active"}
+    for attr in ("size", "checkedin", "checkedout", "overflow"):
+        fn = getattr(pool, attr, None)
+        if callable(fn):
+            try:
+                stats[attr] = int(fn())
+            except Exception:
+                pass
+    with _pool_lock:
+        checkins = int(_pool_telemetry["checkins"])
+        total_hold = float(_pool_telemetry["totalHoldMs"])
+        stats["checkouts"] = int(_pool_telemetry["checkouts"])
+        stats["checkins"] = checkins
+        stats["avgHoldMs"] = round(total_hold / checkins, 2) if checkins > 0 else 0.0
+        stats["maxHoldMs"] = round(float(_pool_telemetry["maxHoldMs"]), 2)
+        stats["sessionsOpened"] = int(_pool_telemetry["sessionsOpened"])
+        stats["sessionsClosed"] = int(_pool_telemetry["sessionsClosed"])
+    return stats
+
+
+def check_database_readiness(timeout_seconds: float = 2.0) -> Literal["connected", "not_configured", "unreachable"]:
+    """Bounded readiness probe that bypasses the app pool and fails within probe deadlines."""
+    settings = get_settings()
+    raw_url = settings.database_url.strip()
+    if not raw_url:
         return "not_configured"
+    normalized = normalize_postgres_url(raw_url)
+    if normalized.startswith("sqlite"):
+        engine = get_engine()
+        if engine is None:
+            return "not_configured"
+        try:
+            with engine.connect() as conn:
+                conn.execute(text("SELECT 1"))
+            return "connected"
+        except Exception as exc:
+            logger.warning("Database readiness check failed (%s)", type(exc).__name__)
+            return "unreachable"
+
+    import psycopg
+
+    psycopg_url = normalized.replace("postgresql+psycopg://", "postgresql://", 1)
+    connect_args = build_postgres_connect_args(normalized)
+    connect_args["connect_timeout"] = max(1, int(timeout_seconds))
+    connect_args.pop("prepare_threshold", None)
+    timeout_ms = max(500, int(timeout_seconds * 1000))
     try:
-        with engine.connect() as conn:
-            conn.execute(text("SELECT 1"))
+        with psycopg.connect(psycopg_url, **connect_args) as conn:
+            conn.execute(f"SET LOCAL statement_timeout = {timeout_ms}")
+            conn.execute("SELECT 1")
+            conn.rollback()
         return "connected"
     except Exception as exc:
         logger.warning("Database readiness check failed (%s)", type(exc).__name__)

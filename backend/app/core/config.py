@@ -57,10 +57,30 @@ class Settings(BaseSettings):
     video_stream_provider: str = "none"
     video_stream_enabled: bool = False
 
+    # Redis & Distributed Coordination (optional for single-instance dev; required for multi-instance)
+    redis_enabled: bool = False
+    redis_url: str = ""
+    redis_key_prefix: str = ""
+    redis_connect_timeout_seconds: float = 2.0
+    redis_operation_timeout_seconds: float = 1.5
+    realtime_manager: str = "memory"  # "memory" | "redis"
+    rate_limit_backend: str = "memory"  # "memory" | "redis"
+    multi_instance_mode: bool = False
+    socketio_max_connections: int = 0  # 0 = unlimited; set e.g. 600 per instance in prod
+    auth_revalidate_interval_seconds: int = 120
+
     @property
     def is_production(self) -> bool:
         # Fail-safe: anything other than development/test is treated as production.
         return self.environment.strip().lower() not in ("development", "test")
+
+    @property
+    def effective_redis_prefix(self) -> str:
+        prefix = self.redis_key_prefix.strip()
+        if prefix:
+            return prefix
+        env = self.environment.strip().lower() or "development"
+        return f"dlink:{env}"
 
     @model_validator(mode="after")
     def _validate_security(self):
@@ -71,6 +91,33 @@ class Settings(BaseSettings):
 
         if self.super_admin_initial_password and len(self.super_admin_initial_password) < 10:
             raise ValueError("SUPER_ADMIN_INITIAL_PASSWORD must be at least 10 characters.")
+
+        rt_mgr = self.realtime_manager.strip().lower()
+        if rt_mgr not in ("memory", "redis"):
+            raise ValueError("REALTIME_MANAGER must be 'memory' or 'redis'.")
+        self.realtime_manager = rt_mgr
+
+        rl_backend = self.rate_limit_backend.strip().lower()
+        if rl_backend not in ("memory", "redis"):
+            raise ValueError("RATE_LIMIT_BACKEND must be 'memory' or 'redis'.")
+        self.rate_limit_backend = rl_backend
+
+        if self.multi_instance_mode:
+            if not self.redis_enabled or not self.redis_url.strip():
+                raise ValueError(
+                    "MULTI_INSTANCE_MODE=true requires REDIS_ENABLED=true and REDIS_URL."
+                )
+            if self.realtime_manager != "redis" or self.rate_limit_backend != "redis":
+                raise ValueError(
+                    "MULTI_INSTANCE_MODE=true requires REALTIME_MANAGER=redis and RATE_LIMIT_BACKEND=redis."
+                )
+
+        if (self.realtime_manager == "redis" or self.rate_limit_backend == "redis") and (
+            not self.redis_enabled or not self.redis_url.strip()
+        ):
+            raise ValueError(
+                "REALTIME_MANAGER=redis or RATE_LIMIT_BACKEND=redis requires REDIS_ENABLED=true and REDIS_URL."
+            )
 
         if self.is_production:
             if len(self.jwt_secret.strip()) < 32:

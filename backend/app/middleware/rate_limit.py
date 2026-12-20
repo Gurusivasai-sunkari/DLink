@@ -1,15 +1,45 @@
 import ipaddress
+import logging
 import math
 import threading
 import time
+import uuid
 from collections import deque
 
+import redis
 from fastapi import HTTPException, Request, status
 
 from app.core.config import get_settings
+from app.integrations.redis_client import get_redis_client
 from app.security.jwt import decode_auth_token
 
+logger = logging.getLogger(__name__)
+
 MAX_TRACKED_KEYS = 10_000
+
+_REDIS_SLIDING_WINDOW_LUA = """
+local key = KEYS[1]
+local now = tonumber(ARGV[1])
+local cutoff = tonumber(ARGV[2])
+local max_req = tonumber(ARGV[3])
+local window_ms = tonumber(ARGV[4])
+local member = ARGV[5]
+
+redis.call('ZREMRANGEBYSCORE', key, '-inf', cutoff)
+local count = redis.call('ZCARD', key)
+if count >= max_req then
+    local oldest = redis.call('ZRANGE', key, 0, 0, 'WITHSCORES')
+    local retry_after = 1
+    if oldest and #oldest >= 2 then
+        local oldest_ts = tonumber(oldest[2])
+        retry_after = math.max(1, math.ceil((oldest_ts + (window_ms / 1000.0)) - now))
+    end
+    return {0, retry_after}
+end
+redis.call('ZADD', key, now, member)
+redis.call('PEXPIRE', key, window_ms)
+return {1, 0}
+"""
 
 
 def _normalize_ip(raw: str | None) -> str | None:
@@ -62,8 +92,7 @@ def _extract_rate_limit_key(request: Request, *, prefer_user: bool) -> str:
 
 class SlidingWindowRateLimiter:
     """
-    Process-local sliding-window rate limiter.
-    Note: In-memory counters are per-instance and not shared across multiple backend instances.
+    Sliding-window rate limiter supporting process-local memory and atomic Redis backends.
     """
 
     def __init__(
@@ -73,23 +102,30 @@ class SlidingWindowRateLimiter:
         message: str,
         *,
         prefer_user: bool = False,
+        scope: str = "default",
+        fail_closed_on_redis_error: bool = False,
+        fallback_divisor: int = 2,
     ):
         self.max_requests = max_requests
         self.window_seconds = window_seconds
         self.message = message
         self.prefer_user = prefer_user
+        self.scope = scope
+        self.fail_closed_on_redis_error = fail_closed_on_redis_error
+        self.fallback_divisor = max(1, int(fallback_divisor))
         self._hits: dict[str, deque[float]] = {}
         self._lock = threading.Lock()
+        self._lua_sha: str | None = None
 
     def _purge(self, cutoff: float) -> None:
         stale = [k for k, q in self._hits.items() if not q or q[-1] <= cutoff]
         for k in stale:
             del self._hits[k]
 
-    def __call__(self, request: Request) -> None:
-        key = _extract_rate_limit_key(request, prefer_user=self.prefer_user)
+    def _check_memory(self, key: str, *, max_override: int | None = None) -> None:
         now = time.monotonic()
         cutoff = now - self.window_seconds
+        limit = max_override if max_override is not None else self.max_requests
         with self._lock:
             if len(self._hits) >= MAX_TRACKED_KEYS:
                 self._purge(cutoff)
@@ -99,7 +135,7 @@ class SlidingWindowRateLimiter:
                 self._hits[key] = q
             while q and q[0] <= cutoff:
                 q.popleft()
-            if len(q) >= self.max_requests:
+            if len(q) >= limit:
                 retry_after = max(1, math.ceil(q[0] + self.window_seconds - now))
                 raise HTTPException(
                     status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -108,16 +144,122 @@ class SlidingWindowRateLimiter:
                 )
             q.append(now)
 
+    def _fallback_memory_limit(self) -> int | None:
+        settings = get_settings()
+        if settings.multi_instance_mode:
+            return max(1, self.max_requests // self.fallback_divisor)
+        return None
+
+    def _check_redis(self, key: str) -> None:
+        settings = get_settings()
+        client = get_redis_client()
+        if client is None:
+            if self.fail_closed_on_redis_error:
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="Rate limit service unavailable.",
+                )
+            self._check_memory(key, max_override=self._fallback_memory_limit())
+            return
+
+        redis_key = f"{settings.effective_redis_prefix}:rl:{self.scope}:{key}"
+        now = time.time()
+        cutoff = now - self.window_seconds
+        window_ms = int(self.window_seconds * 1000)
+        member = f"{now:.6f}:{uuid.uuid4().hex[:8]}"
+
+        try:
+            if isinstance(client, redis.Redis):
+                cached = getattr(self, "_registered_script_entry", None)
+                if cached is None or cached[0] != id(client):
+                    script = client.register_script(_REDIS_SLIDING_WINDOW_LUA)
+                    self._registered_script_entry = (id(client), script)
+                else:
+                    script = cached[1]
+                res = script(
+                    keys=[redis_key],
+                    args=[
+                        f"{now:.6f}",
+                        f"{cutoff:.6f}",
+                        str(self.max_requests),
+                        str(window_ms),
+                        member,
+                    ],
+                )
+            else:
+                res = client.eval(
+                    _REDIS_SLIDING_WINDOW_LUA,
+                    1,
+                    redis_key,
+                    f"{now:.6f}",
+                    f"{cutoff:.6f}",
+                    str(self.max_requests),
+                    str(window_ms),
+                    member,
+                )
+            allowed = int(res[0]) if res else 1
+            retry_after = int(res[1]) if res and len(res) > 1 else 1
+        except HTTPException:
+            raise
+        except Exception as exc:
+            logger.warning(
+                "Redis rate-limit check failed for scope=%s (%s)",
+                self.scope,
+                type(exc).__name__,
+            )
+            if self.fail_closed_on_redis_error:
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="Rate limit service temporarily unavailable.",
+                ) from exc
+            self._check_memory(key, max_override=self._fallback_memory_limit())
+            return
+
+        if not allowed:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=self.message,
+                headers={"Retry-After": str(max(1, retry_after))},
+            )
+
+    def __call__(self, request: Request) -> None:
+        key = _extract_rate_limit_key(request, prefer_user=self.prefer_user)
+        settings = get_settings()
+        if settings.rate_limit_backend == "redis":
+            self._check_redis(key)
+        else:
+            self._check_memory(key)
+
 
 auth_rate_limiter = SlidingWindowRateLimiter(
-    20, 900, "Too many authentication attempts. Please try again later.", prefer_user=False
+    20,
+    900,
+    "Too many authentication attempts. Please try again later.",
+    prefer_user=False,
+    scope="auth",
+    fail_closed_on_redis_error=True,
 )
 report_rate_limiter = SlidingWindowRateLimiter(
-    15, 900, "Report rate limit exceeded. Please wait before submitting more reports.", prefer_user=True
+    15,
+    900,
+    "Report rate limit exceeded. Please wait before submitting more reports.",
+    prefer_user=True,
+    scope="report",
+    fail_closed_on_redis_error=True,
 )
 content_write_rate_limiter = SlidingWindowRateLimiter(
-    20, 60, "Posting too fast. Please wait a moment before submitting again.", prefer_user=True
+    20,
+    60,
+    "Posting too fast. Please wait a moment before submitting again.",
+    prefer_user=True,
+    scope="content_write",
+    fallback_divisor=4,
 )
 upload_rate_limiter = SlidingWindowRateLimiter(
-    30, 900, "Upload rate limit exceeded. Please wait before uploading more files.", prefer_user=True
+    30,
+    900,
+    "Upload rate limit exceeded. Please wait before uploading more files.",
+    prefer_user=True,
+    scope="upload",
+    fail_closed_on_redis_error=True,
 )

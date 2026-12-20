@@ -1137,6 +1137,10 @@ export function App() {
       onMessage: (payload) => {
         if (!isMountedRef.current) return;
         if (seenRealtimeIdsRef.current.has(payload.id)) return;
+        if (seenRealtimeIdsRef.current.size >= 1000) {
+          const oldest = seenRealtimeIdsRef.current.values().next().value;
+          if (oldest !== undefined) seenRealtimeIdsRef.current.delete(oldest);
+        }
         seenRealtimeIdsRef.current.add(payload.id);
         setCommunityMessages((prev) => {
           if (prev.some((m) => m.id === payload.id)) return prev;
@@ -1156,7 +1160,12 @@ export function App() {
               idx === tempIdx ? { ...mapped, isOwnMessage: m.isOwnMessage || mapped.isOwnMessage } : m
             );
           }
-          return [...prev, mapped];
+          const next = [...prev, mapped];
+          if (next.length <= 300) return next;
+          const pendingOptimistic = next.filter((m) => m.id.startsWith('msg-tmp-'));
+          const settled = next.filter((m) => !m.id.startsWith('msg-tmp-'));
+          const keepCount = Math.max(0, 300 - pendingOptimistic.length);
+          return [...settled.slice(-keepCount), ...pendingOptimistic];
         });
         if (
           activeChatIdRef.current !== payload.communityId &&
@@ -1173,71 +1182,78 @@ export function App() {
         if (connected) {
           setRealtimeError(null);
           if (hasSocketConnectedRef.current && hasBackendAuth()) {
-            // Silent state reconciliation after a WebSocket reconnect
-            void apiClient
-              .getNotifications()
-              .then((res) => {
-                if (isMountedRef.current) {
-                  setNotifications(res.notifications.map(mapBackendNotification));
-                }
-              })
-              .catch(() => undefined);
-            void apiClient
-              .listCommunities()
-              .then((res) => {
-                if (isMountedRef.current) {
-                  setCommunities(res.communities.map(mapBackendCommunity));
-                }
-              })
-              .catch(() => undefined);
-            const activeCid = activeChatIdRef.current;
-            if (activeCid) {
-              void loadCommunityMessages(activeCid).catch(() => undefined);
-            }
-            // Reconcile existing feed items (reactions/comments/edits) without reshuffling For You
-            const activeFeed = feedFilterRef.current;
-            void apiClient
-              .listPosts({ page: 1, limit: 20, filter: activeFeed })
-              .then((res) => {
-                if (!isMountedRef.current) return;
-                const serverPosts = res.posts.map((p) =>
-                  mapBackendPost(p, currentUserIdRef.current)
-                );
-                const byId = new Map(serverPosts.map((p) => [p.id, p]));
-                const unseen: CommunityPost[] = [];
-                setPosts((prev) => {
-                  const prevIds = new Set(prev.map((p) => p.id));
-                  serverPosts.forEach((sp) => {
-                    if (!prevIds.has(sp.id)) unseen.push(sp);
-                  });
-                  const updated = prev.map((existing) => {
-                    const fresh = byId.get(existing.id);
-                    if (!fresh) return existing;
-                    return {
-                      ...existing,
-                      title: fresh.title,
-                      content: fresh.content,
-                      likes: fresh.likes,
-                      reactions: fresh.reactions,
-                      myReaction: fresh.myReaction,
-                      likedByMe: fresh.likedByMe,
-                      comments: fresh.comments,
-                    };
-                  });
-                  if (activeFeed !== 'for_you' && unseen.length > 0) {
-                    return [...unseen, ...updated];
+            const reconnectEpoch = sessionEpoch.current;
+            const jitterMs = 200 + Math.floor(Math.random() * 1400);
+            window.setTimeout(() => {
+              if (!isMountedRef.current || reconnectEpoch !== sessionEpoch.current || !hasBackendAuth()) {
+                return;
+              }
+              // Silent state reconciliation after a WebSocket reconnect (jittered to avoid reconnect storms)
+              void apiClient
+                .getNotifications()
+                .then((res) => {
+                  if (isMountedRef.current && reconnectEpoch === sessionEpoch.current) {
+                    setNotifications(res.notifications.map(mapBackendNotification));
                   }
-                  return updated;
-                });
-                if (activeFeed === 'for_you' && unseen.length > 0) {
-                  setPendingFeedPosts((prev) => {
-                    const existingIds = new Set(prev.map((p) => p.id));
-                    const fresh = unseen.filter((p) => !existingIds.has(p.id));
-                    return fresh.length > 0 ? [...fresh, ...prev] : prev;
+                })
+                .catch(() => undefined);
+              void apiClient
+                .listCommunities()
+                .then((res) => {
+                  if (isMountedRef.current && reconnectEpoch === sessionEpoch.current) {
+                    setCommunities(res.communities.map(mapBackendCommunity));
+                  }
+                })
+                .catch(() => undefined);
+              const activeCid = activeChatIdRef.current;
+              if (activeCid) {
+                void loadCommunityMessages(activeCid).catch(() => undefined);
+              }
+              // Reconcile existing feed items (reactions/comments/edits) without reshuffling For You
+              const activeFeed = feedFilterRef.current;
+              void apiClient
+                .listPosts({ page: 1, limit: 20, filter: activeFeed })
+                .then((res) => {
+                  if (!isMountedRef.current || reconnectEpoch !== sessionEpoch.current) return;
+                  const serverPosts = res.posts.map((p) =>
+                    mapBackendPost(p, currentUserIdRef.current)
+                  );
+                  const byId = new Map(serverPosts.map((p) => [p.id, p]));
+                  const unseen: CommunityPost[] = [];
+                  setPosts((prev) => {
+                    const prevIds = new Set(prev.map((p) => p.id));
+                    serverPosts.forEach((sp) => {
+                      if (!prevIds.has(sp.id)) unseen.push(sp);
+                    });
+                    const updated = prev.map((existing) => {
+                      const fresh = byId.get(existing.id);
+                      if (!fresh) return existing;
+                      return {
+                        ...existing,
+                        title: fresh.title,
+                        content: fresh.content,
+                        likes: fresh.likes,
+                        reactions: fresh.reactions,
+                        myReaction: fresh.myReaction,
+                        likedByMe: fresh.likedByMe,
+                        comments: fresh.comments,
+                      };
+                    });
+                    if (activeFeed !== 'for_you' && unseen.length > 0) {
+                      return [...unseen, ...updated];
+                    }
+                    return updated;
                   });
-                }
-              })
-              .catch(() => undefined);
+                  if (activeFeed === 'for_you' && unseen.length > 0) {
+                    setPendingFeedPosts((prev) => {
+                      const existingIds = new Set(prev.map((p) => p.id));
+                      const fresh = unseen.filter((p) => !existingIds.has(p.id));
+                      return fresh.length > 0 ? [...fresh, ...prev] : prev;
+                    });
+                  }
+                })
+                .catch(() => undefined);
+            }, jitterMs);
           }
           hasSocketConnectedRef.current = true;
         }
@@ -2771,16 +2787,19 @@ export function App() {
         timestamp: 'Sending...',
       };
       setCommunityMessages((prev) => [...prev, optimisticMsg]);
-      apiClient
-        .sendCommunityMessage(communityId, {
-          text,
-          isAnonymous,
-          imageUrl,
-          mediaIds,
-          fileName,
-          replyToId: replyTo?.id,
-        })
-        .then((res) => {
+      const clientMessageId = tempId;
+      const sendPayload = {
+        text,
+        isAnonymous,
+        imageUrl,
+        mediaIds,
+        fileName,
+        replyToId: replyTo?.id,
+        clientMessageId,
+      };
+      const attemptSend = async (attempt: number): Promise<void> => {
+        try {
+          const res = await apiClient.sendCommunityMessage(communityId, sendPayload);
           if (epoch !== sessionEpoch.current) return;
           if (res.heldForReview) {
             setCommunityMessages((prev) => prev.filter((m) => m.id !== tempId));
@@ -2802,12 +2821,21 @@ export function App() {
                 : m
             );
           });
-        })
-        .catch((err) => {
+        } catch (err) {
           if (epoch !== sessionEpoch.current) return;
+          const isRetryable =
+            !(err instanceof ApiError) || err.status === 0 || err.status >= 500;
+          if (isRetryable && attempt < 2) {
+            const backoffMs = 600 * Math.pow(2, attempt) + Math.floor(Math.random() * 250);
+            await new Promise((resolve) => setTimeout(resolve, backoffMs));
+            if (epoch !== sessionEpoch.current) return;
+            return attemptSend(attempt + 1);
+          }
           setCommunityMessages((prev) => prev.filter((m) => m.id !== tempId));
           showToast(err instanceof Error ? err.message : 'Message failed', 'warning');
-        });
+        }
+      };
+      void attemptSend(0);
       return;
     }
 

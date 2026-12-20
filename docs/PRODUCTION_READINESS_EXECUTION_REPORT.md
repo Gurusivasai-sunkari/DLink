@@ -1,4 +1,4 @@
-﻿# DLink engineering readiness, 19 December 2026
+# DLink engineering readiness, 19 December 2026
 
 ## Decision
 Local code preparation is in progress. Production readiness remains unverified. The Neon schema needs the prepared migration, Docker is unavailable on this machine, and authenticated browser, cloud, and representative load verification remain pending.
@@ -107,3 +107,31 @@ After the final room-delivery and moderation-count changes, the frontend product
 The post composer previously fetched active official hashtags only when opened. While it stayed open, a Super Admin create, rename, or deactivate event did not update its suggestions. The composer now subscribes to `hashtag:updated`, updates visible tags immediately, and refreshes from the API with request ordering protection. It still fetches on opening so changes made while closed are shown.
 
 In isolated two-session headless Edge verification, a Super Admin-created hashtag appeared in the open student composer in 150 ms; a rename appeared in 102 ms; deactivation removed it in 68 ms. No console errors or failed API responses were recorded. The frontend production build and `git diff --check` passed. These are single local samples, not production latency guarantees.
+
+
+## 8,000-User / 1,000-Concurrent-User Scalability Engineering (Phase 11)
+
+### Target & Workload Model
+- **Target**: 8,000 registered users, 1,000 concurrent active users, up to 1,000 persistent Socket.IO connections, and 1,250-user headroom.
+- **Provisional throughput**: 70–100 req/s sustained HTTP, 150–200 req/s short bursts, with realistic think times across Home feed (28%), post detail (18%), chat history (14%), notifications (12%), Study Hub (10%), communities (8%), Fun Zone (6%), and chat send (4%).
+- **Provisional staging objectives**: Common reads p95 < 300 ms, Home feed p95 < 500 ms, chat ack p95 < 300 ms, realtime delivery p95 < 500 ms, server 5xx < 0.1%.
+
+### Distributed Architecture & Configuration
+- **Redis Client (`backend/app/integrations/redis_client.py`)**: Shared pooled sync/async Redis clients with configurable timeouts (`REDIS_CONNECT_TIMEOUT_SECONDS=2.0`, `REDIS_OPERATION_TIMEOUT_SECONDS=1.5`), environment-scoped key prefix (`REDIS_KEY_PREFIX`, default `dlink:<environment>`), and clean shutdown.
+- **Configuration Guard (`backend/app/core/config.py`)**: `MULTI_INSTANCE_MODE=true` fails fast at startup unless `REDIS_ENABLED=true`, `REDIS_URL` is set, `REALTIME_MANAGER=redis`, and `RATE_LIMIT_BACKEND=redis`. Single-instance development continues to run with `memory` defaults.
+- **Socket.IO (`backend/app/integrations/realtime/socketio_server.py`)**: Uses `socketio.AsyncRedisManager` when `REALTIME_MANAGER=redis` and a Redis pub/sub control channel (`<prefix>:realtime:control`) so `revoke_user_community_room` and `revoke_user_sockets` propagate across all backend instances.
+- **Distributed Rate Limiting (`backend/app/middleware/rate_limit.py`)**: Atomic Redis sorted-set Lua sliding window (`_REDIS_SLIDING_WINDOW_LUA`) with `PEXPIRE` and `Retry-After`. `auth_rate_limiter` fails closed (HTTP 503) on Redis errors; write limiters fall back to process-local memory on transient Redis errors.
+
+### Chat Idempotency & Frontend Resilience
+- **Database & Migration**: Added nullable `clientMessageId` (`VARCHAR(80)`) and unique constraint `CommunityMessage_communityId_authorId_clientMessageId_key` in `backend/alembic/versions/0016_chat_message_idempotency.py` (down_revision `0015_report_user_fks`).
+- **Backend (`backend/app/api/routes/communities.py`)**: `POST /api/communities/{community_id}/messages` accepts `clientMessageId`, deduplicates retries (including concurrent `IntegrityError` races), returns `409 Conflict` if reused with different content, and isolates uniqueness by `(communityId, authorId, clientMessageId)`.
+- **Frontend (`frontend/src/App.tsx`, `frontend/src/services/api.ts`)**: Sends `clientMessageId` on optimistic chat sends with bounded retries (up to 2 retries on network/5xx errors with exponential backoff + jitter), bounds `seenRealtimeIdsRef` (1,000) and `communityMessages` (300), and adds 200–1600 ms jitter to reconnect reconciliation.
+
+### Connection Budget, Backpressure & Observability
+- **Connection Budget**: With `DB_POOL_SIZE=3`, `DB_MAX_OVERFLOW=5`, and `--workers 1` per container: 1 instance = max 8 pooled DB connections; 2 instances = 16; 3 instances = 24; 4 instances = 32.
+- **Observability**: `backend/app/core/metrics.py` tracks low-cardinality HTTP status classes, latency buckets, and in-flight requests; `GET /api/admin/metrics` exposes HTTP metrics, SQLAlchemy pool stats (`get_pool_stats`), Redis status, and local socket count to admins. `/api/health/ready` verifies Redis when `REALTIME_MANAGER=redis` or `RATE_LIMIT_BACKEND=redis`.
+- **Deployment Templates**: Added `deploy/cloud-run/cloudrun-production-multi.yaml` (2–4 instances, `sessionAffinity: true`, `containerConcurrency: 250`, Redis enabled).
+
+### Verification Status & Remaining Approvals
+- **Blocked (no local Docker, Redis, or PostgreSQL)**: Real Redis pub/sub integration, multi-instance cross-process Socket.IO, PostgreSQL migration replay for `0015` and `0016`, and 250–1,250 user staging load tests.
+- **Requires Explicit Approval**: Shared Neon migration (`0015` then `0016`), Redis & staging provisioning, cloud provider selection, cloud load testing, Git commit/push, and production deployment.

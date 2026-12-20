@@ -1,6 +1,8 @@
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import hashlib
+import random
 import threading
 import time
 from typing import Any, Literal
@@ -34,8 +36,9 @@ class ModerationClassifier(ABC):
 
 
 _KEYWORD_CACHE_TTL_SEC = 30.0
+_KEYWORD_CACHE_MAX_ENTRIES = 16
 _keyword_cache_lock = threading.Lock()
-_keyword_cache: dict[str, tuple[float, list[str]]] = {}
+_keyword_cache: dict[str, tuple[float, float, list[str]]] = {}
 
 
 def invalidate_moderation_keyword_cache() -> None:
@@ -54,12 +57,13 @@ class DictionaryModerationClassifier(ModerationClassifier):
         text: str,
         target_type: ModeratedTargetType,
     ) -> ModerationDecision:
-        bind_key = str(db.get_bind().url)
+        raw_url = str(db.get_bind().url)
+        bind_key = hashlib.sha256(raw_url.encode("utf-8")).hexdigest()[:16]
         now = time.monotonic()
         with _keyword_cache_lock:
             cached = _keyword_cache.get(bind_key)
-            if cached is not None and (now - cached[0]) < _KEYWORD_CACHE_TTL_SEC:
-                keywords = cached[1]
+            if cached is not None and (now - cached[0]) < cached[1]:
+                keywords = cached[2]
             else:
                 keywords = None
 
@@ -73,8 +77,12 @@ class DictionaryModerationClassifier(ModerationClassifier):
                 .all()
             )
             keywords = [r[0] for r in rows]
+            ttl_with_jitter = _KEYWORD_CACHE_TTL_SEC + random.uniform(-3.0, 3.0)
             with _keyword_cache_lock:
-                _keyword_cache[bind_key] = (now, keywords)
+                if len(_keyword_cache) >= _KEYWORD_CACHE_MAX_ENTRIES:
+                    oldest_key = min(_keyword_cache, key=lambda k: _keyword_cache[k][0])
+                    del _keyword_cache[oldest_key]
+                _keyword_cache[bind_key] = (now, ttl_with_jitter, keywords)
         version_key = f"{len(keywords)}:{keywords[0] if keywords else ''}"
         result = check_text_moderation(text, keywords, version_key, self.config)
 

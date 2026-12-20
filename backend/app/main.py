@@ -14,12 +14,16 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.api.routes import admin, auth, communities, events, fun_zone, media, posts, reports, study, users
 from app.core.config import get_settings
-from app.database.session import check_database_readiness, get_session_factory, reset_engine_cache
+from app.core.metrics import runtime_metrics
+from app.database.session import check_database_readiness, get_pool_stats, get_session_factory, reset_engine_cache
 from app.integrations.realtime.socketio_server import (
     graceful_shutdown_socketio,
     set_socketio_event_loop,
     sio,
+    start_realtime_control_listener,
+    stop_realtime_control_listener,
 )
+from app.integrations.redis_client import check_redis_readiness, close_redis_clients
 from app.integrations.storage.registry import get_media_storage
 from app.services.bootstrap import ensure_super_admin_bootstrap
 
@@ -30,6 +34,7 @@ logger = logging.getLogger("dlink")
 async def lifespan(app_instance: FastAPI):
     app_instance.state.shutting_down = False
     set_socketio_event_loop(asyncio.get_running_loop())
+    start_realtime_control_listener()
     factory = get_session_factory()
     if factory is not None:
         try:
@@ -45,7 +50,15 @@ async def lifespan(app_instance: FastAPI):
     finally:
         app_instance.state.shutting_down = True
         try:
+            await asyncio.wait_for(stop_realtime_control_listener(), timeout=2.0)
+        except Exception:
+            pass
+        try:
             await asyncio.wait_for(graceful_shutdown_socketio(), timeout=5.0)
+        except Exception:
+            pass
+        try:
+            await asyncio.wait_for(close_redis_clients(), timeout=2.0)
         except Exception:
             pass
         set_socketio_event_loop(None)
@@ -70,6 +83,7 @@ def create_fastapi_app() -> FastAPI:
     @app.middleware("http")
     async def security_and_logging_middleware(request: Request, call_next):
         started = time.monotonic()
+        runtime_metrics.inc_in_flight()
         try:
             response = await call_next(request)
         except Exception:
@@ -78,6 +92,8 @@ def create_fastapi_app() -> FastAPI:
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 content={"error": "Internal server error."},
             )
+        finally:
+            runtime_metrics.dec_in_flight()
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
@@ -92,8 +108,11 @@ def create_fastapi_app() -> FastAPI:
             response.headers["Content-Security-Policy"] = (
                 "default-src 'none'; frame-ancestors 'none'"
             )
-        if settings.environment != "test":
-            elapsed_ms = round((time.monotonic() - started) * 1000, 1)
+        elapsed_ms = round((time.monotonic() - started) * 1000, 1)
+        runtime_metrics.record_request(response.status_code, elapsed_ms)
+        if settings.environment != "test" and (
+            not is_prod or response.status_code >= 400 or elapsed_ms >= 500.0
+        ):
             print(
                 json.dumps(
                     {
@@ -159,8 +178,25 @@ def create_fastapi_app() -> FastAPI:
         )
 
     @app.get("/api/health/live", tags=["System"])
-    def liveness_check():
+    async def liveness_check():
         return {"ok": True, "service": "dlink-fastapi-backend"}
+
+    if not is_prod:
+        @app.get("/api/health/metrics", tags=["System"])
+        async def metrics_check():
+            import anyio
+
+            limiter = anyio.to_thread.current_default_thread_limiter()
+            stats = limiter.statistics()
+            return {
+                "runtime": runtime_metrics.snapshot(),
+                "pool": get_pool_stats(),
+                "threads": {
+                    "borrowed": stats.borrowed_tokens,
+                    "total": stats.total_tokens,
+                    "tasksWaiting": stats.tasks_waiting,
+                },
+            }
 
     @app.get("/api/health/ready", tags=["System"])
     def readiness_check(request: Request):
@@ -175,6 +211,25 @@ def create_fastapi_app() -> FastAPI:
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 content={"ok": False, "service": "dlink-fastapi-backend", "database": database},
             )
+        redis_required = settings.realtime_manager == "redis" or settings.rate_limit_backend == "redis"
+        if redis_required:
+            redis_status = check_redis_readiness()
+            if redis_status != "connected":
+                return JSONResponse(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    content={
+                        "ok": False,
+                        "service": "dlink-fastapi-backend",
+                        "database": database,
+                        "redis": redis_status,
+                    },
+                )
+            return {
+                "ok": True,
+                "service": "dlink-fastapi-backend",
+                "database": database,
+                "redis": redis_status,
+            }
         return {"ok": True, "service": "dlink-fastapi-backend", "database": database}
 
     @app.get("/api/health", tags=["System"])

@@ -2700,3 +2700,21 @@ def update_official_hashtag(
         rooms=["role:admin", "campus:global"],
     )
     return {"hashtag": h_payload}
+
+
+@router.get("/metrics")
+def get_runtime_metrics(
+    _auth: AuthPayload = Depends(require_roles(UserRole.ADMIN, UserRole.SUPER_ADMIN)),
+):
+    from app.core.metrics import runtime_metrics
+    from app.database.session import get_pool_stats
+    from app.integrations.realtime.socketio_server import sio
+    from app.integrations.redis_client import check_redis_readiness
+
+    local_sockets = len(list(sio.manager.get_participants("/", None)))
+    return {
+        "http": runtime_metrics.snapshot(),
+        "dbPool": get_pool_stats(),
+        "redis": check_redis_readiness(),
+        "localSocketConnections": local_sockets,
+    }

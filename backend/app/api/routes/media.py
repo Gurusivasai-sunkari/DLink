@@ -52,7 +52,11 @@ router = APIRouter(prefix="/api/media", tags=["Media"])
 # /complete downloads and decodes the image (CPU + memory heavy), so it is rate limited too.
 # Separate instance so presign + complete do not halve each other's budget.
 complete_rate_limiter = SlidingWindowRateLimiter(
-    30, 900, "Upload verification rate limit exceeded. Please wait before trying again.", prefer_user=True
+    30,
+    900,
+    "Upload verification rate limit exceeded. Please wait before trying again.",
+    prefer_user=True,
+    scope="media_complete",
 )
 
 # Roles that may remove other people's media (previously: every non-student role).

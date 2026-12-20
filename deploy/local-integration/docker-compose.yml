@@ -1,0 +1,134 @@
+name: dlink-phase12-test
+
+networks:
+  dlink_phase12_net:
+    driver: bridge
+
+services:
+  postgres:
+    image: postgres:18-alpine
+    container_name: dlink-phase12-postgres
+    environment:
+      POSTGRES_USER: dlink_test
+      POSTGRES_PASSWORD: dlink_local_test_pg_pw
+      POSTGRES_DB: dlink_test
+    ports:
+      - "127.0.0.1:5433:5432"
+    networks:
+      - dlink_phase12_net
+    cpus: 1.0
+    mem_limit: 768m
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dlink_test -d dlink_test"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+
+  redis:
+    image: redis:7.4-alpine
+    container_name: dlink-phase12-redis
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    ports:
+      - "127.0.0.1:6379:6379"
+    networks:
+      - dlink_phase12_net
+    cpus: 0.5
+    mem_limit: 256m
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 3s
+
+  backend-a:
+    image: dlink-backend:phase12-test
+    build:
+      context: ../../backend
+      dockerfile: Dockerfile
+    container_name: dlink-phase12-backend-a
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      PORT: "8080"
+      ENVIRONMENT: test
+      FRONTEND_URL: http://localhost:5173
+      TRUST_PROXY_HEADERS: "false"
+      DATABASE_URL: postgresql+psycopg://dlink_test:dlink_local_test_pg_pw@postgres:5432/dlink_test?sslmode=disable
+      DIRECT_URL: postgresql+psycopg://dlink_test:dlink_local_test_pg_pw@postgres:5432/dlink_test?sslmode=disable
+      DB_POOL_SIZE: "3"
+      DB_MAX_OVERFLOW: "5"
+      JWT_SECRET: phase12-local-test-jwt-secret-not-for-production-32chars
+      JWT_EXPIRES_MINUTES: "1440"
+      MEDIA_STORAGE_PROVIDER: none
+      VIDEO_STREAM_PROVIDER: none
+      VIDEO_STREAM_ENABLED: "false"
+      REDIS_ENABLED: "true"
+      REDIS_URL: redis://redis:6379/0
+      REDIS_KEY_PREFIX: dlink:phase12test
+      REDIS_CONNECT_TIMEOUT_SECONDS: "2.0"
+      REDIS_OPERATION_TIMEOUT_SECONDS: "1.5"
+      REALTIME_MANAGER: redis
+      RATE_LIMIT_BACKEND: redis
+      MULTI_INSTANCE_MODE: "true"
+      AUTH_REVALIDATE_INTERVAL_SECONDS: "120"
+    ports:
+      - "127.0.0.1:8001:8080"
+    networks:
+      - dlink_phase12_net
+    cpus: 1.0
+    mem_limit: 768m
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/api/health/ready', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
+
+  backend-b:
+    image: dlink-backend:phase12-test
+    container_name: dlink-phase12-backend-b
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      PORT: "8080"
+      ENVIRONMENT: test
+      FRONTEND_URL: http://localhost:5173
+      TRUST_PROXY_HEADERS: "false"
+      DATABASE_URL: postgresql+psycopg://dlink_test:dlink_local_test_pg_pw@postgres:5432/dlink_test?sslmode=disable
+      DIRECT_URL: postgresql+psycopg://dlink_test:dlink_local_test_pg_pw@postgres:5432/dlink_test?sslmode=disable
+      DB_POOL_SIZE: "3"
+      DB_MAX_OVERFLOW: "5"
+      JWT_SECRET: phase12-local-test-jwt-secret-not-for-production-32chars
+      JWT_EXPIRES_MINUTES: "1440"
+      MEDIA_STORAGE_PROVIDER: none
+      VIDEO_STREAM_PROVIDER: none
+      VIDEO_STREAM_ENABLED: "false"
+      REDIS_ENABLED: "true"
+      REDIS_URL: redis://redis:6379/0
+      REDIS_KEY_PREFIX: dlink:phase12test
+      REDIS_CONNECT_TIMEOUT_SECONDS: "2.0"
+      REDIS_OPERATION_TIMEOUT_SECONDS: "1.5"
+      REALTIME_MANAGER: redis
+      RATE_LIMIT_BACKEND: redis
+      MULTI_INSTANCE_MODE: "true"
+      AUTH_REVALIDATE_INTERVAL_SECONDS: "120"
+    ports:
+      - "127.0.0.1:8002:8080"
+    networks:
+      - dlink_phase12_net
+    cpus: 1.0
+    mem_limit: 768m
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/api/health/ready', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 15s

@@ -1,4 +1,6 @@
 import asyncio
+import json
+import logging
 from collections.abc import Callable, Coroutine
 from functools import partial
 from typing import Any, TypeVar
@@ -8,8 +10,11 @@ import socketio
 
 from app.core.config import get_settings
 from app.database.session import get_session_factory
+from app.integrations.redis_client import get_async_redis_client, get_async_redis_pubsub_client
 from app.models import Community, CommunityMember, User, UserRole
 from app.security.jwt import decode_auth_token
+
+logger = logging.getLogger(__name__)
 
 
 def _extract_token(environ: dict[str, Any], auth: Any) -> str | None:
@@ -88,15 +93,43 @@ def _can_join_community(user_id: str, _role: UserRole, community_id: str) -> boo
     return allowed
 
 
+def _build_client_manager() -> socketio.AsyncManager | None:
+    settings = get_settings()
+    if settings.realtime_manager != "redis":
+        return None
+    channel = f"{settings.effective_redis_prefix}:socketio"
+    return socketio.AsyncRedisManager(
+        settings.redis_url.strip(),
+        channel=channel,
+        redis_options={
+            "socket_connect_timeout": settings.redis_connect_timeout_seconds,
+            "socket_timeout": None,  # Long-lived pub/sub listener must not time out when idle
+            "health_check_interval": 30,
+        },
+    )
+
+
 def create_socketio_server() -> socketio.AsyncServer:
     settings = get_settings()
-    sio = socketio.AsyncServer(
-        async_mode="asgi",
-        cors_allowed_origins=[settings.frontend_url],
-    )
+    client_manager = _build_client_manager()
+    sio_kwargs: dict[str, Any] = {
+        "async_mode": "asgi",
+        "cors_allowed_origins": [settings.frontend_url],
+        "ping_interval": 25,
+        "ping_timeout": 20,
+        "max_http_buffer_size": 65536,
+    }
+    if client_manager is not None:
+        sio_kwargs["client_manager"] = client_manager
+    sio = socketio.AsyncServer(**sio_kwargs)
 
     @sio.event
     async def connect(sid: str, environ: dict[str, Any], auth: Any = None) -> bool:
+        max_conns = settings.socketio_max_connections
+        if max_conns > 0:
+            current = len(list(sio.manager.get_participants("/", None)))
+            if current >= max_conns:
+                return False
         token = _extract_token(environ, auth)
         if not token:
             return False
@@ -109,20 +142,33 @@ def create_socketio_server() -> socketio.AsyncServer:
         )
         if not allowed:
             return False
-        await sio.save_session(sid, {"user_id": payload.user_id, "role": live_role})
-        await sio.enter_room(sid, f"user:{payload.user_id}")
-        await sio.enter_room(sid, "campus:global")
-        if live_role in (UserRole.ADMIN.value, UserRole.SUPER_ADMIN.value):
-            await sio.enter_room(sid, "role:admin")
-        if live_role == UserRole.SUPER_ADMIN.value:
-            await sio.enter_room(sid, "role:super_admin")
+        try:
+            await sio.save_session(sid, {"user_id": payload.user_id, "role": live_role})
+            await sio.enter_room(sid, f"user:{payload.user_id}")
+            await sio.enter_room(sid, "campus:global")
+            if live_role in (UserRole.ADMIN.value, UserRole.SUPER_ADMIN.value):
+                await sio.enter_room(sid, "role:admin")
+            if live_role == UserRole.SUPER_ADMIN.value:
+                await sio.enter_room(sid, "role:super_admin")
+        except KeyError:
+            # Client disconnected while DB auth was in flight; clean up any partial rooms.
+            for room in list(sio.manager.get_rooms(sid, "/")):
+                if room != sid:
+                    try:
+                        await sio.leave_room(sid, room)
+                    except Exception:
+                        pass
+            return False
         return True
 
     @sio.on("community:join")
     async def on_join(sid: str, community_id: str) -> dict[str, Any]:
         if not isinstance(community_id, str) or not community_id.strip():
             return {"ok": False, "error": "Invalid communityId"}
-        session = await sio.get_session(sid)
+        try:
+            session = await sio.get_session(sid)
+        except KeyError:
+            return {"ok": False, "error": "Session disconnected"}
         user_id = session.get("user_id") if session else None
         if not user_id:
             return {"ok": False, "error": "Authentication required"}
@@ -130,12 +176,15 @@ def create_socketio_server() -> socketio.AsyncServer:
         allowed, live_role, err = await anyio.to_thread.run_sync(
             _authorize_community_join, user_id, clean_id
         )
-        if live_role:
-            await sio.save_session(sid, {"user_id": user_id, "role": live_role})
-        if not allowed:
-            return {"ok": False, "error": err or "Community membership required"}
-        room = f"community:{clean_id}"
-        await sio.enter_room(sid, room)
+        try:
+            if live_role:
+                await sio.save_session(sid, {"user_id": user_id, "role": live_role})
+            if not allowed:
+                return {"ok": False, "error": err or "Community membership required"}
+            room = f"community:{clean_id}"
+            await sio.enter_room(sid, room)
+        except KeyError:
+            return {"ok": False, "error": "Session disconnected"}
         return {"ok": True, "room": room}
 
     @sio.on("community:leave")
@@ -175,6 +224,10 @@ def run_async_from_thread(
         return asyncio.run(call())
 
 
+def _is_distributed_manager() -> bool:
+    return isinstance(sio.manager, socketio.AsyncRedisManager)
+
+
 async def emit_realtime_event(
     event: str,
     payload: dict[str, Any],
@@ -182,18 +235,34 @@ async def emit_realtime_event(
     rooms: list[str] | tuple[str, ...],
 ) -> None:
     """Emit a Socket.IO event to one or more authorized rooms after DB commit."""
+    distributed = _is_distributed_manager()
+    timeout_s = get_settings().redis_operation_timeout_seconds if distributed else None
     delivered: set[str] = set()
     for room in rooms:
         if not room:
             continue
         participants = {sid for sid, _ in sio.manager.get_participants("/", room)}
-        if not participants.difference(delivered):
+        if not distributed and not participants.difference(delivered):
             continue
         duplicates = participants.intersection(delivered)
-        await sio.emit(
-            event, payload, room=room,
+        coro = sio.emit(
+            event,
+            payload,
+            room=room,
             skip_sid=list(duplicates) if duplicates else None,
         )
+        if timeout_s is not None:
+            try:
+                await asyncio.wait_for(coro, timeout=timeout_s)
+            except Exception as exc:
+                logger.warning(
+                    "Distributed realtime emit failed/timed out for event=%s room=%s (%s)",
+                    event,
+                    room,
+                    type(exc).__name__,
+                )
+        else:
+            await coro
         delivered.update(participants)
 
 
@@ -207,8 +276,7 @@ def emit_realtime_sync(
     run_async_from_thread(emit_realtime_event, event, payload, rooms=rooms)
 
 
-async def revoke_user_community_room(user_id: str, community_id: str) -> int:
-    """Immediately remove all active sockets for user_id from community:<community_id>."""
+async def _local_revoke_user_community_room(user_id: str, community_id: str) -> int:
     room = f"community:{community_id}"
     participants = list(sio.manager.get_participants("/", f"user:{user_id}"))
     revoked = 0
@@ -218,8 +286,7 @@ async def revoke_user_community_room(user_id: str, community_id: str) -> int:
     return revoked
 
 
-async def revoke_user_sockets(user_id: str) -> int:
-    """Immediately disconnect and clear rooms for all active sockets of user_id."""
+async def _local_revoke_user_sockets(user_id: str) -> int:
     participants = list(sio.manager.get_participants("/", f"user:{user_id}"))
     revoked = 0
     for sid, _ in participants:
@@ -229,6 +296,213 @@ async def revoke_user_sockets(user_id: str) -> int:
         await sio.disconnect(sid)
         revoked += 1
     return revoked
+
+
+async def _publish_realtime_control(payload: dict[str, Any]) -> None:
+    if not _is_distributed_manager():
+        return
+    client = get_async_redis_client()
+    if client is None:
+        return
+    settings = get_settings()
+    channel = f"{settings.effective_redis_prefix}:realtime:control"
+    try:
+        await client.publish(channel, json.dumps(payload))
+    except Exception as exc:
+        logger.warning("Failed to publish realtime control event (%s)", type(exc).__name__)
+
+
+async def revoke_user_community_room(user_id: str, community_id: str) -> int:
+    """Immediately remove all active sockets for user_id from community:<community_id>."""
+    revoked = await _local_revoke_user_community_room(user_id, community_id)
+    await _publish_realtime_control(
+        {"action": "revoke_community", "user_id": user_id, "community_id": community_id}
+    )
+    return revoked
+
+
+async def revoke_user_sockets(user_id: str) -> int:
+    """Immediately disconnect and clear rooms for all active sockets of user_id."""
+    revoked = await _local_revoke_user_sockets(user_id)
+    await _publish_realtime_control({"action": "revoke_user", "user_id": user_id})
+    return revoked
+
+
+_control_task: asyncio.Task[None] | None = None
+_revalidate_task: asyncio.Task[None] | None = None
+
+
+def _find_revoked_users_and_memberships(
+    user_ids: list[str],
+    room_pairs: list[tuple[str, str]],
+) -> tuple[list[str], list[tuple[str, str]]]:
+    """Batch-check active socket users for suspension or removed community membership."""
+    factory = get_session_factory()
+    if factory is None or not user_ids:
+        return ([], [])
+    db = factory()
+    try:
+        suspended_rows = (
+            db.query(User.id, User.role)
+            .filter(User.id.in_(user_ids))
+            .all()
+        )
+        role_by_uid = {uid: role for uid, role in suspended_rows}
+        revoked_users = [
+            uid
+            for uid in user_ids
+            if uid not in role_by_uid
+        ]
+        # Also disconnect users marked suspended
+        suspended_ids = {
+            r[0]
+            for r in db.query(User.id)
+            .filter(User.id.in_(user_ids), User.isSuspended.is_(True))
+            .all()
+        }
+        revoked_users = list(set(revoked_users) | suspended_ids)
+
+        revoked_rooms: list[tuple[str, str]] = []
+        if room_pairs:
+            non_admin_pairs = [
+                (uid, cid)
+                for uid, cid in room_pairs
+                if uid not in revoked_users
+                and role_by_uid.get(uid) not in (UserRole.ADMIN, UserRole.SUPER_ADMIN)
+            ]
+            if non_admin_pairs:
+                check_uids = list({uid for uid, _ in non_admin_pairs})
+                active_members = set(
+                    db.query(CommunityMember.userId, CommunityMember.communityId)
+                    .filter(
+                        CommunityMember.userId.in_(check_uids),
+                        CommunityMember.status == "JOINED",
+                    )
+                    .all()
+                )
+                for uid, cid in non_admin_pairs:
+                    if (uid, cid) not in active_members:
+                        revoked_rooms.append((uid, cid))
+        return (revoked_users, revoked_rooms)
+    finally:
+        db.close()
+
+
+async def revalidate_local_sockets() -> tuple[int, int]:
+    """Reconcile connected sockets against DB state to recover from missed pub/sub revocations."""
+    sids = [sid for sid, _ in list(sio.manager.get_participants("/", None))]
+    if not sids:
+        return (0, 0)
+    user_ids: set[str] = set()
+    room_pairs: set[tuple[str, str]] = set()
+    for sid in sids:
+        try:
+            sess = await sio.get_session(sid)
+        except Exception:
+            continue
+        uid = sess.get("user_id") if sess else None
+        if not uid:
+            continue
+        user_ids.add(uid)
+        for room in list(sio.manager.get_rooms(sid, "/")):
+            if isinstance(room, str) and room.startswith("community:"):
+                room_pairs.add((uid, room[len("community:"):]))
+
+    if not user_ids:
+        return (0, 0)
+
+    revoked_users, revoked_rooms = await anyio.to_thread.run_sync(
+        _find_revoked_users_and_memberships, list(user_ids), list(room_pairs)
+    )
+    for uid in revoked_users:
+        await _local_revoke_user_sockets(uid)
+    for uid, cid in revoked_rooms:
+        await _local_revoke_user_community_room(uid, cid)
+    return (len(revoked_users), len(revoked_rooms))
+
+
+async def _periodic_revalidation_loop() -> None:
+    settings = get_settings()
+    interval = max(30, int(settings.auth_revalidate_interval_seconds))
+    while True:
+        await asyncio.sleep(interval)
+        try:
+            await revalidate_local_sockets()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning("Socket revalidation failed (%s)", type(exc).__name__)
+
+
+async def _realtime_control_loop() -> None:
+    settings = get_settings()
+    channel = f"{settings.effective_redis_prefix}:realtime:control"
+    backoff = 1.0
+    had_disconnect = False
+    while True:
+        client = get_async_redis_pubsub_client()
+        if client is None:
+            return
+        pubsub = client.pubsub()
+        try:
+            await pubsub.subscribe(channel)
+            backoff = 1.0
+            if had_disconnect:
+                had_disconnect = False
+                await revalidate_local_sockets()
+            async for message in pubsub.listen():
+                if message.get("type") != "message":
+                    continue
+                try:
+                    data = json.loads(message.get("data") or "{}")
+                    action = data.get("action")
+                    user_id = data.get("user_id")
+                    if not isinstance(user_id, str) or not user_id:
+                        continue
+                    if action == "revoke_community":
+                        community_id = data.get("community_id")
+                        if isinstance(community_id, str) and community_id:
+                            await _local_revoke_user_community_room(user_id, community_id)
+                    elif action == "revoke_user":
+                        await _local_revoke_user_sockets(user_id)
+                except Exception as exc:
+                    logger.warning("Realtime control message error (%s)", type(exc).__name__)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            had_disconnect = True
+            logger.warning("Realtime control listener disconnected (%s)", type(exc).__name__)
+            await asyncio.sleep(backoff)
+            backoff = min(backoff * 2.0, 30.0)
+        finally:
+            try:
+                await pubsub.unsubscribe(channel)
+                await pubsub.aclose()
+            except Exception:
+                pass
+
+
+def start_realtime_control_listener() -> None:
+    global _control_task, _revalidate_task
+    if not _is_distributed_manager():
+        return
+    if _control_task is None or _control_task.done():
+        _control_task = asyncio.create_task(_realtime_control_loop())
+    if _revalidate_task is None or _revalidate_task.done():
+        _revalidate_task = asyncio.create_task(_periodic_revalidation_loop())
+
+
+async def stop_realtime_control_listener() -> None:
+    global _control_task, _revalidate_task
+    for task in (_control_task, _revalidate_task):
+        if task is not None:
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+    _control_task = None
+    _revalidate_task = None
 
 
 async def graceful_shutdown_socketio() -> int:
