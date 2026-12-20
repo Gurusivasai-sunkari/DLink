@@ -1,0 +1,41 @@
+.saved-dilo-page { opacity: 0; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .saved-dilo { animation: saved-dilo-appear 220ms ease-out; }
+  .saved-dilo-posts .saved-dilo-prop { animation: saved-dilo-lift 520ms 200ms ease-in-out; }
+  .saved-dilo-marks { animation: saved-dilo-appear 150ms 520ms backwards; }
+  .saved-dilo-notes .saved-dilo-gaze { animation: saved-gaze 520ms ease-out; }
+  .saved-dilo-notes .saved-dilo-eye { animation-delay: 595ms; }
+  .saved-dilo-page {
+    transform-box: fill-box;
+    transform-origin: left center;
+    animation: saved-page-turn 480ms 130ms ease-in-out;
+  }
+  .saved-dilo-eye {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: saved-dilo-blink 130ms 440ms;
+  }
+}
+
+@keyframes saved-dilo-appear {
+  from { opacity: 0; }
+}
+
+@keyframes saved-dilo-lift {
+  45% { transform: translateY(-3px); }
+}
+
+@keyframes saved-dilo-blink {
+  50% { transform: scaleY(.12); }
+}
+
+@keyframes saved-gaze {
+  0%, 35% { transform: translateY(3px); }
+}
+
+@keyframes saved-page-turn {
+  0%, 100% { opacity: 0; }
+  20%, 78% { opacity: 1; }
+  78%, 100% { transform: scaleX(-.85); }
+}

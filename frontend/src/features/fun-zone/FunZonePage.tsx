@@ -1,3 +1,4 @@
+import { readSessionCollection, writeSessionCollection } from '../../services/sessionStoragePolicy';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
 import {
@@ -40,9 +41,7 @@ const SEEN_STORAGE_KEY = 'dlink_funzone_seen_ids';
 
 function readSeenIds(): Set<string> {
   try {
-    const raw = localStorage.getItem(SEEN_STORAGE_KEY);
-    if (!raw) return new Set();
-    const parsed = JSON.parse(raw);
+    const parsed = readSessionCollection(SEEN_STORAGE_KEY);
     return Array.isArray(parsed) ? new Set(parsed.map(String)) : new Set();
   } catch {
     return new Set();
@@ -56,7 +55,7 @@ function recordSeenIds(ids: string[]) {
     for (const id of ids) existing.add(id);
     // Keep bounded to last 300 IDs so storage stays lean
     const bounded = Array.from(existing).slice(-300);
-    localStorage.setItem(SEEN_STORAGE_KEY, JSON.stringify(bounded));
+    writeSessionCollection(SEEN_STORAGE_KEY, bounded);
   } catch {
     // Ignore storage quota errors
   }
@@ -420,6 +419,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
   onAuthorClick,
   onReportQotdContent,
 }) => {
+  const battleSectionRef = useRef<HTMLElement>(null);
   const qotdSectionRef = useRef<HTMLDivElement>(null);
 
   // Snapshot seen IDs once on mount so current render stays stable while next refresh rotates unseen to top
@@ -550,6 +550,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
   const hasBackend = isBackendConfigured() && Boolean(authStorage.getToken());
 
   useEffect(() => {
+    if (initialFocus === 'battle') battleSectionRef.current?.scrollIntoView({ block: 'start' });
     if (initialFocus === 'qotd') {
       setActiveTab('qotd');
       setQotdExpanded(true);
@@ -1848,7 +1849,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
       </div>
 
       {/* 2. Campus Battle — This or That (Standalone Card Below) */}
-      <section className="mt-4 rounded-2xl border border-[#EDE6DC] bg-[#FCFBF7] p-4 shadow-2xs space-y-3.5">
+      <section ref={battleSectionRef} className="scroll-mt-16 mt-4 rounded-2xl border border-[#EDE6DC] bg-[#FCFBF7] p-4 shadow-2xs space-y-3.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">
             <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-[#FCE8E6] text-[#E11D48]">

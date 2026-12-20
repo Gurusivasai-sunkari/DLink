@@ -1,3 +1,4 @@
+import { sessionBoundary } from '../services/sessionBoundary';
 import React, { useState } from 'react';
 import {
   Eye,
@@ -198,6 +199,7 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
   };
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const { signal } = sessionBoundary.capture();
     const files = Array.from(e.target.files ?? []).slice(0, 4 - imageUrls.length);
     e.target.value = '';
     setUploadError(null);
@@ -211,15 +213,19 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
               file,
               IMAGE_COMPRESS_PRESETS.post_image
             );
+            if (signal.aborted) return;
             const res = await apiClient.uploadFileDirectToR2(compressed, 'post_image', {
+              signal,
               onProgress: (pct) => setUploadProgress(pct),
             });
+            if (signal.aborted) return;
             const url = res.media.variants?.feedUrl || res.media.publicUrl;
             if (url) {
               setImageUrls((prev) => [...prev, url].slice(0, 4));
               setMediaIds((prev) => [...prev, res.media.id].slice(0, 4));
             }
           } catch (err) {
+            if (signal.aborted) return;
             setUploadError(
               err instanceof Error
                 ? err.message
@@ -229,8 +235,10 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
           }
         }
       } finally {
-        setUploadingImages(false);
-        setUploadProgress(null);
+        if (!signal.aborted) {
+          setUploadingImages(false);
+          setUploadProgress(null);
+        }
       }
       return;
     }
@@ -242,7 +250,7 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
         );
         const reader = new FileReader();
         reader.onload = () => {
-          if (typeof reader.result === 'string') {
+          if (!signal.aborted && typeof reader.result === 'string') {
             setImageUrls((prev) => [...prev, reader.result as string].slice(0, 4));
           }
         };

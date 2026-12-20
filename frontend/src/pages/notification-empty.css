@@ -1,0 +1,30 @@
+.notification-dilo-open { opacity: 0; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .notification-dilo { animation: notification-settle 260ms ease-out; }
+  .notification-dilo-bell {
+    transform-box: fill-box;
+    transform-origin: center bottom;
+    animation: notification-bell-settle 380ms 230ms ease-out;
+  }
+  .notification-dilo-open { animation: notification-eyes-rest 140ms 550ms backwards; }
+  .notification-dilo-lids { animation: notification-fade-in 140ms 550ms backwards; }
+  .notification-dilo-marks { animation: notification-fade-in 170ms 700ms backwards; }
+}
+
+@keyframes notification-settle {
+  from { opacity: 0; transform: translateY(-3px); }
+}
+
+@keyframes notification-bell-settle {
+  30% { transform: rotate(5deg); }
+  60% { transform: rotate(-3deg); }
+}
+
+@keyframes notification-eyes-rest {
+  from { opacity: 1; }
+}
+
+@keyframes notification-fade-in {
+  from { opacity: 0; }
+}

@@ -1,3 +1,7 @@
+import { currentPostAccess } from '../services/contentRevocation';
+import { useSessionUploads } from '../hooks/useSessionUploads';
+import { authorizedPost, createLatestRequest, roomAllowsPost } from '../services/resourceAccess';
+import { denialStatus } from '../services/sessionBoundary';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { motion, useReducedMotion } from 'framer-motion';
 import {
@@ -36,6 +40,7 @@ interface PostDetailPageProps {
   hasBackendAuth: boolean;
   onBack: () => void;
   onSyncPost: (post: CommunityPost) => void;
+  onPostDenied: (id: string, post?: CommunityPost) => void;
   onToggleLike: (postId: string) => void;
   onReactPost?: (postId: string, type: ReactionType) => void;
   onToggleBookmark: (postId: string) => void;
@@ -75,6 +80,7 @@ export const PostDetailPage: React.FC<PostDetailPageProps> = ({
   hasBackendAuth,
   onBack,
   onSyncPost,
+  onPostDenied,
   onToggleLike,
   onReactPost,
   onToggleBookmark,
@@ -131,8 +137,15 @@ export const PostDetailPage: React.FC<PostDetailPageProps> = ({
   const hasReplyImageError = replyImages.some((it) => it.status === 'error');
   const readyReplyImages = replyImages.filter((it) => it.status === 'done');
 
+  const uploads = useSessionUploads();
+  const registerPreview = (file: File) => {
+    const url = URL.createObjectURL(file);
+    uploads.previews.add(url);
+    return url;
+  };
   const uploadReplyImage = async (item: PendingAttachmentItem) => {
     const controller = new AbortController();
+    uploads.controllers.add(controller);
     setReplyImages((prev) =>
       prev.map((x) =>
         x.localId === item.localId
@@ -192,6 +205,7 @@ export const PostDetailPage: React.FC<PostDetailPageProps> = ({
         );
       }
     } catch (err) {
+      if (controller.signal.aborted) return;
       if (err instanceof DOMException && err.name === 'AbortError') {
         setReplyImages((prev) => prev.filter((x) => x.localId !== item.localId));
         return;
@@ -204,6 +218,8 @@ export const PostDetailPage: React.FC<PostDetailPageProps> = ({
             : x
         )
       );
+    } finally {
+      uploads.controllers.delete(controller);
     }
   };
 
@@ -227,7 +243,7 @@ export const PostDetailPage: React.FC<PostDetailPageProps> = ({
     const newItems: PendingAttachmentItem[] = files.map((file) => ({
       localId: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       file,
-      previewUrl: file.type.startsWith('image/') ? URL.createObjectURL(file) : '',
+      previewUrl: file.type.startsWith('image/') ? registerPreview(file) : '',
       status: 'compressing',
       progress: 0,
     }));
@@ -239,7 +255,7 @@ export const PostDetailPage: React.FC<PostDetailPageProps> = ({
 
   const handleRemoveReplyImage = (item: PendingAttachmentItem) => {
     item.abortController?.abort();
-    if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+    if (item.previewUrl && uploads.previews.delete(item.previewUrl)) URL.revokeObjectURL(item.previewUrl);
     if (item.mediaId && isBackendConfigured() && authStorage.getToken()) {
       void apiClient.deleteMedia(item.mediaId).catch(() => {});
     }
@@ -291,7 +307,7 @@ export const PostDetailPage: React.FC<PostDetailPageProps> = ({
       );
       if (ok !== false) {
         replyImages.forEach((it) => {
-          if (it.previewUrl) URL.revokeObjectURL(it.previewUrl);
+          if (it.previewUrl && uploads.previews.delete(it.previewUrl)) URL.revokeObjectURL(it.previewUrl);
         });
         setReplyText('');
         setReplyImages([]);
@@ -306,7 +322,15 @@ export const PostDetailPage: React.FC<PostDetailPageProps> = ({
     }
   };
 
+  const detailRequest = useRef(createLatestRequest());
+  const transport = useRef<AbortController | null>(null);
+  const [deniedId, setDeniedId] = useState<string | null>(null);
+
   const loadPost = useCallback(async () => {
+    const isCurrent = detailRequest.current.start();
+    transport.current?.abort();
+    const controller = new AbortController();
+    transport.current = controller;
     if (!postId) {
       setLoading(false);
       setErrorState({
@@ -329,15 +353,28 @@ export const PostDetailPage: React.FC<PostDetailPageProps> = ({
       return;
     }
 
+    const ownsAccess = currentPostAccess().captureVersion(postId);
     setLoading(true);
     setErrorState(null);
     try {
-      const res = await apiClient.getPost(postId);
+      const res = await apiClient.getPost(postId, controller.signal);
+      if (!isCurrent() || !ownsAccess()) return;
       const mapped = mapBackendPost(res.post, user.id);
+      if (!roomAllowsPost(mapped.communityId, mapped.isSharedToCampus)) {
+        throw new ApiError('Community access unavailable.', 403);
+      }
+      currentPostAccess().allow(mapped.id);
+      setDeniedId(null);
       setFetchedPost(mapped);
       onSyncPost(mapped);
     } catch (err) {
+      if (!isCurrent() || !ownsAccess()) return;
       if (err instanceof ApiError) {
+        if (denialStatus(err.status)) {
+          setDeniedId(postId);
+          setFetchedPost(null);
+          onPostDenied(postId, cachedPost ?? fetchedPost ?? undefined);
+        }
         if (err.status === 404) {
           setErrorState({
             kind: 'not_found',
@@ -361,17 +398,27 @@ export const PostDetailPage: React.FC<PostDetailPageProps> = ({
         });
       }
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
-  }, [cachedPost, hasBackendAuth, onSyncPost, postId, user.id]);
+  }, [cachedPost, fetchedPost, hasBackendAuth, onPostDenied, onSyncPost, postId, user.id]);
 
   useEffect(() => {
     setFetchedPost(null);
-    loadPost();
+    void loadPost();
+    return () => {
+      detailRequest.current.invalidate();
+      transport.current?.abort();
+    };
   }, [postId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Prefer live cachedPost once hydrated/mutated so optimistic replies/reactions reflect immediately
-  const activePost = cachedPost ?? fetchedPost;
+  const candidate = authorizedPost(postId, cachedPost, fetchedPost, deniedId);
+  const activePost = candidate && currentPostAccess().allows(candidate.id) &&
+    roomAllowsPost(candidate.communityId, candidate.isSharedToCampus) ? candidate : undefined;
+
+  const unavailable = errorState ?? (postId && !currentPostAccess().allows(postId)
+    ? { kind: 'not_found', message: 'This post does not exist or is no longer available.' }
+    : null);
 
   return (
     <motion.div
@@ -420,10 +467,10 @@ export const PostDetailPage: React.FC<PostDetailPageProps> = ({
         </div>
       )}
 
-      {errorState && !activePost && (
+      {unavailable && !activePost && (
         <div className="rounded-2xl border border-[#E7E3DC] bg-white p-6 text-center space-y-3">
           <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-2xl bg-[#F5F2EC] text-[#526457]">
-            {errorState.kind === 'forbidden' ? (
+            {unavailable.kind === 'forbidden' ? (
               <Lock className="h-5 w-5" />
             ) : (
               <AlertTriangle className="h-5 w-5" />
@@ -431,16 +478,16 @@ export const PostDetailPage: React.FC<PostDetailPageProps> = ({
           </div>
           <div>
             <h2 className="font-display text-base font-bold text-[#20211F]">
-              {errorState.kind === 'forbidden'
+              {unavailable.kind === 'forbidden'
                 ? 'Restricted Post'
-                : errorState.kind === 'not_found'
+                : unavailable.kind === 'not_found'
                   ? 'Post Not Found'
                   : 'Unable to Load Post'}
             </h2>
-            <p className="mt-1 text-xs text-[#77766F]">{errorState.message}</p>
+            <p className="mt-1 text-xs text-[#77766F]">{unavailable.message}</p>
           </div>
           <div className="flex items-center justify-center gap-2 pt-1">
-            {errorState.kind === 'network' && (
+            {unavailable.kind === 'network' && (
               <button
                 type="button"
                 onClick={loadPost}

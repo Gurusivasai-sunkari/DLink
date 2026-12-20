@@ -1,22 +1,38 @@
 import { useEffect, useState } from 'react';
+import { sessionBoundary } from '../services/sessionBoundary';
+import { accountStorageKey, readSessionCollection, writeSessionCollection } from '../services/sessionStoragePolicy';
 
 export function useLocalStorage<T>(key: string, initialValue: T) {
+  const [owner] = useState(() => sessionBoundary.capture());
+  // Experiences are locally authored and have no server-backed collection.
+  const persistentKey = key === 'dlink_v1_study_experiences'
+    ? accountStorageKey('study-experiences', owner.viewer)
+    : null;
   const [value, setValue] = useState<T>(() => {
     try {
-      const raw = window.localStorage.getItem(key);
-      return raw ? (JSON.parse(raw) as T) : initialValue;
+      if (persistentKey) {
+        const raw = window.localStorage.getItem(persistentKey);
+        const data: unknown = raw ? JSON.parse(raw) : undefined;
+        return Array.isArray(data) ? data as T : initialValue;
+      }
+      return (readSessionCollection(key) as T | undefined) ?? initialValue;
     } catch {
       return initialValue;
     }
   });
 
   useEffect(() => {
-    try {
-      window.localStorage.setItem(key, JSON.stringify(value));
-    } catch {
-      // Ignore storage quota errors in demo mode
+    if (owner.signal.aborted) return;
+    if (!persistentKey) {
+      writeSessionCollection(key, value, owner.signal);
+      return;
     }
-  }, [key, value]);
+    try {
+      window.localStorage.setItem(persistentKey, JSON.stringify(value));
+    } catch {
+      // Storage can be disabled.
+    }
+  }, [key, owner, persistentKey, value]);
 
   return [value, setValue] as const;
 }

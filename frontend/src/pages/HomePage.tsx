@@ -1,3 +1,4 @@
+import type { ForYouHighlight } from '../types';
 import React, { useMemo, useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { MessageSquareText, Plus, VenetianMask } from 'lucide-react';
@@ -79,7 +80,8 @@ interface HomePageProps {
   onBlockAuthor: (author: PublicAuthor) => void;
   onAuthorClick: (author: PublicAuthor) => void;
   onOpenPostDetail?: (postId: string) => void;
-  onNavigateFunZone?: () => void;
+  highlights: ForYouHighlight[];
+  onNavigateFunZone?: (focus: 'battle' | 'qotd') => void;
 }
 
 export const HomePage: React.FC<HomePageProps> = ({
@@ -115,6 +117,7 @@ export const HomePage: React.FC<HomePageProps> = ({
   onBlockAuthor,
   onAuthorClick,
   onOpenPostDetail,
+  highlights,
   onNavigateFunZone,
 }) => {
   const [internalFilter, setInternalFilter] = useState<FeedFilter>('for_you');
@@ -234,9 +237,8 @@ export const HomePage: React.FC<HomePageProps> = ({
         </div>
       </nav>
 
-      {/* Compact Let's Have Fun Expandable Bar (Strictly on "For You" tab) */}
       {feedFilter === 'for_you' && (
-        <HaveFunWidget onNavigateFunZone={onNavigateFunZone} />
+        <HaveFunWidget highlights={highlights} onNavigateFunZone={onNavigateFunZone} />
       )}
 
       {activeTag && (

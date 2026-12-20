@@ -1,3 +1,4 @@
+import { useSessionUploads } from '../../hooks/useSessionUploads';
 import React, { useRef } from 'react';
 import { ImagePlus, Loader2, RotateCcw, X } from 'lucide-react';
 import { apiClient, isBackendConfigured } from '../../services/api';
@@ -45,10 +46,17 @@ export const MediaAttachmentPicker: React.FC<MediaAttachmentPickerProps> = ({
   compact = false,
   label = 'Add image',
 }) => {
+  const uploads = useSessionUploads();
+  const registerPreview = (file: File) => {
+    const url = URL.createObjectURL(file);
+    uploads.previews.add(url);
+    return url;
+  };
   const inputRef = useRef<HTMLInputElement>(null);
 
   const uploadSingle = async (item: PendingAttachmentItem) => {
     const controller = new AbortController();
+    uploads.controllers.add(controller);
     onChange((prev) =>
       prev.map((x) =>
         x.localId === item.localId
@@ -111,6 +119,7 @@ export const MediaAttachmentPicker: React.FC<MediaAttachmentPickerProps> = ({
         );
       }
     } catch (err) {
+      if (controller.signal.aborted) return;
       if (err instanceof DOMException && err.name === 'AbortError') {
         onChange((prev) => prev.filter((x) => x.localId !== item.localId));
         return;
@@ -123,6 +132,8 @@ export const MediaAttachmentPicker: React.FC<MediaAttachmentPickerProps> = ({
             : x
         )
       );
+    } finally {
+      uploads.controllers.delete(controller);
     }
   };
 
@@ -135,7 +146,7 @@ export const MediaAttachmentPicker: React.FC<MediaAttachmentPickerProps> = ({
     const newItems: PendingAttachmentItem[] = files.map((file) => ({
       localId: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       file,
-      previewUrl: file.type.startsWith('image/') ? URL.createObjectURL(file) : '',
+      previewUrl: file.type.startsWith('image/') ? registerPreview(file) : '',
       status: 'compressing',
       progress: 0,
     }));
@@ -148,7 +159,7 @@ export const MediaAttachmentPicker: React.FC<MediaAttachmentPickerProps> = ({
 
   const handleRemove = (item: PendingAttachmentItem) => {
     item.abortController?.abort();
-    if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+    if (item.previewUrl && uploads.previews.delete(item.previewUrl)) URL.revokeObjectURL(item.previewUrl);
     if (item.mediaId && isBackendConfigured() && authStorage.getToken()) {
       void apiClient.deleteMedia(item.mediaId).catch(() => {});
     }

@@ -216,6 +216,43 @@ def test_anonymous_identity_and_pii_never_exposed_in_student_apis(p84_db):
         assert sensitive not in doubts_text
 
 
+def test_doubt_avatars_are_public_only(p84_db):
+    from app.api.routes.study import list_doubts
+    from app.models import DoubtAnswer, StudyDoubt
+    from app.security.jwt import AuthPayload
+
+    author, _ = _user_and_headers(p84_db, "doubt_avatar_author")
+    writer, _ = _user_and_headers(p84_db, "doubt_avatar_writer")
+    author.avatarId = "avatar_04"
+    writer.avatarId = "avatar_09"
+
+    def doubt(anonymous):
+        return StudyDoubt(
+            authorId=author.id, subject="Algorithms", department="CSE", semester="Sem 4",
+            category="Concept", title="Avatar visibility", details="Public author metadata",
+            isAnonymous=anonymous,
+        )
+
+    public_doubt, anonymous_doubt = doubt(False), doubt(True)
+    p84_db.add_all([public_doubt, anonymous_doubt])
+    p84_db.flush()
+    p84_db.add_all([
+        DoubtAnswer(doubtId=public_doubt.id, authorId=writer.id,
+                    content="Avatar visibility test answer.", isAnonymous=anonymous)
+        for anonymous in (False, True)
+    ])
+    p84_db.commit()
+
+    for viewer in (author, writer):
+        result = list_doubts(auth=AuthPayload(user_id=viewer.id, role=viewer.role), db=p84_db)
+        doubts = {item["id"]: item for item in result["doubts"]}
+        assert doubts[public_doubt.id]["author"]["avatarId"] == "avatar_04"
+        assert doubts[anonymous_doubt.id]["author"] is None
+        answers = {item["isAnonymous"]: item for item in doubts[public_doubt.id]["answers"]}
+        assert answers[False]["author"]["avatarId"] == "avatar_09"
+        assert answers[True]["author"] is None
+
+
 def test_production_security_headers_and_docs_disabled(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("ENVIRONMENT", "production")
     monkeypatch.setenv("FRONTEND_URL", "https://dlink.example.com")

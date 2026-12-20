@@ -1,3 +1,4 @@
+import type { ForYouHighlight } from './types';
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import {
   CURRENT_USER,
@@ -34,7 +35,10 @@ import type {
   UserProfile,
   UserRole,
 } from './types';
-import { useLocalStorage } from './hooks/useLocalStorage';
+import { currentPostAccess, revokeContentMedia, revokePost } from './services/contentRevocation';
+import { currentRoomAccess, revokeRoom, roomAllowsPost } from './services/resourceAccess';
+import { denialStatus, scheduleSessionWork, sessionBoundary } from './services/sessionBoundary';
+import { purgeLegacyUserStorage, readSavedNoteIds, writeSavedNoteIds, writeSessionCollection } from './services/sessionStoragePolicy';
 import { authStorage, isDemoModeEnabled, mockAuthService } from './features/auth/mockAuth';
 import {
   canAccessSection,
@@ -275,16 +279,29 @@ function toggleCommentLikeRecursive(
   });
 }
 
+function canRetainPost(post: CommunityPost) {
+  return currentPostAccess().allows(post.id) && roomAllowsPost(post.communityId, post.isSharedToCampus);
+}
+
+function mergeSavedNoteFlags(previous: StudyNote[], next: StudyNote[]) {
+  const saved = new Set([...readSavedNoteIds(), ...previous.filter((note) => note.saved).map((note) => note.id)]);
+  return next.map((note) => ({ ...note, saved: saved.has(note.id) }));
+}
+
 export function App() {
-  const demoEnabled = isDemoModeEnabled();
-  const [demoActive, setDemoActive] = useState(() => {
-    if (!demoEnabled) return false;
-    try {
-      return window.sessionStorage.getItem('dlink_demo_active') === 'true';
-    } catch {
-      return false;
-    }
+  const [view, setView] = useState<{ generation: number; notice: ToastMessage | null }>({
+    generation: 0, notice: null,
   });
+  return <SessionApp key={view.generation} initialNotice={view.notice}
+    resetView={(notice) => setView((prev) => ({ generation: prev.generation + 1, notice }))} />;
+}
+
+function SessionApp({ initialNotice, resetView }: {
+  initialNotice: ToastMessage | null;
+  resetView: (notice: ToastMessage | null) => void;
+}) {
+  const demoEnabled = isDemoModeEnabled();
+  const [demoActive, setDemoActive] = useState(false);
   const [shareSheetPayload, setShareSheetPayload] = useState<SharePayload | null>(null);
   const [activePostId, setActivePostId] = useState<string | null>(() =>
     parsePostIdFromLocation()
@@ -296,10 +313,7 @@ export function App() {
     mockAuthService.getInitialRole()
   );
 
-  const [storedUser, setStoredUser] = useLocalStorage<UserProfile>(
-    'dlink_user',
-    GUEST_USER
-  );
+  const [storedUser, setStoredUser] = useState<UserProfile>(GUEST_USER);
 
   // Read by navigate() so it sees a new role before React re-renders.
   const roleRef = useRef<UserRole>(sessionRole);
@@ -309,8 +323,11 @@ export function App() {
   };
   // Bumped on logout so late responses can't restore the old session's data.
   const sessionEpoch = useRef(0);
+  const invalidated = useRef(false);
+  const ownedToken = useRef(authStorage.getToken());
+  const authAttempt = useRef(0);
+  const toastTimer = useRef<number | undefined>(undefined);
   const passwordChangePending = useRef(false);
-  const [loginFormKey, setLoginFormKey] = useState(0);
   const [checkingSession, setCheckingSession] = useState(
     () => isBackendConfigured() && Boolean(authStorage.getToken())
   );
@@ -357,28 +374,16 @@ export function App() {
     searchQuery: string;
   } | null>(null);
 
-  // Persisted domain states (empty in production until backend hydration; populated in dev demo mode only)
-  const [posts, setPosts] = useLocalStorage<CommunityPost[]>('dlink_v1_posts', []);
-  const [communities, setCommunities] = useLocalStorage<Community[]>(
-    'dlink_v1_communities',
-    []
-  );
-  const [communityMessages, setCommunityMessages] = useLocalStorage<CommunityMessage[]>(
-    'dlink_v1_messages',
-    []
-  );
+  // Viewer-specific collections are owned by this session view, not browser storage.
+  const [posts, setPosts] = useState<CommunityPost[]>([]);
+  const [communities, setCommunities] = useState<Community[]>([]);
+  const [communityMessages, setCommunityMessages] = useState<CommunityMessage[]>([]);
   const [unreadByCommunity, setUnreadByCommunity] = useState<Record<string, number>>({});
   const initialCommunityState = parseCommunityLocationState();
   const [communitiesSegment, setCommunitiesSegment] = useState<'communities' | 'chats'>(() => {
     if (initialCommunityState.chatId) return 'chats';
     if (initialCommunityState.segment) return initialCommunityState.segment;
-    try {
-      return window.sessionStorage.getItem('dlink_communities_segment') === 'chats'
-        ? 'chats'
-        : 'communities';
-    } catch {
-      return 'communities';
-    }
+    return 'communities';
   });
   const [activeCommunityDetailId, setActiveCommunityDetailId] = useState<string | null>(
     () => initialCommunityState.detailId
@@ -492,41 +497,20 @@ export function App() {
     [buildCommunitiesUrl]
   );
   const seenRealtimeIdsRef = useRef<Set<string>>(new Set());
-  const [keywords, setKeywords] = useLocalStorage<ModerationKeyword[]>(
-    'dlink_v1_keywords',
-    []
-  );
-  const [auditLogs, setAuditLogs] = useLocalStorage<AuditLog[]>(
-    'dlink_v1_audit_logs',
-    []
-  );
-  const [studentDirectory, setStudentDirectory] = useLocalStorage<UserProfile[]>(
-    'dlink_v1_students',
-    []
-  );
-  const [appeals, setAppeals] = useLocalStorage<UserAppeal[]>('dlink_v1_appeals', []);
-  const [doubts, setDoubts] = useLocalStorage<StudyDoubt[]>('dlink_v1_doubts', []);
-  const [notes, setNotes] = useLocalStorage<StudyNote[]>('dlink_v1_notes', []);
-  const [openMic, setOpenMic] = useLocalStorage<OpenMicEntry[]>(
-    'dlink_v1_open_mic',
-    []
-  );
-  const [notifications, setNotifications] = useLocalStorage<AppNotification[]>(
-    'dlink_v1_notifications',
-    []
-  );
-  const [reports, setReports] = useLocalStorage<ModerationReport[]>(
-    'dlink_v1_reports',
-    []
-  );
-  const [blockedAuthors, setBlockedAuthors] = useLocalStorage<PublicAuthor[]>(
-    'dlink_v1_blocked',
-    []
-  );
-  const [recentSearches, setRecentSearches] = useLocalStorage<string[]>(
-    'dlink_v1_searches',
-    ['Canteen', 'DBMS', 'SRM AP']
-  );
+  const [keywords, setKeywords] = useState<ModerationKeyword[]>([]);
+  const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
+  const [studentDirectory, setStudentDirectory] = useState<UserProfile[]>([]);
+  const [appeals, setAppeals] = useState<UserAppeal[]>([]);
+  const [doubts, setDoubts] = useState<StudyDoubt[]>([]);
+  const [notes, setNotes] = useState<StudyNote[]>([]);
+  const [openMic, setOpenMic] = useState<OpenMicEntry[]>([]);
+  useEffect(() => {
+    if (!invalidated.current) writeSessionCollection('dlink_v1_open_mic', openMic);
+  }, [openMic]);
+  const [notifications, setNotifications] = useState<AppNotification[]>([]);
+  const [reports, setReports] = useState<ModerationReport[]>([]);
+  const [blockedAuthors, setBlockedAuthors] = useState<PublicAuthor[]>([]);
+  const [recentSearches, setRecentSearches] = useState<string[]>(['Canteen', 'DBMS', 'SRM AP']);
 
   // Ephemeral UI states
   const [adminMode, setAdminMode] = useState(false);
@@ -540,7 +524,8 @@ export function App() {
     communityName?: string;
   }>({});
   const [reportTarget, setReportTarget] = useState<CommunityPost | null>(null);
-  const [toast, setToast] = useState<ToastMessage | null>(null);
+  const [toast, setToast] = useState<ToastMessage | null>(initialNotice);
+  const [savedNotesStatus, setSavedNotesStatus] = useState<'loading' | 'error' | 'ready'>('loading');
   const [backendLoading, setBackendLoading] = useState(false);
   const [communitiesLoading, setCommunitiesLoading] = useState(false);
   const [backendError, setBackendError] = useState<string | null>(null);
@@ -549,9 +534,10 @@ export function App() {
   const sectionLoadStateRef = useRef<{
     communities: 'idle' | 'loading' | 'loaded';
     study: 'idle' | 'loading' | 'loaded';
+    notes: 'idle' | 'loading' | 'loaded';
     funZone: 'idle' | 'loading' | 'loaded';
     admin: 'idle' | 'loading' | 'loaded';
-  }>({ communities: 'idle', study: 'idle', funZone: 'idle', admin: 'idle' });
+  }>({ communities: 'idle', study: 'idle', notes: 'idle', funZone: 'idle', admin: 'idle' });
   const [realtimeError, setRealtimeError] = useState<string | null>(null);
   const isMountedRef = useRef(true);
   const currentUserIdRef = useRef(user.id);
@@ -572,6 +558,7 @@ export function App() {
   const [pendingFeedPosts, setPendingFeedPosts] = useState<CommunityPost[]>([]);
   const [feedLoading, setFeedLoading] = useState(false);
   const feedRequestSeqRef = useRef(0);
+  const [homeHighlights, setHomeHighlights] = useState<ForYouHighlight[]>([]);
   const feedCacheRef = useRef<
     Partial<Record<FeedFilter, { posts: CommunityPost[]; page: number; hasMore: boolean; tag: string | null }>>
   >({});
@@ -611,25 +598,39 @@ export function App() {
         }
       }
 
-      if (section === 'study-hub' || section === 'saved' || section === 'search') {
+      const loadNotes = async () => {
+        if (state.notes !== 'idle') return;
+        state.notes = 'loading';
+        setSavedNotesStatus((status) => status === 'ready' ? status : 'loading');
+        try {
+          const res = await apiClient.listNotes();
+          if (epoch !== sessionEpoch.current) return;
+          const next = res.notes.map(mapBackendNote);
+          setNotes((prev) => mergeSavedNoteFlags(prev, next));
+          state.notes = 'loaded';
+          setSavedNotesStatus('ready');
+        } catch {
+          if (epoch !== sessionEpoch.current) return;
+          state.notes = 'idle';
+          setSavedNotesStatus('error');
+        }
+      };
+
+      if (section === 'saved') await loadNotes();
+      if (section === 'study-hub' || section === 'search') {
+        const notesRequest = loadNotes();
         if (state.study === 'idle') {
           state.study = 'loading';
-          const [doubtsRes, notesRes] = await Promise.allSettled([
-            apiClient.listDoubts(),
-            apiClient.listNotes(),
-          ]);
-          if (epoch !== sessionEpoch.current) return;
-          if (doubtsRes.status === 'fulfilled') {
-            setDoubts(doubtsRes.value.doubts.map(mapBackendDoubt));
+          try {
+            const res = await apiClient.listDoubts();
+            if (epoch !== sessionEpoch.current) return;
+            setDoubts(res.doubts.map(mapBackendDoubt));
+            state.study = 'loaded';
+          } catch {
+            if (epoch === sessionEpoch.current) state.study = 'idle';
           }
-          if (notesRes.status === 'fulfilled') {
-            setNotes(notesRes.value.notes.map(mapBackendNote));
-          }
-          state.study =
-            doubtsRes.status === 'fulfilled' || notesRes.status === 'fulfilled'
-              ? 'loaded'
-              : 'idle';
         }
+        await notesRequest;
       }
 
       if (section === 'fun-zone') {
@@ -708,6 +709,79 @@ export function App() {
     []
   );
 
+  const roomAccess = useRef(currentRoomAccess());
+  const collectionsRef = useRef({ posts, communityMessages, communities });
+  collectionsRef.current = { posts, communityMessages, communities };
+
+  const invalidatePost = useCallback((id: string, detail?: CommunityPost) => {
+    revokePost(id);
+    if (detail) revokeContentMedia(detail);
+    collectionsRef.current.posts.filter((post) => post.id === id).forEach(revokeContentMedia);
+    for (const entry of Object.values(feedCacheRef.current)) {
+      if (!entry) continue;
+      entry.posts.filter((post) => post.id === id).forEach(revokeContentMedia);
+      entry.posts = entry.posts.filter((post) => post.id !== id);
+    }
+    setPosts((prev) => prev.filter((post) => post.id !== id));
+    setPendingFeedPosts((prev) => prev.filter((post) => post.id !== id));
+  }, []);
+
+  const invalidateCommunity = useCallback((id: string, keepCampusPosts = false) => {
+    revokeRoom(id, keepCampusPosts);
+    realtimeClient.leaveCommunity(id);
+    chatHistoryInFlightRef.current.delete(id);
+    collectionsRef.current.communityMessages.filter((message) => message.communityId === id).forEach(revokeContentMedia);
+    setCommunityMessages((prev) => prev.filter((message) => message.communityId !== id));
+    setUnreadByCommunity((prev) => {
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+    const group = collectionsRef.current.communities.find((item) => item.id === id);
+    {
+      const restrictedPosts = new Map<string, CommunityPost>();
+      for (const item of collectionsRef.current.posts) {
+        if (item.communityId === id && (!keepCampusPosts || !item.isSharedToCampus)) restrictedPosts.set(item.id, item);
+      }
+      for (const entry of Object.values(feedCacheRef.current)) {
+        entry?.posts.forEach((item) => {
+          if (item.communityId === id && (!keepCampusPosts || !item.isSharedToCampus)) restrictedPosts.set(item.id, item);
+        });
+      }
+      restrictedPosts.forEach((item) => invalidatePost(item.id, item));
+    }
+    setCommunities((prev) => prev.map((item) => item.id === id
+      ? { ...item, isJoined: false, membershipStatus: 'NOT_JOINED' }
+      : item));
+    const activeChat = activeChatIdRef.current === id;
+    const privateDetail = activeDetailIdRef.current === id && (!group || group.visibility === 'PRIVATE');
+    if (activeChat) {
+      activeChatIdRef.current = null;
+      setActiveCommunityChatId(null);
+    }
+    if (privateDetail) {
+      activeDetailIdRef.current = null;
+      setActiveCommunityDetailId(null);
+    }
+    if ((activeChat || privateDetail) && activeSectionRef.current === 'communities') {
+      window.history.replaceState(null, '', getPathForSection('communities'));
+    }
+  }, [invalidatePost]);
+
+  const reconcileCommunities = useCallback((next: Community[]) => {
+    const indexed = new Map(next.map((item) => [item.id, item]));
+    collectionsRef.current.communities.forEach((item) => {
+      const latest = indexed.get(item.id);
+      if (item.isJoined && !latest?.isJoined && roomAccess.current.allows(item.id)) {
+        invalidateCommunity(item.id, latest?.visibility === 'PUBLIC');
+      }
+    });
+    // A pre-revocation roster response cannot grant access again. A confirmed
+    // join or a new authenticated session establishes a new room entitlement.
+    setCommunities(next.map((item) => roomAccess.current.allows(item.id) ? item
+      : { ...item, isJoined: false, membershipStatus: 'NOT_JOINED' }));
+  }, [invalidateCommunity]);
+
   const mergeCommunityHistory = useCallback(
     (prev: CommunityMessage[], communityId: string, mapped: CommunityMessage[]): CommunityMessage[] => {
       const others = prev.filter((m) => m.communityId !== communityId);
@@ -730,6 +804,8 @@ export function App() {
   const loadCommunityMessages = useCallback(
     (communityId: string): Promise<void> => {
       if (!isBackendConfigured() || !authStorage.getToken()) return Promise.resolve();
+      if (!roomAccess.current.allows(communityId)) return Promise.reject(new ApiError('Community access unavailable.', 403));
+      const canCommit = roomAccess.current.capture(communityId);
       const existing = chatHistoryInFlightRef.current.get(communityId);
       if (existing) return existing;
 
@@ -737,9 +813,15 @@ export function App() {
       const promise = apiClient
         .listCommunityMessages(communityId)
         .then((res) => {
-          if (epoch !== sessionEpoch.current || !isMountedRef.current) return;
+          if (epoch !== sessionEpoch.current || !isMountedRef.current || !canCommit()) return;
           const mapped = res.messages.map(mapBackendMessage);
           setCommunityMessages((prev) => mergeCommunityHistory(prev, communityId, mapped));
+        })
+        .catch((error: unknown) => {
+          if (canCommit() && error instanceof ApiError && denialStatus(error.status)) {
+            invalidateCommunity(communityId);
+          }
+          throw error;
         })
         .finally(() => {
           if (chatHistoryInFlightRef.current.get(communityId) === promise) {
@@ -749,7 +831,7 @@ export function App() {
       chatHistoryInFlightRef.current.set(communityId, promise);
       return promise;
     },
-    [mergeCommunityHistory]
+    [invalidateCommunity, mergeCommunityHistory]
   );
 
   const handleMarkChatRead = useCallback((communityId: string) => {
@@ -769,11 +851,13 @@ export function App() {
     ) => {
       if (!isBackendConfigured() || !authStorage.getToken()) return;
       const epoch = sessionEpoch.current;
+      setSavedNotesStatus('loading');
       feedCacheRef.current = {};
       feedRequestSeqRef.current += 1;
       sectionLoadStateRef.current = {
         communities: 'idle',
         study: 'idle',
+        notes: 'idle',
         funZone: 'idle',
         admin: 'idle',
       };
@@ -792,10 +876,12 @@ export function App() {
           })
           .catch(() => undefined);
 
+        if (activeSectionRef.current === 'saved') void ensureSectionData('saved', activeRole);
         const postsVal = await postsPromise;
         if (epoch !== sessionEpoch.current) return;
 
-        setPosts(postsVal.posts.map((p) => mapBackendPost(p, currentUid)));
+        setHomeHighlights(postsVal.highlights ?? []);
+        setPosts(postsVal.posts.map((p) => mapBackendPost(p, currentUid)).filter(canRetainPost));
         setPendingFeedPosts([]);
         setPostsPage(1);
         setHasMorePosts(postsVal.posts.length === 20);
@@ -822,6 +908,7 @@ export function App() {
       realtimeClient.subscribe<{ post: any }>('post:created', (ev) => {
         if (!isMountedRef.current || !ev?.post?.id) return;
         const mapped = mapBackendPost(ev.post, currentUserIdRef.current);
+        if (!canRetainPost(mapped)) return;
         setPosts((prev) => {
           if (prev.some((p) => p.id === mapped.id)) return prev;
           return [mapped, ...prev];
@@ -829,11 +916,7 @@ export function App() {
       }),
       realtimeClient.subscribe<{ id: string }>('post:deleted', (ev) => {
         if (!isMountedRef.current || !ev?.id) return;
-        setPosts((prev) => prev.filter((p) => p.id !== ev.id));
-        setPendingFeedPosts((prev) => prev.filter((p) => p.id !== ev.id));
-        Object.values(feedCacheRef.current).forEach((entry) => {
-          if (entry) entry.posts = entry.posts.filter((p) => p.id !== ev.id);
-        });
+        invalidatePost(ev.id);
       }),
       realtimeClient.subscribe<{
         user: { id: string; displayName?: string; avatarId?: string | null; department?: string; year?: string };
@@ -1097,10 +1180,15 @@ export function App() {
         if (!isMountedRef.current || !ev?.community?.id) return;
         const raw = ev.community;
         if (raw.isActive === false || raw.isArchived === true) {
+          invalidateCommunity(raw.id, false);
           setCommunities((prev) => prev.filter((c) => c.id !== raw.id));
           return;
         }
         const mapped = mapBackendCommunity(raw);
+        const previous = collectionsRef.current.communities.find((item) => item.id === raw.id);
+        if (mapped.visibility === 'PRIVATE' && previous?.visibility === 'PUBLIC' && !previous.isJoined) {
+          invalidateCommunity(raw.id);
+        }
         setCommunities((prev) =>
           prev.some((c) => c.id === mapped.id)
             ? prev.map((c) => (c.id === mapped.id ? { ...c, ...mapped, isJoined: c.isJoined } : c))
@@ -1122,7 +1210,7 @@ export function App() {
         if (!isMountedRef.current || !hasBackendAuth()) return;
         void apiClient
           .listNotes()
-          .then((res) => setNotes(res.notes.map(mapBackendNote)))
+          .then((res) => setNotes((prev) => mergeSavedNoteFlags(prev, res.notes.map(mapBackendNote))))
           .catch(() => {});
       }),
     ];
@@ -1132,10 +1220,25 @@ export function App() {
   }, [user.id]);
 
   const connectRealtime = (token: string) => {
+    const epoch = sessionEpoch.current;
+    const ownsSocket = () => epoch === sessionEpoch.current && !invalidated.current;
+    let checkingSocketAuth = false;
+    const verifySocketAuth = () => {
+      if (!ownsSocket() || checkingSocketAuth) return;
+      checkingSocketAuth = true;
+      void apiClient.getMe().then(({ user: liveUser }) => {
+        if (!ownsSocket()) return;
+        if (liveUser.isSuspended || liveUser.role !== roleRef.current) endSession('home', 'Your access changed. Sign in again.', 'warning');
+      }).catch((err: unknown) => {
+        if (ownsSocket() && err instanceof ApiError && err.status === 403) {
+          endSession('home', 'Your access changed. Sign in again.', 'warning');
+        }
+      });
+    };
     hasSocketConnectedRef.current = false;
     realtimeClient.connect(token, {
       onMessage: (payload) => {
-        if (!isMountedRef.current) return;
+        if (!isMountedRef.current || !ownsSocket() || !roomAccess.current.allows(payload.communityId)) return;
         if (seenRealtimeIdsRef.current.has(payload.id)) return;
         if (seenRealtimeIdsRef.current.size >= 1000) {
           const oldest = seenRealtimeIdsRef.current.values().next().value;
@@ -1184,7 +1287,7 @@ export function App() {
           if (hasSocketConnectedRef.current && hasBackendAuth()) {
             const reconnectEpoch = sessionEpoch.current;
             const jitterMs = 200 + Math.floor(Math.random() * 1400);
-            window.setTimeout(() => {
+            scheduleSessionWork(() => {
               if (!isMountedRef.current || reconnectEpoch !== sessionEpoch.current || !hasBackendAuth()) {
                 return;
               }
@@ -1201,7 +1304,7 @@ export function App() {
                 .listCommunities()
                 .then((res) => {
                   if (isMountedRef.current && reconnectEpoch === sessionEpoch.current) {
-                    setCommunities(res.communities.map(mapBackendCommunity));
+                    reconcileCommunities(res.communities.map(mapBackendCommunity));
                   }
                 })
                 .catch(() => undefined);
@@ -1215,9 +1318,10 @@ export function App() {
                 .listPosts({ page: 1, limit: 20, filter: activeFeed })
                 .then((res) => {
                   if (!isMountedRef.current || reconnectEpoch !== sessionEpoch.current) return;
+                  if (activeFeed === 'for_you') setHomeHighlights(res.highlights ?? []);
                   const serverPosts = res.posts.map((p) =>
                     mapBackendPost(p, currentUserIdRef.current)
-                  );
+                  ).filter(canRetainPost);
                   const byId = new Map(serverPosts.map((p) => [p.id, p]));
                   const unseen: CommunityPost[] = [];
                   setPosts((prev) => {
@@ -1258,7 +1362,10 @@ export function App() {
           hasSocketConnectedRef.current = true;
         }
       },
-      onError: (msg) => {
+      onRoomDenied: invalidateCommunity,
+      onServerDisconnect: verifySocketAuth,
+      onError: (msg, meta) => {
+        if (meta?.isAuthError) verifySocketAuth();
         if (!isMountedRef.current) return;
         setRealtimeError(msg);
       },
@@ -1271,6 +1378,13 @@ export function App() {
     profile: UserProfile,
     preloadedPostsPromise?: ReturnType<typeof apiClient.listPosts>
   ) => {
+    if (invalidated.current) return;
+    if (profile.isSuspended) {
+      endSession('home', 'Your account is currently restricted.', 'warning');
+      return;
+    }
+    sessionBoundary.identify(profile.id);
+    ownedToken.current = token;
     applyRole(profile.role);
     setStoredUser(profile);
     if (profile.role === 'student' && !profile.onboardingCompleted) {
@@ -1281,77 +1395,61 @@ export function App() {
     hydrateFromBackend(profile.role, profile.id, preloadedPostsPromise);
   };
 
-  const endSession = () => {
+  const invalidateSession = useCallback((destination?: NavSection, notice: ToastMessage | null = null, keepCredentials = false) => {
+    if (invalidated.current) return;
+    invalidated.current = true;
     sessionEpoch.current += 1;
     feedRequestSeqRef.current += 1;
-    feedCacheRef.current = {};
-    seenRealtimeIdsRef.current.clear();
-    chatHistoryInFlightRef.current.clear();
-    sectionLoadStateRef.current = {
-      communities: 'idle',
-      study: 'idle',
-      funZone: 'idle',
-      admin: 'idle',
-    };
-    setPendingFeedPosts([]);
-    setUnreadByCommunity({});
-    setActiveTagFilter(null);
-    setFeedFilter('for_you');
-    passwordChangePending.current = false;
-    authStorage.clearSession();
+    sessionBoundary.invalidate();
+    if (!keepCredentials) authStorage.clearSession();
     realtimeClient.disconnect();
-    setRealtimeError(null);
-    ['dlink_v1_qotd', 'dlink_v1_memes', 'dlink_v1_battles', 'dlink_v1_study_experiences'].forEach((k) => {
-      try {
-        window.localStorage.removeItem(k);
-      } catch {
-        // ignore storage errors
-      }
-    });
-    applyRole('student');
-    setStoredUser(GUEST_USER);
-    setPosts([]);
-    setCommunities([]);
-    setCommunityMessages([]);
-    setKeywords([]);
-    setAuditLogs([]);
-    setStudentDirectory([]);
-    setAppeals([]);
-    setDoubts([]);
-    setNotes([]);
-    setOpenMic([]);
-    setNotifications([]);
-    setReports([]);
-    setBlockedAuthors([]);
-    setRecentSearches([]);
-    setViewingStudent(null);
-    setReportTarget(null);
-    setCreateOpen(false);
-    setBackendError(null);
-    setBackendLoading(false);
-    setCheckingSession(false);
-    setLoginFormKey((k) => k + 1);
-    setDemoActive(false);
     try {
+      purgeLegacyUserStorage(window.localStorage);
       window.sessionStorage.removeItem('dlink_demo_active');
+      window.sessionStorage.removeItem('dlink_communities_segment');
     } catch {
-      // ignore storage errors
+      // Session isolation does not depend on storage being available.
     }
-  };
+    if (destination) window.history.replaceState(null, '', getPathForSection(destination));
+    resetView(notice);
+  }, [resetView]);
+
+  const endSession = (destination?: NavSection, text?: string, tone: ToastMessage['tone'] = 'info') =>
+    invalidateSession(destination, text ? { id: String(Date.now()), text, tone } : null);
+
+  useEffect(() => {
+    if (initialNotice) {
+      toastTimer.current = window.setTimeout(() => setToast(null), 3200);
+    }
+    return () => window.clearTimeout(toastTimer.current);
+  }, [initialNotice]);
+
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.storageArea === window.localStorage && ownedToken.current &&
+          authStorage.reconcileStorageChange(event.key, ownedToken.current)) {
+        // Another tab changed credentials. Keep its replacement token for getMe.
+        invalidateSession(undefined, null, true);
+      }
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, [invalidateSession]);
 
   // Re-registered each render so the handler never holds stale state.
   useEffect(() => {
     setUnauthorizedHandler(() => {
       const wasStaff = isAdminRole(roleRef.current) || passwordChangePending.current;
-      endSession();
-      navigate(wasStaff ? 'admin-login' : 'home', undefined, true);
-      showToast('Your session expired. Please sign in again.', 'warning');
+      endSession(wasStaff ? 'admin-login' : 'home', 'Your session expired. Please sign in again.', 'warning');
     });
     return () => setUnauthorizedHandler(null);
   });
 
   const loadMorePosts = useCallback(async () => {
     if (!hasBackendAuth() || loadingMorePosts || !hasMorePosts) return;
+    const epoch = sessionEpoch.current;
+    const sequence = feedRequestSeqRef.current;
+    const ownsResult = () => epoch === sessionEpoch.current && sequence === feedRequestSeqRef.current;
     const nextPage = postsPage + 1;
     setLoadingMorePosts(true);
     const done = loadingProgress.start();
@@ -1362,7 +1460,8 @@ export function App() {
         filter: feedFilter,
         tag: activeTagFilter ?? undefined,
       });
-      const mapped = res.posts.map((p) => mapBackendPost(p, user.id));
+      if (!ownsResult()) return;
+      const mapped = res.posts.map((p) => mapBackendPost(p, user.id)).filter(canRetainPost);
       setPosts((prev) => {
         const existing = new Set(prev.map((p) => p.id));
         const additions = mapped.filter((p) => !existing.has(p.id));
@@ -1371,10 +1470,10 @@ export function App() {
       setPostsPage(nextPage);
       setHasMorePosts(res.posts.length === 20);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Failed to load more posts', 'warning');
+      if (ownsResult()) showToast(err instanceof Error ? err.message : 'Failed to load more posts', 'warning');
     } finally {
       done();
-      setLoadingMorePosts(false);
+      if (epoch === sessionEpoch.current) setLoadingMorePosts(false);
     }
   }, [activeTagFilter, feedFilter, hasMorePosts, loadingMorePosts, postsPage, user.id]);
 
@@ -1415,7 +1514,8 @@ export function App() {
           tag: activeTagFilter ?? undefined,
         });
         if (reqSeq !== feedRequestSeqRef.current) return;
-        const mapped = res.posts.map((p) => mapBackendPost(p, user.id));
+        if (nextFilter === 'for_you') setHomeHighlights(res.highlights ?? []);
+        const mapped = res.posts.map((p) => mapBackendPost(p, user.id)).filter(canRetainPost);
         const nextHasMore = res.posts.length === 20;
         setPosts(mapped);
         setPostsPage(1);
@@ -1468,7 +1568,8 @@ export function App() {
           tag: normalized ?? undefined,
         });
         if (reqSeq !== feedRequestSeqRef.current) return;
-        const mapped = res.posts.map((p) => mapBackendPost(p, user.id));
+        if (feedFilter === 'for_you') setHomeHighlights(res.highlights ?? []);
+        const mapped = res.posts.map((p) => mapBackendPost(p, user.id)).filter(canRetainPost);
         const nextHasMore = res.posts.length === 20;
         setPosts(mapped);
         setPostsPage(1);
@@ -1487,10 +1588,9 @@ export function App() {
   );
 
   useEffect(() => {
+    try { purgeLegacyUserStorage(window.localStorage); } catch { /* storage unavailable */ }
     const token = authStorage.getToken();
     if (!isBackendConfigured() || !token) {
-      // Wipe data cached by earlier sessions or demo builds.
-      if (import.meta.env.PROD) endSession();
       return;
     }
 
@@ -1553,14 +1653,13 @@ export function App() {
         : 'access-denied';
       activeSectionRef.current = nextSection;
       setActiveSection(nextSection);
+      if (nextSection === 'saved') void ensureSectionData('saved');
       setCheckingSession(false);
     };
 
     const validateSession = (attempt: number) => {
       const canSpeculateHomePosts =
         attempt === 0 &&
-        storedUser.id !== 'guest' &&
-        !(storedUser.role === 'student' && !storedUser.onboardingCompleted) &&
         parseSectionFromLocation() === 'home';
       const speculativePostsPromise = canSpeculateHomePosts
         ? apiClient.listPosts({ page: 1, limit: 20, filter: 'for_you' })
@@ -1572,14 +1671,13 @@ export function App() {
         .then((res) => {
           if (cancelled || epoch !== sessionEpoch.current) return;
           startSession(token, mapBackendUser(res.user), speculativePostsPromise);
-          applyRestoredRoute();
+          if (!invalidated.current) applyRestoredRoute();
         })
         .catch((err) => {
           if (cancelled || epoch !== sessionEpoch.current) return;
           const status = err instanceof ApiError ? err.status : 0;
           if (status === 401) {
-            endSession();
-            clearAllUserState();
+            endSession('home');
             return;
           }
           if (status === 403) {
@@ -1603,11 +1701,8 @@ export function App() {
               ? err.message
               : 'Temporarily unable to reach DLink backend.'
           );
-          if (storedUser.id !== 'guest') {
-            applyRestoredRoute();
-          } else {
-            setCheckingSession(false);
-          }
+          setCheckingSession(false);
+          showToast('Could not restore your session. Please try again.', 'warning');
         });
     };
 
@@ -1621,15 +1716,18 @@ export function App() {
   }, [hydrateFromBackend]);
 
   const showToast = (text: string, tone: ToastMessage['tone'] = 'success') => {
+    if (invalidated.current || !isMountedRef.current) return;
+    window.clearTimeout(toastTimer.current);
     const id = String(Date.now());
     setToast({ id, text, tone });
-    window.setTimeout(() => {
+    toastTimer.current = window.setTimeout(() => {
       setToast((prev) => (prev?.id === id ? null : prev));
     }, 3200);
   };
 
   const navigate = useCallback(
     (section: NavSection, subTab?: string, replaceHistory = false) => {
+      if (invalidated.current || !isMountedRef.current) return;
       const targetSection = canAccessSection(section, roleRef.current)
         ? section
         : 'access-denied';
@@ -1669,6 +1767,7 @@ export function App() {
 
   const openPostDetail = useCallback(
     (postId: string) => {
+      if (invalidated.current) return;
       if (activeSectionRef.current !== 'post-detail') {
         feedScrollYRef.current = window.scrollY;
         previousFeedSectionRef.current = activeSectionRef.current;
@@ -1701,6 +1800,7 @@ export function App() {
     }
     requestAnimationFrame(() => {
       requestAnimationFrame(() => {
+        if (invalidated.current) return;
         window.scrollTo({ top: savedY, behavior: 'auto' });
       });
     });
@@ -1708,6 +1808,7 @@ export function App() {
 
   const openStudentProfile = useCallback(
     (student: PublicAuthor) => {
+      if (invalidated.current) return;
       if (activeSectionRef.current !== 'profile') {
         profileOriginRef.current = {
           section: activeSectionRef.current,
@@ -1764,6 +1865,7 @@ export function App() {
 
     requestAnimationFrame(() => {
       requestAnimationFrame(() => {
+        if (invalidated.current) return;
         window.scrollTo({ top: savedY, behavior: 'auto' });
       });
     });
@@ -1834,6 +1936,7 @@ export function App() {
       if (canAccessSection(requested, authSession.role)) {
         activeSectionRef.current = requested;
         setActiveSection(requested);
+        if (requested === 'saved') void ensureSectionData('saved');
         if (wasViewingPublicProfile && requested !== 'profile') {
           const origin = profileOriginRef.current;
           profileOriginRef.current = null;
@@ -1843,6 +1946,7 @@ export function App() {
           const savedY = origin?.scrollY ?? 0;
           requestAnimationFrame(() => {
             requestAnimationFrame(() => {
+              if (invalidated.current) return;
               window.scrollTo({ top: savedY, behavior: 'auto' });
             });
           });
@@ -1850,6 +1954,7 @@ export function App() {
           const savedY = feedScrollYRef.current;
           requestAnimationFrame(() => {
             requestAnimationFrame(() => {
+              if (invalidated.current) return;
               window.scrollTo({ top: savedY, behavior: 'auto' });
             });
           });
@@ -1865,7 +1970,7 @@ export function App() {
       window.removeEventListener('popstate', syncFromUrl);
       window.removeEventListener('hashchange', syncFromUrl);
     };
-  }, [authSession.role]);
+  }, [authSession.role, ensureSectionData]);
 
   const appendAuditLog = (action: string, targetId: string, details: string) => {
     setAuditLogs((prev) => [
@@ -1899,7 +2004,8 @@ export function App() {
 
   const blockedIds = new Set(blockedAuthors.map((b) => b.id));
   const visiblePosts = posts.filter(
-    (p) => p.isAnonymous || !p.author || !blockedIds.has(p.author.id)
+    (p) => canRetainPost(p) &&
+      (p.isAnonymous || !p.author || !blockedIds.has(p.author.id))
   );
 
   const enabledKeywordWords = keywords.filter((k) => k.isEnabled).map((k) => k.word);
@@ -1948,7 +2054,8 @@ export function App() {
       apiClient
         .reactPost(postId, reaction)
         .catch((err) => {
-          setPosts(prevPosts);
+          if (invalidated.current) return;
+          setPosts(prevPosts.filter(canRetainPost));
           showToast(err instanceof Error ? err.message : 'Reaction failed', 'warning');
         })
         .finally(() => {
@@ -2110,6 +2217,10 @@ export function App() {
       prev.map((d) => ({
         ...d,
         author: d.isAnonymous ? undefined : patchAuthor(d.author),
+        answers: d.answers.map((answer) => ({
+          ...answer,
+          author: answer.isAnonymous ? undefined : patchAuthor(answer.author),
+        })),
       }))
     );
 
@@ -2197,7 +2308,7 @@ export function App() {
       url: `${window.location.origin}/posts/${encodeURIComponent(postId)}`,
     };
     const outcome = await sharePost(payload);
-    if (outcome === 'fallback') {
+    if (!invalidated.current && outcome === 'fallback') {
       setShareSheetPayload(payload);
     }
   };
@@ -2329,7 +2440,8 @@ export function App() {
         );
         return true;
       } catch (err) {
-        setPosts(prevPosts);
+        if (invalidated.current) return false;
+        setPosts(prevPosts.filter(canRetainPost));
         showToast(err instanceof Error ? err.message : 'Comment failed', 'warning');
         return false;
       }
@@ -2448,7 +2560,8 @@ export function App() {
         );
         return true;
       } catch (err) {
-        setPosts(prevPosts);
+        if (invalidated.current) return false;
+        setPosts(prevPosts.filter(canRetainPost));
         showToast(err instanceof Error ? err.message : 'Reply failed', 'warning');
         return false;
       }
@@ -2478,7 +2591,8 @@ export function App() {
         await apiClient.deleteComment(postId, commentId);
         showToast('Reply deleted', 'info');
       } catch (err) {
-        setPosts(prevPosts);
+        if (invalidated.current) return false;
+        setPosts(prevPosts.filter(canRetainPost));
         showToast(err instanceof Error ? err.message : 'Could not delete reply', 'warning');
       }
       return;
@@ -2517,7 +2631,8 @@ export function App() {
           );
         })
         .catch((err) => {
-          setPosts(prevPosts);
+          if (invalidated.current) return;
+          setPosts(prevPosts.filter(canRetainPost));
           showToast(err instanceof Error ? err.message : 'Comment like failed', 'warning');
         });
     }
@@ -2651,10 +2766,12 @@ export function App() {
   };
 
   const handleJoinCommunity = (communityId: string) => {
+    const epoch = sessionEpoch.current;
+    const ownsJoin = roomAccess.current.captureVersion(communityId);
     const prevCommunities = communities;
     const targetComm = communities.find((c) => c.id === communityId);
     if (!targetComm || targetComm.isJoined || targetComm.membershipStatus === 'PENDING') return;
-    const nextStatus = targetComm.visibility === 'PRIVATE' ? 'PENDING' : 'JOINED';
+    const nextStatus = hasBackendAuth() || targetComm.visibility === 'PRIVATE' ? 'PENDING' : 'JOINED';
     setCommunities((prev) =>
       prev.map((c) =>
         c.id === communityId
@@ -2667,13 +2784,14 @@ export function App() {
           : c
       )
     );
-    if (nextStatus === 'JOINED') {
+    if (nextStatus === 'JOINED' && !hasBackendAuth()) {
       realtimeClient.joinCommunity(communityId);
     }
     if (hasBackendAuth()) {
       apiClient
         .joinCommunity(communityId)
         .then((res) => {
+          if (epoch !== sessionEpoch.current || !ownsJoin()) return;
           setCommunities((prev) =>
             prev.map((c) =>
               c.id === communityId
@@ -2681,6 +2799,7 @@ export function App() {
                     ...c,
                     isJoined: res.joined,
                     membershipStatus: res.membershipStatus,
+                    memberCount: res.joined && !c.isJoined ? c.memberCount + 1 : c.memberCount,
                   }
                 : c
             )
@@ -2692,19 +2811,13 @@ export function App() {
             'info'
           );
           if (res.joined) {
-            apiClient
-              .listCommunityMessages(communityId)
-              .then((mRes) => {
-                const mapped = mRes.messages.map(mapBackendMessage);
-                setCommunityMessages((prev) => {
-                  const others = prev.filter((m) => m.communityId !== communityId);
-                  return [...others, ...mapped];
-                });
-              })
-              .catch(() => {});
+            roomAccess.current.allow(communityId);
+            realtimeClient.joinCommunity(communityId);
+            void loadCommunityMessages(communityId).catch(() => {});
           }
         })
         .catch((err) => {
+          if (epoch !== sessionEpoch.current || !ownsJoin()) return;
           setCommunities(prevCommunities);
           realtimeClient.leaveCommunity(communityId);
           showToast(err instanceof Error ? err.message : 'Unable to join community', 'warning');
@@ -2715,10 +2828,19 @@ export function App() {
   };
 
   const handleLeaveCommunity = async (communityId: string): Promise<void> => {
+    const epoch = sessionEpoch.current;
     const targetComm = communities.find((c) => c.id === communityId);
     if (!targetComm) return;
     if (hasBackendAuth()) {
-      await apiClient.leaveCommunity(communityId);
+      try {
+        await apiClient.leaveCommunity(communityId);
+      } catch (err) {
+        if (epoch !== sessionEpoch.current) return;
+        if (err instanceof ApiError && denialStatus(err.status)) invalidateCommunity(communityId);
+        throw err;
+      }
+      if (epoch !== sessionEpoch.current) return;
+      invalidateCommunity(communityId, targetComm.visibility === 'PUBLIC');
     }
     setCommunities((prev) =>
       prev.map((c) =>
@@ -2757,6 +2879,8 @@ export function App() {
   ) => {
     if (hasBackendAuth()) {
       const epoch = sessionEpoch.current;
+      if (!roomAccess.current.allows(communityId)) return;
+      const canCommit = roomAccess.current.capture(communityId);
       const rand =
         typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
           ? crypto.randomUUID()
@@ -2800,7 +2924,7 @@ export function App() {
       const attemptSend = async (attempt: number): Promise<void> => {
         try {
           const res = await apiClient.sendCommunityMessage(communityId, sendPayload);
-          if (epoch !== sessionEpoch.current) return;
+          if (epoch !== sessionEpoch.current || !canCommit()) return;
           if (res.heldForReview) {
             setCommunityMessages((prev) => prev.filter((m) => m.id !== tempId));
             showToast('Message matched restricted terms and was held for review.', 'warning');
@@ -2822,13 +2946,17 @@ export function App() {
             );
           });
         } catch (err) {
-          if (epoch !== sessionEpoch.current) return;
+          if (epoch !== sessionEpoch.current || !canCommit()) return;
+          if (err instanceof ApiError && denialStatus(err.status)) {
+            invalidateCommunity(communityId);
+            return;
+          }
           const isRetryable =
             !(err instanceof ApiError) || err.status === 0 || err.status >= 500;
           if (isRetryable && attempt < 2) {
             const backoffMs = 600 * Math.pow(2, attempt) + Math.floor(Math.random() * 250);
             await new Promise((resolve) => setTimeout(resolve, backoffMs));
-            if (epoch !== sessionEpoch.current) return;
+            if (epoch !== sessionEpoch.current || !canCommit()) return;
             return attemptSend(attempt + 1);
           }
           setCommunityMessages((prev) => prev.filter((m) => m.id !== tempId));
@@ -2872,6 +3000,8 @@ export function App() {
   const handleReactCommunityMessage = (messageId: string, emoji: string) => {
     const prevMessages = communityMessages;
     const target = communityMessages.find((m) => m.id === messageId);
+    if (!target || !roomAccess.current.allows(target.communityId)) return;
+    const canCommit = roomAccess.current.capture(target.communityId);
     setCommunityMessages((prev) =>
       prev.map((m) =>
         m.id === messageId
@@ -2881,7 +3011,12 @@ export function App() {
     );
     if (hasBackendAuth() && target) {
       apiClient.reactCommunityMessage(target.communityId, messageId, emoji).catch((err) => {
-        setCommunityMessages(prevMessages);
+        if (!canCommit()) return;
+        if (err instanceof ApiError && denialStatus(err.status)) {
+          invalidateCommunity(target.communityId);
+          return;
+        }
+        setCommunityMessages(prevMessages.filter((item) => roomAccess.current.allows(item.communityId)));
         showToast(err instanceof Error ? err.message : 'Message reaction failed', 'warning');
       });
     }
@@ -2936,7 +3071,8 @@ export function App() {
           showToast(`Post marked as ${status}`, 'info');
         })
         .catch((err) => {
-          setPosts(prevPosts);
+          if (invalidated.current) return;
+          setPosts(prevPosts.filter(canRetainPost));
           showToast(err instanceof Error ? err.message : 'Moderation failed', 'warning');
         });
       return;
@@ -2949,7 +3085,19 @@ export function App() {
     showToast(`Post marked as ${status}`, 'info');
   };
 
+  const toggleSavedNote = (id: string) => {
+    if (invalidated.current) return;
+    const note = notes.find((item) => item.id === id);
+    if (!note) return;
+    const ids = new Set(readSavedNoteIds());
+    if (note.saved) ids.delete(id);
+    else ids.add(id);
+    writeSavedNoteIds(ids);
+    setNotes((prev) => prev.map((item) => item.id === id ? { ...item, saved: !note.saved } : item));
+  };
+
   const handleDownloadNote = async (noteId: string) => {
+    const { signal } = sessionBoundary.capture();
     const target = notes.find((n) => n.id === noteId);
     setNotes((prev) =>
       prev.map((n) => (n.id === noteId ? { ...n, downloads: n.downloads + 1 } : n))
@@ -2959,6 +3107,7 @@ export function App() {
         const res = await apiClient.downloadNote(noteId);
         if (res.fileUrl) {
           const resolvedUrl = await resolvePrivateMediaUrl(res.fileUrl, 'original');
+          if (signal.aborted) return;
           if (resolvedUrl) {
             window.open(resolvedUrl, '_blank', 'noopener,noreferrer');
             showToast('Note downloaded!');
@@ -2970,6 +3119,7 @@ export function App() {
         return;
       }
     }
+    if (signal.aborted) return;
     if (target) {
       const blob = new Blob(
         [`${target.title}\nSubject: ${target.subject} (${target.semester})\n\n${target.previewText}`],
@@ -2986,11 +3136,7 @@ export function App() {
   };
 
   const handleResetDemo = () => {
-    window.localStorage.clear();
-    endSession();
-    showToast(
-      import.meta.env.PROD ? 'Local data cleared. Signed out.' : 'Demo data reset to SRM AP defaults!'
-    );
+    endSession('home', import.meta.env.PROD ? 'Local data cleared. Signed out.' : 'Demo data reset to SRM AP defaults!');
   };
 
   if (checkingSession) {
@@ -3036,14 +3182,25 @@ export function App() {
     return (
       <Suspense fallback={<PageFallback />}>
         <AdminLoginPage
-          key={loginFormKey}
           onLogin={async (regNo, password) => {
             if (!isBackendConfigured()) {
               return { ok: false, error: 'Backend API is not configured (set VITE_API_URL).' };
             }
             try {
+              const attempt = ++authAttempt.current;
               const res = await apiClient.adminLogin(regNo, password);
+              if (invalidated.current || attempt !== authAttempt.current) return { ok: false };
+              if (demoActive || (sessionBoundary.capture().viewer && sessionBoundary.capture().viewer !== res.user.id)) {
+                if (res.mustChangePassword) {
+                  endSession('admin-login');
+                  return { ok: false, error: 'Previous session ended. Sign in again.' };
+                }
+                endSession('admin');
+                authStorage.setSession(res.token);
+                return { ok: true };
+              }
               authStorage.setSession(res.token);
+              ownedToken.current = res.token;
               if (res.mustChangePassword) {
                 // No role, data or realtime until the password is changed.
                 passwordChangePending.current = true;
@@ -3073,19 +3230,19 @@ export function App() {
               const token = authStorage.getToken();
               if (!token) throw new Error('No session');
               const me = await apiClient.getMe();
+              if (invalidated.current) return { ok: false };
               startSession(token, mapBackendUser(me.user));
               navigate('admin', undefined, true);
               showToast('Super Admin password updated!');
             } catch {
               // The backend may revoke the old token after a password change.
-              endSession();
-              showToast('Password updated. Sign in with your new password.');
+              endSession('admin-login', 'Password updated. Sign in with your new password.');
             }
             return { ok: true };
           }}
           onBackHome={() => {
-            if (passwordChangePending.current) endSession();
-            navigate('home', undefined, true);
+            if (passwordChangePending.current) endSession('home');
+            else navigate('home', undefined, true);
           }}
         />
         <ToastBanner toast={toast} onDismiss={() => setToast(null)} />
@@ -3097,63 +3254,21 @@ export function App() {
   const savedCount =
     posts.filter((p) => p.bookmarked).length + notes.filter((n) => n.saved).length;
 
-  const clearAllUserState = () => {
-    authStorage.clearSession();
-    realtimeClient.disconnect();
-    setRealtimeError(null);
-    [
-      'dlink_user',
-      'dlink_v1_posts',
-      'dlink_v1_communities',
-      'dlink_v1_messages',
-      'dlink_v1_keywords',
-      'dlink_v1_audit_logs',
-      'dlink_v1_students',
-      'dlink_v1_appeals',
-      'dlink_v1_doubts',
-      'dlink_v1_notes',
-      'dlink_v1_open_mic',
-      'dlink_v1_notifications',
-      'dlink_v1_reports',
-      'dlink_v1_qotd',
-      'dlink_v1_memes',
-      'dlink_v1_battles',
-    ].forEach((k) => {
-      try {
-        window.localStorage.removeItem(k);
-      } catch {
-        // ignore storage errors
-      }
-    });
-    setDemoActive(false);
-    setSessionRole('student');
-    setStoredUser(GUEST_USER);
-    setPosts([]);
-    setPostsPage(1);
-    setHasMorePosts(false);
-    setLoadingMorePosts(false);
-    setCommunities([]);
-    setCommunityMessages([]);
-    setKeywords([]);
-    setAuditLogs([]);
-    setStudentDirectory([]);
-    setAppeals([]);
-    setDoubts([]);
-    setNotes([]);
-    setOpenMic([]);
-    setNotifications([]);
-    setReports([]);
-    setBlockedAuthors([]);
-    setBackendError(null);
-  };
-
   const handleGoogleSignIn = async (idToken: string) => {
+    if (invalidated.current) return;
     if (!isBackendConfigured()) {
       showToast('Backend API URL is not configured (set VITE_API_URL).', 'warning');
       return;
     }
     try {
+      const attempt = ++authAttempt.current;
       const res = await apiClient.googleSignIn(idToken);
+      if (invalidated.current || attempt !== authAttempt.current) return;
+      if (demoActive || (sessionBoundary.capture().viewer && sessionBoundary.capture().viewer !== res.user.id)) {
+        endSession('home');
+        authStorage.setSession(res.token);
+        return;
+      }
       authStorage.setSession(res.token);
       const mapped = mapBackendUser(res.user);
       startSession(res.token, mapped);
@@ -3163,7 +3278,13 @@ export function App() {
     }
   };
 
-  if (!hasBackendAuth() && !demoActive) {
+  if (activeSection === 'access-denied' && storedUser.id === 'guest' && !demoActive) {
+    return <Suspense fallback={<PageFallback />}>
+      <AccessDeniedPage onRedirectHome={() => endSession('home')} />
+    </Suspense>;
+  }
+
+  if ((!hasBackendAuth() || storedUser.id === 'guest') && !demoActive) {
     return (
       <Suspense fallback={<PageFallback />}>
         <LandingPage
@@ -3174,11 +3295,6 @@ export function App() {
           demoEnabled={demoEnabled}
           onEnterDemo={() => {
             setDemoActive(true);
-            try {
-              window.sessionStorage.setItem('dlink_demo_active', 'true');
-            } catch {
-              // ignore storage errors
-            }
             setSessionRole('student');
             setStoredUser({ ...CURRENT_USER, role: 'student', onboardingCompleted: true });
             setPosts(INITIAL_POSTS);
@@ -3207,6 +3323,7 @@ export function App() {
         <OnboardingPage
           user={user}
           onCompleted={(updated) => {
+            if (invalidated.current) return;
             const mapped = mapBackendUser(updated);
             setStoredUser(mapped);
             const activeToken = authStorage.getToken();
@@ -3217,9 +3334,7 @@ export function App() {
             showToast('Welcome to DLink! Registration complete.');
           }}
           onSignOut={() => {
-            endSession();
-            clearAllUserState();
-            navigate('home', undefined, true);
+            endSession('home');
           }}
         />
         <ToastBanner toast={toast} onDismiss={() => setToast(null)} />
@@ -3352,16 +3467,13 @@ export function App() {
             if (hasBackendAuth()) {
               apiClient
                 .listCommunities()
-                .then((res) => setCommunities(res.communities.map(mapBackendCommunity)))
+                .then((res) => reconcileCommunities(res.communities.map(mapBackendCommunity)))
                 .catch(() => {});
             }
           }}
           onSignOut={() => {
             setAdminMode(false);
-            endSession();
-            clearAllUserState();
-            navigate('home', undefined, true);
-            showToast('Signed out', 'info');
+            endSession('home', 'Signed out');
           }}
         />
         <ToastBanner toast={toast} onDismiss={() => setToast(null)} />
@@ -3400,10 +3512,7 @@ export function App() {
           apiClient.logout().catch(() => {});
         }
         setAdminMode(false);
-        endSession();
-        clearAllUserState();
-        navigate('home', undefined, true);
-        showToast('Logged out', 'info');
+        endSession('home', 'Logged out');
       }}
     >
       {realtimeError && activeSection === 'communities' && (
@@ -3449,7 +3558,8 @@ export function App() {
           onBlockAuthor={handleBlockAuthor}
           onAuthorClick={openStudentProfile}
           onOpenPostDetail={openPostDetail}
-          onNavigateFunZone={() => navigate('fun-zone', 'qotd')}
+          highlights={homeHighlights}
+          onNavigateFunZone={(focus) => navigate('fun-zone', focus)}
         />
       )}
 
@@ -3471,6 +3581,7 @@ export function App() {
             onActiveDetailChange={handleCommunityDetailChange}
             onActiveSegmentChange={handleCommunitiesSegmentChange}
             onLoadCommunityMessages={loadCommunityMessages}
+            onCommunityDenied={invalidateCommunity}
             onToggleJoinCommunity={handleToggleJoinCommunity}
             onJoinCommunity={handleJoinCommunity}
             onLeaveCommunity={handleLeaveCommunity}
@@ -3503,6 +3614,8 @@ export function App() {
             onDeleteCommunityMessage={(msgId) => {
               const target = communityMessages.find((m) => m.id === msgId);
               if (!target) return;
+              if (!target || !roomAccess.current.allows(target.communityId)) return;
+              const canCommit = roomAccess.current.capture(target.communityId);
               const prevMessages = communityMessages;
               const isOwn = Boolean(
                 target.isOwnMessage || (!target.isAnonymous && target.author?.id === user.id)
@@ -3520,7 +3633,12 @@ export function App() {
                     showToast(isOwn ? 'Message deleted' : 'Message removed by moderator', isOwn ? 'info' : 'warning');
                   })
                   .catch((err) => {
-                    setCommunityMessages(prevMessages);
+                    if (!canCommit()) return;
+                    if (err instanceof ApiError && denialStatus(err.status)) {
+                      invalidateCommunity(target.communityId);
+                      return;
+                    }
+                    setCommunityMessages(prevMessages.filter((item) => roomAccess.current.allows(item.communityId)));
                     showToast(err instanceof Error ? err.message : 'Unable to delete message', 'warning');
                   });
                 return;
@@ -3567,7 +3685,12 @@ export function App() {
                   })
                   .then((res) => {
                     const mapped = mapBackendDoubt(res.doubt);
-                    setDoubts((prev) => [{ ...mapped, isOwnDoubt: true }, ...prev]);
+                    setDoubts((prev) => [{
+                      ...mapped,
+                      isAnonymous: d.isAnonymous,
+                      author: d.isAnonymous ? undefined : mapped.author ?? d.author,
+                      isOwnDoubt: true,
+                    }, ...prev]);
                     showToast(d.isAnonymous ? 'Doubt posted anonymously!' : 'Doubt posted!');
                   })
                   .catch((err) => showToast(err instanceof Error ? err.message : 'Failed to post doubt', 'warning'));
@@ -3600,6 +3723,7 @@ export function App() {
                                         name: user.displayName,
                                         handle: user.handle,
                                         avatarColor: user.avatarColor,
+                                        avatarId: user.avatarId ?? null,
                                         initials: user.initials,
                                         department: user.department,
                                         year: user.year,
@@ -3765,12 +3889,7 @@ export function App() {
             }
             showToast('Answer deleted');
           }}
-          onToggleSaveNote={(noteId) => {
-            setNotes((prev) =>
-              prev.map((n) => (n.id === noteId ? { ...n, saved: !n.saved } : n))
-            );
-            showToast('Updated saved notes', 'info');
-          }}
+          onToggleSaveNote={toggleSavedNote}
           onDownloadNote={handleDownloadNote}
           onReportNote={(note) => {
             if (hasBackendAuth()) {
@@ -3920,11 +4039,15 @@ export function App() {
       {activeSection === 'post-detail' && (
         <PostDetailPage
           postId={activePostId}
-          cachedPost={posts.find((p) => p.id === activePostId)}
+          key={activePostId}
+          cachedPost={visiblePosts.find((p) => p.id === activePostId)}
+          onPostDenied={invalidatePost}
           user={user}
           hasBackendAuth={hasBackendAuth()}
           onBack={handleBackFromPostDetail}
           onSyncPost={(synced) => {
+            if (invalidated.current || !currentPostAccess().allows(synced.id)) return;
+            if (!roomAllowsPost(synced.communityId, synced.isSharedToCampus)) return;
             setPosts((prev) => {
               const exists = prev.some((p) => p.id === synced.id);
               return exists
@@ -3956,6 +4079,12 @@ export function App() {
           user={user}
           posts={visiblePosts}
           notes={notes}
+          postsStatus={backendLoading || feedLoading ? 'loading' : backendError ? 'error' : 'ready'}
+          notesStatus={hasBackendAuth() ? savedNotesStatus : 'ready'}
+          onRetryPosts={() => void hydrateFromBackend(user.role, user.id)}
+          onRetryNotes={() => void ensureSectionData('saved')}
+          onExploreFeed={() => navigate('home')}
+          onExploreStudy={() => navigate('study-hub')}
           onToggleLike={handleToggleLike}
           onReactPost={handleReactPost}
           onOpenPostDetail={openPostDetail}
@@ -3968,17 +4097,14 @@ export function App() {
           onToggleCommentLike={handleToggleCommentLike}
           onReportPost={setReportTarget}
           onAuthorClick={openStudentProfile}
-          onToggleSaveNote={(noteId) =>
-            setNotes((prev) =>
-              prev.map((n) => (n.id === noteId ? { ...n, saved: !n.saved } : n))
-            )
-          }
+          onToggleSaveNote={toggleSavedNote}
           onDownloadNote={handleDownloadNote}
         />
       )}
 
       {activeSection === 'profile' && (
         <ProfilePage
+          key={viewingStudent?.id ?? user.id}
           user={user}
           viewingStudent={viewingStudent}
           isBlocked={Boolean(viewingStudent && blockedIds.has(viewingStudent.id))}
@@ -4012,26 +4138,50 @@ export function App() {
         <NotificationsPage
           notifications={notifications}
           onMarkRead={(id) => {
-            if (hasBackendAuth()) {
-              apiClient.markNotificationRead(id).catch(() => {});
-            }
+            if (!notifications.some((item) => item.id === id && !item.read)) return;
+            const epoch = sessionEpoch.current;
             setNotifications((prev) =>
-              prev.map((n) => (n.id === id ? { ...n, read: true } : n))
+              prev.map((item) => item.id === id ? { ...item, read: true } : item)
             );
-          }}
-          onMarkAllRead={() => {
             if (hasBackendAuth()) {
-              apiClient.markAllNotificationsRead().catch(() => {});
+              void apiClient.markNotificationRead(id).catch(() => {
+                if (epoch !== sessionEpoch.current) return;
+                setNotifications((prev) =>
+                  prev.map((item) => item.id === id ? { ...item, read: false } : item)
+                );
+                showToast('Could not mark notification as read', 'warning');
+              });
             }
-            setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
-            showToast('All notifications marked as read', 'info');
           }}
-          onClearAll={() => {
-            if (hasBackendAuth()) {
-              apiClient.clearNotifications().catch(() => {});
+          onMarkAllRead={async () => {
+            const epoch = sessionEpoch.current;
+            const unread = new Set(notifications.filter((item) => !item.read).map((item) => item.id));
+            if (!unread.size) return;
+            setNotifications((prev) =>
+              prev.map((item) => unread.has(item.id) ? { ...item, read: true } : item)
+            );
+            try {
+              if (hasBackendAuth()) await apiClient.markAllNotificationsRead();
+              if (epoch === sessionEpoch.current) showToast('All notifications marked as read', 'info');
+            } catch {
+              if (epoch !== sessionEpoch.current) return;
+              setNotifications((prev) =>
+                prev.map((item) => unread.has(item.id) ? { ...item, read: false } : item)
+              );
+              showToast('Could not mark all notifications as read', 'warning');
             }
-            setNotifications([]);
-            showToast('Notifications cleared', 'info');
+          }}
+          onClearAll={async () => {
+            const epoch = sessionEpoch.current;
+            const cleared = new Set(notifications.map((item) => item.id));
+            try {
+              if (hasBackendAuth()) await apiClient.clearNotifications();
+              if (epoch !== sessionEpoch.current) return;
+              setNotifications((prev) => prev.filter((item) => !cleared.has(item.id)));
+              showToast('Notifications cleared', 'info');
+            } catch {
+              if (epoch === sessionEpoch.current) showToast('Could not clear notifications', 'warning');
+            }
           }}
           onNavigate={(sec) => navigate(sec)}
         />
@@ -4135,7 +4285,7 @@ export function App() {
                   })
                   .catch((err) => {
                     setReports(prevReports);
-                    setPosts(prevPosts);
+                    setPosts(prevPosts.filter(canRetainPost));
                     showToast(err instanceof Error ? err.message : 'Report update failed', 'warning');
                   });
                 return;
@@ -4368,7 +4518,7 @@ export function App() {
               if (hasBackendAuth()) {
                 apiClient
                   .listCommunities()
-                  .then((res) => setCommunities(res.communities.map(mapBackendCommunity)))
+                  .then((res) => reconcileCommunities(res.communities.map(mapBackendCommunity)))
                   .catch(() => {});
               }
             }}

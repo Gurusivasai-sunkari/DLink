@@ -99,6 +99,7 @@ def list_doubts(
                 else {
                     "id": d.author.id,
                     "displayName": d.author.displayName,
+                    "avatarId": d.author.avatarId,
                     "department": d.author.department,
                     "year": d.author.year,
                 },
@@ -117,6 +118,7 @@ def list_doubts(
                         else {
                             "id": a.author.id,
                             "displayName": a.author.displayName,
+                            "avatarId": a.author.avatarId,
                             "department": a.author.department,
                             "year": a.author.year,
                         },

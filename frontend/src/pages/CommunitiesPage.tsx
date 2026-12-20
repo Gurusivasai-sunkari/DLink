@@ -1,3 +1,7 @@
+import { revokeContentMedia } from '../services/contentRevocation';
+import { createLatestRequest, currentRoomAccess, onRoomRevoked } from '../services/resourceAccess';
+import { ApiError } from '../services/api';
+import { denialStatus } from '../services/sessionBoundary';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import {
@@ -64,6 +68,7 @@ interface CommunitiesPageProps {
   onActiveChatChange?: (communityId: string | null) => void;
   onActiveDetailChange?: (communityId: string | null) => void;
   onActiveSegmentChange?: (segment: MainSegment) => void;
+  onCommunityDenied?: (communityId: string) => void;
   onLoadCommunityMessages?: (communityId: string) => Promise<void>;
   onToggleJoinCommunity: (communityId: string) => void;
   onJoinCommunity?: (communityId: string) => void;
@@ -137,6 +142,7 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
   onActiveDetailChange,
   onActiveSegmentChange,
   onLoadCommunityMessages,
+  onCommunityDenied,
   onToggleJoinCommunity,
   onJoinCommunity,
   onLeaveCommunity,
@@ -205,7 +211,6 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
   const prevChatIdRef = useRef<string | null>(null);
   const loadedChatIdsRef = useRef<Set<string>>(new Set());
   const inFlightChatIdsRef = useRef<Set<string>>(new Set());
-  const loadedDetailIdRef = useRef<string | null>(null);
   const [detailTab, setDetailTab] = useState<DetailTab>('posts');
   const [detailData, setDetailData] = useState<Community | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
@@ -239,18 +244,20 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
   // Single authoritative loader for activeChatId (initial open, deep-link, or retry)
   const loadChatHistory = useCallback(
     (communityId: string) => {
-      if (!onLoadCommunityMessages) return;
+      if (!onLoadCommunityMessages || !currentRoomAccess().allows(communityId)) return;
       if (loadedChatIdsRef.current.has(communityId) || inFlightChatIdsRef.current.has(communityId)) {
         return;
       }
+      const ownsRoom = currentRoomAccess().capture(communityId);
       inFlightChatIdsRef.current.add(communityId);
       setChatLoadError(null);
       setLoadingChatId(communityId);
       Promise.resolve(onLoadCommunityMessages(communityId))
         .then(() => {
-          loadedChatIdsRef.current.add(communityId);
+          if (ownsRoom()) loadedChatIdsRef.current.add(communityId);
         })
         .catch((err) => {
+          if (!currentRoomAccess().allows(communityId)) return;
           setChatLoadError(
             err instanceof Error ? err.message : 'Unable to load chat messages.'
           );
@@ -269,26 +276,45 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
     loadChatHistory(activeChatId);
   }, [activeChatId, loadChatHistory, onMarkChatRead]);
 
-  // Ensure community details load on refresh/deep-link when activeCommunityId is restored
+  const detailDataRef = useRef(detailData);
+  detailDataRef.current = detailData;
+  useEffect(() => onRoomRevoked((id) => {
+    loadedChatIdsRef.current.delete(id);
+    const detail = detailDataRef.current;
+    if (detail?.id === id) {
+      const snapshot = detail as Community & { posts?: unknown[]; announcements?: unknown[] };
+      for (const raw of [...snapshot.posts ?? [], ...snapshot.announcements ?? []]) {
+        revokeContentMedia(mapBackendPost(raw, user.id));
+      }
+      setDetailData(null);
+    }
+  }), [user.id]);
+
+  const detailRequest = useRef(createLatestRequest());
+  const currentDetailId = useRef(activeCommunityId);
+  currentDetailId.current = activeCommunityId;
   useEffect(() => {
-    if (!activeCommunityId) {
-      loadedDetailIdRef.current = null;
-      return;
-    }
-    if (loadedDetailIdRef.current === activeCommunityId) return;
-    loadedDetailIdRef.current = activeCommunityId;
-    if (isBackendConfigured() && authStorage.getToken()) {
-      setDetailError(null);
-      apiClient
-        .getCommunity(activeCommunityId)
-        .then((res) => setDetailData(res.community))
-        .catch((err) => {
-          setDetailError(
-            err instanceof Error ? err.message : 'Unable to load community details.'
-          );
-        });
-    }
-  }, [activeCommunityId]);
+    if (!activeCommunityId || !isBackendConfigured() || !authStorage.getToken()) return;
+    const ownsRequest = detailRequest.current.start();
+    const canCommit = currentRoomAccess().capture(activeCommunityId);
+    const isCurrent = () => ownsRequest() && currentDetailId.current === activeCommunityId;
+    setDetailError(null);
+    apiClient.getCommunity(activeCommunityId)
+      .then((res) => {
+        if (isCurrent() && (canCommit() || res.community.visibility !== 'PRIVATE')) {
+          setDetailData(res.community);
+        }
+      })
+      .catch((error: unknown) => {
+        if (!isCurrent()) return;
+        if (error instanceof ApiError && denialStatus(error.status)) {
+          setDetailData(null);
+          onCommunityDenied?.(activeCommunityId);
+        }
+        setDetailError(error instanceof Error ? error.message : 'Unable to load community details.');
+      });
+    return () => detailRequest.current.invalidate();
+  }, [activeCommunityId, onCommunityDenied]);
 
   const joinedCommunities = useMemo(
     () =>
@@ -316,16 +342,7 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
       setDetailTab('posts');
       setDetailError(null);
       setDetailData(null);
-      if (isBackendConfigured() && authStorage.getToken()) {
-        apiClient
-          .getCommunity(comm.id)
-          .then((res) => setDetailData(res.community))
-          .catch((err) => {
-            setDetailError(
-              err instanceof Error ? err.message : 'Unable to load community details.'
-            );
-          });
-      }
+
     },
     [activeChatId, setActiveChat]
   );
@@ -361,7 +378,7 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
     ? communities.find((c) => c.id === activeChatId) ?? null
     : null;
 
-  if (activeChatCommunity) {
+  if (activeChatCommunity && currentRoomAccess().allows(activeChatCommunity.id) && (activeChatCommunity.isJoined || isStaff)) {
     const visibleAllMessages = messages.filter((m) => {
       if (isStaff) return m.moderationStatus !== 'removed';
       return m.moderationStatus === 'published' && m.reportedBy.length < 2;
@@ -401,7 +418,8 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
       ? { ...baseActiveCommunity, ...detailData }
       : baseActiveCommunity;
 
-  if (activeCommunity) {
+  if (activeCommunity && (activeCommunity.visibility !== 'PRIVATE' ||
+      (currentRoomAccess().allows(activeCommunity.id) && (activeCommunity.isJoined || isStaff)))) {
     const hasBackend = isBackendConfigured() && Boolean(authStorage.getToken());
     const backendDetailPosts: CommunityPost[] =
       hasBackend && detailData && detailData.id === activeCommunity.id

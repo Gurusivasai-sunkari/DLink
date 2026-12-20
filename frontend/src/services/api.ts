@@ -1,3 +1,5 @@
+import { requireCurrentSession, sessionBoundary } from './sessionBoundary';
+import { createPrivateMediaCache } from './privateMediaCache';
 import { authStorage } from '../features/auth/mockAuth';
 import type {
   AppNotification,
@@ -85,23 +87,45 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     throw new Error('VITE_API_URL must use HTTPS.');
   }
   const token = authStorage.getToken();
-  const controller = new AbortController();
-  const timeoutId = window.setTimeout(() => controller.abort(), DEFAULT_REQUEST_TIMEOUT_MS);
+  const session = sessionBoundary.capture();
+  const assertOwner = () => {
+    requireCurrentSession(session.signal);
+    if (token !== authStorage.getToken()) throw new DOMException('Credentials changed.', 'AbortError');
+    if (init.signal?.aborted) throw new DOMException('Request cancelled.', 'AbortError');
+  };
+  const timeout = new AbortController();
+  const timeoutId = window.setTimeout(() => timeout.abort(), DEFAULT_REQUEST_TIMEOUT_MS);
+  // Explicit logout has already been submitted for this token. Let it reach
+  // the server even though its result can no longer update the old session.
+  const isLogout = path === '/api/auth/logout';
+  const signal = AbortSignal.any([
+    timeout.signal, ...(isLogout ? [] : [session.signal]), ...(init.signal ? [init.signal] : []),
+  ]);
   let res: Response;
+  let data;
   try {
+    assertOwner();
     res = await fetch(`${API_BASE}${path}`, {
       ...init,
-      signal: init.signal ?? controller.signal,
+      signal,
       headers: {
         'Content-Type': 'application/json',
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
         ...(init.headers || {}),
       },
     });
+    data = await res.json().catch((error: unknown) => {
+      if (signal.aborted) throw error;
+      return {};
+    });
+    assertOwner();
+    if (timeout.signal.aborted) throw new DOMException('Timed out.', 'AbortError');
   } catch (err) {
-    if (err instanceof DOMException && err.name === 'AbortError') {
+    assertOwner();
+    if (timeout.signal.aborted) {
       throw new ApiError('Request timed out. Please try again.', 408);
     }
+    if (err instanceof DOMException && err.name === 'AbortError') throw err;
     throw new ApiError(
       `Cannot reach the DLink server (${API_BASE}). Make sure it is running.`,
       0
@@ -109,7 +133,6 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   } finally {
     window.clearTimeout(timeoutId);
   }
-  const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     // Ignore stale requests that were sent with an older token.
     if (
@@ -119,6 +142,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
       !NO_AUTO_LOGOUT.includes(path)
     ) {
       unauthorizedHandler?.();
+      requireCurrentSession(session.signal);
     }
     // FastAPI validation errors return `detail` as an array.
     const detail = Array.isArray(data.detail)
@@ -202,7 +226,7 @@ export const apiClient = {
     return request<{ user: UserProfile }>('/api/auth/me');
   },
   logout() {
-    return request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' });
+    return request<{ ok: boolean }>('/api/auth/logout', { method: 'POST', keepalive: true });
   },
 
   // Users, Notifications & Appeals
@@ -330,8 +354,8 @@ export const apiClient = {
       '/api/posts/hashtags/official'
     );
   },
-  getPost(postId: string) {
-    return request<{ post: any }>(`/api/posts/${encodeURIComponent(postId)}`);
+  getPost(postId: string, signal?: AbortSignal) {
+    return request<{ post: any }>(`/api/posts/${encodeURIComponent(postId)}`, { signal });
   },
   createPost(payload: {
     communityId?: string;
@@ -1128,7 +1152,8 @@ export const apiClient = {
       maxRetries?: number;
     }
   ) {
-    const signal = options?.signal;
+    const session = sessionBoundary.capture();
+    const signal = AbortSignal.any([session.signal, ...(options?.signal ? [options.signal] : [])]);
     const maxRetries = Math.min(Math.max(options?.maxRetries ?? 1, 0), 2);
     const throwIfAborted = () => {
       if (signal?.aborted) {
@@ -1200,6 +1225,7 @@ export const apiClient = {
             err instanceof ApiError ? err.status : 0
           );
         }
+        throwIfAborted();
         if (!isSecureUrl(presigned.uploadUrl)) {
           throw new ApiError('Refusing to upload to an insecure URL.', 400);
         }
@@ -1217,6 +1243,7 @@ export const apiClient = {
 
       try {
         const putRes = await putToR2(presigned.uploadUrl, presigned.requiredHeaders);
+        throwIfAborted();
         if (putRes.status < 200 || putRes.status >= 300) {
           const isExpired =
             putRes.status === 403 && /expired/i.test(putRes.bodyText);
@@ -1293,15 +1320,15 @@ export const apiClient = {
     );
   },
   deleteMedia(mediaId: string) {
-    privateMediaCache.delete(`${mediaId}:original`);
-    privateMediaCache.delete(`${mediaId}:feed`);
-    privateMediaCache.delete(`${mediaId}:thumb`);
+    privateMedia.invalidate(mediaId);
     return request<{ ok: boolean }>(`/api/media/${encodeURIComponent(mediaId)}`, { method: 'DELETE' });
   },
 };
 
-const privateMediaCache = new Map<string, { url: string; expiresAtMs: number }>();
-const privateMediaInFlight = new Map<string, Promise<string>>();
+const privateMedia = createPrivateMediaCache((id, variant) => apiClient.getMediaAccessUrl(id, variant), isSecureUrl);
+
+export const subscribePrivateMediaDenial = privateMedia.subscribe;
+export const revokePrivateMedia = (asset: string) => privateMedia.invalidate(asset, undefined, true);
 
 export function isPrivateMediaAccessPath(src: string): string | null {
   const match = src.match(/^\/api\/media\/([^/?#]+)\/access/);
@@ -1311,7 +1338,7 @@ export function isPrivateMediaAccessPath(src: string): string | null {
 export function invalidatePrivateMediaCache(src: string, variant: 'original' | 'feed' | 'thumb' = 'original'): void {
   const mediaId = isPrivateMediaAccessPath(src);
   if (!mediaId) return;
-  privateMediaCache.delete(`${mediaId}:${variant}`);
+  privateMedia.invalidate(mediaId, variant);
 }
 
 export async function resolvePrivateMediaUrl(
@@ -1322,33 +1349,5 @@ export async function resolvePrivateMediaUrl(
   const mediaId = isPrivateMediaAccessPath(src);
   if (!mediaId) return src;
 
-  const cacheKey = `${mediaId}:${variant}`;
-  const now = Date.now();
-  const cached = privateMediaCache.get(cacheKey);
-  if (cached && now < cached.expiresAtMs - 30_000) {
-    return cached.url;
-  }
-
-  const existing = privateMediaInFlight.get(cacheKey);
-  if (existing) return existing;
-
-  const promise = apiClient
-    .getMediaAccessUrl(mediaId, variant)
-    .then((res) => {
-      if (!isSecureUrl(res.url)) {
-        throw new Error('Refusing insecure media URL.');
-      }
-      const ttlMs = (res.expiresInSeconds ?? 300) * 1000;
-      privateMediaCache.set(cacheKey, {
-        url: res.url,
-        expiresAtMs: Date.now() + ttlMs,
-      });
-      return res.url;
-    })
-    .finally(() => {
-      privateMediaInFlight.delete(cacheKey);
-    });
-
-  privateMediaInFlight.set(cacheKey, promise);
-  return promise;
+  return privateMedia.resolve(mediaId, variant);
 }

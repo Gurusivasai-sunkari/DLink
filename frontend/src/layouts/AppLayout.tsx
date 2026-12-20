@@ -1,3 +1,4 @@
+import { readSessionCollection } from '../services/sessionStoragePolicy';
 import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { motion, useReducedMotion } from 'framer-motion';
 import {
@@ -12,7 +13,7 @@ import {
   Users,
 } from 'lucide-react';
 import type { NavSection, UserProfile } from '../types';
-import { DLinkLogo } from '../components/DLinkLogo';
+import { HeaderBrand } from '../components/Dilo';
 import GooeySearch from '../components/ui/GooeySearch';
 import { GlassProfileMenu } from '../components/ui/GlassProfileMenu';
 import { UserAvatar } from '../components/UserAvatar';
@@ -68,16 +69,13 @@ const DEFAULT_DEMO_FUNZONE_IDS = [
 
 function computeFunZoneUnseenCount(isDemoMode: boolean): number {
   try {
-    const rawSeen = localStorage.getItem('dlink_funzone_seen_ids');
-    const parsedSeen = rawSeen ? JSON.parse(rawSeen) : [];
+    const parsedSeen = readSessionCollection('dlink_funzone_seen_ids');
     const seenSet = new Set<string>(
       Array.isArray(parsedSeen) ? parsedSeen.map(String) : []
     );
 
     const readIds = (key: string): string[] | null => {
-      const raw = localStorage.getItem(key);
-      if (!raw) return null;
-      const parsed = JSON.parse(raw);
+      const parsed = readSessionCollection(key);
       return Array.isArray(parsed)
         ? parsed
             .map((item) => (item && typeof item.id === 'string' ? item.id : null))
@@ -223,21 +221,16 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
           isNavVisible ? 'translate-y-0' : '-translate-y-full pointer-events-none'
         )}
       >
-        <div className="relative mx-auto flex h-14 max-w-5xl items-center justify-between gap-2 px-3 sm:px-4">
-          {/* Left: Circular 'D' logo (mobile) / DLinkLogo (md+) + Contextual GooeySearch */}
-          <div className="z-10 flex min-w-0 items-center gap-2">
+        <div className="relative mx-auto flex h-14 max-w-5xl items-center justify-between gap-1.5 px-3 sm:gap-2 sm:px-4">
+          {/* Left: Responsive Dilo brand + Contextual GooeySearch */}
+          <div className="z-10 flex min-w-0 items-center gap-1.5 sm:gap-2">
             <button
               type="button"
               onClick={() => handleNavClick('home')}
-              className="inline-flex shrink-0 items-center justify-center text-left focus:outline-none active:scale-[0.98] transition-all duration-200 cursor-pointer"
+              className="inline-flex shrink-0 items-center justify-center text-left focus-visible:outline-2 active:scale-[0.98] transition-all duration-200 cursor-pointer"
               aria-label="Go to DLink Home"
             >
-              <span className="flex md:hidden h-9 w-9 items-center justify-center rounded-full bg-gradient-to-br from-indigo-600 to-violet-600 font-display text-base font-bold leading-none text-white shadow-xs">
-                D
-              </span>
-              <span className="hidden md:inline-flex items-center">
-                <DLinkLogo showCampusTag={false} />
-              </span>
+              <HeaderBrand />
             </button>
 
             <div className="flex min-w-0 items-center overflow-visible">
@@ -357,7 +350,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
                 aria-haspopup="menu"
                 aria-label="Open profile menu"
                 className={cn(
-                  'inline-flex h-9 items-center gap-2 rounded-full border p-0 sm:p-0.5 sm:pr-2.5 transition',
+                  'inline-flex h-9 items-center justify-center gap-2 rounded-full border p-0 max-sm:w-9 sm:p-0.5 sm:pr-2.5 transition',
                   profileMenuOpen
                     ? 'border-[#6366F1] bg-indigo-50'
                     : 'border-slate-200 bg-white hover:border-indigo-200'
@@ -368,7 +361,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
                   initials={user.initials}
                   avatarColor={user.avatarColor}
                   size="sm"
-                  className="h-9 w-9 sm:h-8 sm:w-8"
+                  className="h-[34px] w-[34px] sm:h-8 sm:w-8"
                 />
                 <span className="hidden sm:inline max-w-[110px] truncate text-xs font-semibold text-[#0F172A]">
                   {user.displayName.split(' ')[0]}

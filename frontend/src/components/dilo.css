@@ -1,0 +1,62 @@
+.dilo-brand { display:inline-flex; align-items:center; color:#191917; height:40px }
+.dilo-brand svg { width:44px; height:40px }
+.dilo-link { position:relative; top:1px; margin-left:2px; font:600 26px/1 var(--font-display,sans-serif); letter-spacing:-.5px }
+.activity-card { position:relative; min-width:0; border:1px solid #e8e0da; background:#fffcf9; border-radius:18px; box-shadow:0 2px 4px #301b1008; overflow:hidden }
+.activity-track { display:flex; overflow-x:auto; scroll-snap-type:x mandatory; scrollbar-width:none; scroll-behavior:smooth }
+.activity-track::-webkit-scrollbar { display:none }
+.activity-slide { flex:0 0 100%; min-width:0; scroll-snap-align:start; display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:12px; min-height:104px; padding:12px 22px; color:#69415f; font-size:14px; font-weight:600 }
+.activity-copy { overflow-wrap:anywhere }
+.activity-copy h3 { font-size:18px; line-height:1.24; margin:4px 0; color:#20201f; font-weight:750 }
+.activity-copy button { cursor:pointer; text-align:left }
+.activity-copy button:hover { text-decoration:underline }
+.activity-slide svg { width:auto; height:66px; align-self:end }
+.activity-dots { position:absolute; top:0; right:10px; display:flex }
+.activity-dots button { width:24px; height:24px; display:grid; place-items:center; cursor:pointer }
+.activity-dots button::after { content:''; width:13px; height:4px; background:#cfc6bf; border-radius:8px }
+.activity-dots button[aria-pressed=true]::after { background:#393634 }
+.activity-card button:focus-visible { outline:2px solid #69415f; outline-offset:-2px }
+.dilo-lids,.dilo-ring,.dilo-page { opacity:0 }
+@media(max-width:767px) {
+  .dilo-link { display:none }
+  .dilo-brand,.dilo-brand svg { width:36px; height:36px }
+  .activity-slide { padding:11px 15px; min-height:98px; gap:6px; font-size:12.5px }
+  .activity-copy h3 { font-size:16px }
+  .activity-slide svg { height:52px }
+}
+@media(prefers-reduced-motion:no-preference) {
+  .dilo-intro .pocket-peek {
+    transform-box:fill-box; transform-origin:right bottom;
+    animation:pocket-peek 340ms ease-out backwards;
+  }
+  .dilo-intro .pocket-eye, .dilo-intro .pocket-accents path {
+    transform-box:fill-box; transform-origin:center;
+  }
+  .dilo-intro .pocket-eye { animation:pocket-blink 165ms 350ms }
+  .dilo-intro .pocket-accents path { animation:pocket-accent 170ms 480ms ease-out backwards }
+  .dilo-intro .pocket-accents path + path { animation-delay:525ms }
+  .dilo-intro .dilo-link { animation:dilo-lettering 300ms 530ms backwards }
+  .dilo-eyes,.dilo-clock,.dilo-page { transform-box:fill-box; transform-origin:center }
+  .activity-slide { transition:opacity 260ms ease-out }
+  .activity-slide[aria-hidden=true] { opacity:.82 }
+  .activity-current .dilo-clock { animation:dilo-ring 360ms 150ms }
+  .activity-current .dilo-ring { animation:dilo-flash 360ms 150ms both }
+  .activity-current .dilo-lids { animation:dilo-wake 130ms 460ms both }
+  .activity-current .dilo-alarm .dilo-eyes { animation:dilo-appear 130ms 460ms both }
+  .activity-current .dilo-head { animation:dilo-lift 460ms 440ms }
+  .activity-current .dilo-page { transform-origin:left bottom; animation:dilo-turn 560ms ease-in-out }
+  .activity-current .dilo-reader .dilo-eyes { animation:dilo-blink 130ms 720ms }
+  .activity-slide * { animation-play-state:inherit !important }
+}
+@media(prefers-reduced-motion:reduce) { .activity-track { scroll-behavior:auto } }
+/* SVG translations use artwork units. 128 units render at roughly 4 px. */
+@keyframes pocket-peek { from { transform:translate(128px,30px) rotate(2deg) } }
+@keyframes pocket-blink { 36%,52% { transform:scaleY(.10) } }
+@keyframes pocket-accent { from { opacity:0; transform:scale(.65) } }
+@keyframes dilo-blink { 50% { transform:scaleY(.12) } }
+@keyframes dilo-lettering { from { opacity:0; transform:translateX(-3px) } }
+@keyframes dilo-appear { from { opacity:0 } to { opacity:1 } }
+@keyframes dilo-wake { from { opacity:1 } to { opacity:0 } }
+@keyframes dilo-ring { 20%,65% { transform:rotate(5deg) } 40%,85% { transform:rotate(-5deg) } }
+@keyframes dilo-flash { 0%,100% { opacity:0 } 25%,75% { opacity:1 } }
+@keyframes dilo-lift { 48% { transform:translateY(-3px) } }
+@keyframes dilo-turn { 0% { opacity:0; transform:skewY(8deg) } 30% { opacity:1; transform:skewY(-9deg) } 90% { opacity:1; transform:scaleX(-.9) } 100% { opacity:0; transform:scaleX(-1) } }

@@ -66,6 +66,24 @@ export const authStorage = {
       // Ignore storage errors
     }
   },
+  reconcileStorageChange(key: string | null, previousToken: string): boolean {
+    if (key !== null && key !== AUTH_TOKEN_KEY && key !== LEGACY_AUTH_TOKEN_KEY) return false;
+    try {
+      const next = window.localStorage.getItem(AUTH_TOKEN_KEY) ??
+        window.localStorage.getItem(LEGACY_AUTH_TOKEN_KEY);
+      if (next === previousToken) return false;
+      // Do not fall back to a mirrored credential after another tab removed it.
+      for (const tokenKey of [AUTH_TOKEN_KEY, LEGACY_AUTH_TOKEN_KEY]) {
+        if (window.sessionStorage.getItem(tokenKey) === previousToken) {
+          window.sessionStorage.removeItem(tokenKey);
+        }
+      }
+      return true;
+    } catch {
+      return true;
+    }
+  },
+
   clearSession() {
     try {
       window.localStorage.removeItem(AUTH_TOKEN_KEY);

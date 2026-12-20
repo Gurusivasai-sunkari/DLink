@@ -290,6 +290,7 @@ export interface DoubtAnswer {
   author?: PublicAuthor;
   content: string;
   timestamp: string;
+  createdAt?: string;
   upvotes: number;
   upvotedByMe?: boolean;
   isAccepted?: boolean;
@@ -340,6 +341,7 @@ export interface StudyDoubt {
   authorId?: string;
   author?: PublicAuthor;
   timestamp: string;
+  createdAt?: string;
   solved: boolean;
   attachments?: MediaAttachmentItem[];
   answers: DoubtAnswer[];
@@ -424,7 +426,9 @@ export interface AppNotification {
   body: string;
   timestamp: string;
   read: boolean;
-  targetSection: NavSection;
+  targetSection?: NavSection;
+  createdAt?: string;
+  publicActor?: PublicAuthor;
 }
 
 export interface ModerationReport {

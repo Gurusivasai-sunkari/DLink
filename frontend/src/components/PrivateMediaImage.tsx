@@ -1,8 +1,9 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   invalidatePrivateMediaCache,
   isPrivateMediaAccessPath,
   resolvePrivateMediaUrl,
+  subscribePrivateMediaDenial,
 } from '../services/api';
 
 interface PrivateMediaImageProps {
@@ -14,7 +15,10 @@ interface PrivateMediaImageProps {
   onClick?: (e: React.MouseEvent<HTMLImageElement>) => void;
 }
 
-export const PrivateMediaImage: React.FC<PrivateMediaImageProps> = ({
+export const PrivateMediaImage: React.FC<PrivateMediaImageProps> = (props) =>
+  <PrivateMediaImageContent key={JSON.stringify([props.src, props.variant])} {...props} />;
+
+const PrivateMediaImageContent: React.FC<PrivateMediaImageProps> = ({
   src,
   alt,
   variant = 'feed',
@@ -22,6 +26,8 @@ export const PrivateMediaImage: React.FC<PrivateMediaImageProps> = ({
   style,
   onClick,
 }) => {
+  const requestVersion = useRef(0);
+  const denied = useRef(false);
   const isPrivate = Boolean(isPrivateMediaAccessPath(src));
   const [resolvedUrl, setResolvedUrl] = useState<string>(isPrivate ? '' : src);
   const [loading, setLoading] = useState<boolean>(isPrivate);
@@ -29,7 +35,7 @@ export const PrivateMediaImage: React.FC<PrivateMediaImageProps> = ({
   const [retried, setRetried] = useState<boolean>(false);
 
   useEffect(() => {
-    let active = true;
+    const version = ++requestVersion.current;
     setRetried(false);
 
     if (!isPrivateMediaAccessPath(src)) {
@@ -39,36 +45,49 @@ export const PrivateMediaImage: React.FC<PrivateMediaImageProps> = ({
       return;
     }
 
+    setResolvedUrl('');
     setLoading(true);
     setFailed(false);
+    const stop = subscribePrivateMediaDenial((id) => {
+      if (id !== isPrivateMediaAccessPath(src)) return;
+      requestVersion.current += 1;
+      denied.current = true;
+      setResolvedUrl('');
+      setFailed(true);
+      setLoading(false);
+    });
     resolvePrivateMediaUrl(src, variant)
       .then((url) => {
-        if (!active) return;
+        if (version !== requestVersion.current) return;
         setResolvedUrl(url);
         setLoading(false);
       })
       .catch(() => {
-        if (!active) return;
+        if (version !== requestVersion.current) return;
         setFailed(true);
         setLoading(false);
       });
 
     return () => {
-      active = false;
+      stop();
+      requestVersion.current += 1;
     };
   }, [src, variant]);
 
   const handleImageError = () => {
-    if (isPrivate && !retried) {
+    if (isPrivate && !retried && !denied.current) {
+      const version = ++requestVersion.current;
       setRetried(true);
       invalidatePrivateMediaCache(src, variant);
       setLoading(true);
       resolvePrivateMediaUrl(src, variant)
         .then((url) => {
+          if (version !== requestVersion.current) return;
           setResolvedUrl(url);
           setLoading(false);
         })
         .catch(() => {
+          if (version !== requestVersion.current) return;
           setFailed(true);
           setLoading(false);
         });

@@ -8,6 +8,7 @@ interface AuthorIdentityProps {
   isAnonymous: boolean;
   author?: PublicAuthor;
   timestamp: string;
+  timestampTitle?: string;
   compact?: boolean;
   onAuthorClick?: (author: PublicAuthor) => void;
 }
@@ -20,6 +21,7 @@ export const AuthorIdentity: React.FC<AuthorIdentityProps> = ({
   isAnonymous,
   author,
   timestamp,
+  timestampTitle,
   compact = false,
   onAuthorClick,
 }) => {
@@ -46,7 +48,7 @@ export const AuthorIdentity: React.FC<AuthorIdentityProps> = ({
             />
           </div>
           <p className="truncate whitespace-nowrap text-[13px] text-neutral-500">
-            {timestamp}
+            <span title={timestampTitle}>{timestamp}</span>
           </p>
         </div>
       </div>
@@ -86,7 +88,7 @@ export const AuthorIdentity: React.FC<AuthorIdentityProps> = ({
           )}
         </div>
         <p className="text-[13px] text-neutral-500 truncate">
-          {author.department} • {author.year} • {timestamp}
+          {author.department} • {author.year} • <span title={timestampTitle}>{timestamp}</span>
         </p>
       </div>
     </div>

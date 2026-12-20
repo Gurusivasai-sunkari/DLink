@@ -106,6 +106,24 @@ const INITIAL_EXPERIENCES: StudyExperience[] = [
   },
 ];
 
+function doubtTime({ createdAt, timestamp }: { createdAt?: string; timestamp: string }) {
+  if (!createdAt) return { timestamp };
+  const date = new Date(/^\d{4}-\d{2}-\d{2}T[\d:.]+$/.test(createdAt) ? createdAt + 'Z' : createdAt);
+  if (!Number.isFinite(date.getTime())) return { timestamp };
+  const now = new Date();
+  const minutes = Math.floor((now.getTime() - date.getTime()) / 60_000);
+  const days = Math.floor(minutes / 1440);
+  const label = minutes < 1 ? 'Just now'
+    : minutes < 60 ? minutes + 'm'
+    : minutes < 1440 ? Math.floor(minutes / 60) + 'h'
+    : days < 7 ? days + 'd'
+    : date.toLocaleDateString(undefined, {
+        day: 'numeric', month: 'short',
+        year: date.getFullYear() === now.getFullYear() ? undefined : 'numeric',
+      });
+  return { timestamp: label, timestampTitle: date.toLocaleString() };
+}
+
 interface StudyHubPageProps {
   user: UserProfile;
   searchQuery?: string;
@@ -316,6 +334,7 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
               name: user.displayName,
               handle: user.handle,
               avatarColor: user.avatarColor,
+              avatarId: user.avatarId ?? null,
               initials: user.initials,
               department: user.department,
               year: user.year,
@@ -554,9 +573,9 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
 
       {/* TAB 2: DOUBT HUB */}
       {activeTab === 'doubts' && (
-        <div className="space-y-3.5 animate-fade-up">
+        <div className="space-y-2.5 animate-fade-up">
           {/* 3 Simple Status Filter Chips: All | Unanswered | Solved */}
-          <div className="w-full px-4 py-1 overflow-x-auto whitespace-nowrap no-scrollbar">
+          <div className="w-full px-3 overflow-x-auto whitespace-nowrap no-scrollbar">
             <BouncingDotTabs
               labels={['All', 'Unanswered', 'Solved']}
               activeIndex={Math.max(
@@ -617,13 +636,13 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
               return (
                 <article
                   key={doubt.id}
-                  className="rounded-2xl border border-[#E7E3DC] bg-white p-4 sm:p-5"
+                  className="rounded-2xl border border-[#E7E3DC] bg-white p-3.5 sm:p-5"
                 >
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <AuthorIdentity
                       isAnonymous={doubt.isAnonymous}
                       author={doubt.isAnonymous ? undefined : doubt.author}
-                      timestamp={doubt.timestamp}
+                      {...doubtTime(doubt)}
                       compact
                     />
                     <div className="flex flex-wrap items-center gap-1.5 relative">
@@ -701,12 +720,13 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
                   <button
                     type="button"
                     onClick={() => setExpandedDoubtId(expanded ? null : doubt.id)}
-                    className="mt-3 text-left w-full"
+                    className="mt-2.5 w-full text-left [overflow-wrap:anywhere]"
+                    aria-expanded={expanded}
                   >
-                    <h2 className="font-display text-sm sm:text-base font-bold text-[#20211F] hover:text-[#526457] transition">
+                    <h2 className="font-display text-base sm:text-lg font-bold text-[#20211F] hover:text-[#526457] transition">
                       {doubt.title}
                     </h2>
-                    <p className="mt-1 text-xs sm:text-sm text-[#55544E] leading-relaxed">
+                    <p className="mt-1 text-sm text-[#55544E] leading-relaxed">
                       {doubt.details}
                     </p>
                   </button>
@@ -724,7 +744,7 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
                     </div>
                   )}
 
-                  <div className="mt-3 flex items-center justify-between border-t border-slate-100 pt-2.5 text-xs">
+                  <div className="mt-2.5 flex flex-wrap items-center justify-between gap-x-2 border-t border-[#E7E3DC] text-xs">
                     <span className="text-[#77766F] font-medium">
                       {doubt.answers.length}{' '}
                       {doubt.answers.length === 1 ? 'reply' : 'replies'}
@@ -739,7 +759,7 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
                             url: `${window.location.origin}/study-hub?doubt=${encodeURIComponent(doubt.id)}`,
                           })
                         }
-                        className="inline-flex items-center gap-1 text-[#77766F] hover:text-[#20211F] transition"
+                        className="inline-flex min-h-10 items-center gap-1 text-[#55544E] hover:text-[#20211F] transition"
                         aria-label="Share doubt"
                       >
                         <Share2 className="h-3.5 w-3.5" />
@@ -748,45 +768,52 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
                       <button
                         type="button"
                         onClick={() => setExpandedDoubtId(expanded ? null : doubt.id)}
-                        className="font-semibold text-[#526457] hover:underline"
+                        aria-expanded={expanded}
+                        className="min-h-10 font-semibold text-[#526457] hover:underline"
                       >
-                        {expanded ? 'Hide Replies' : 'Show Replies'}
+                        {expanded ? 'Hide replies' : 'Show replies'}
                       </button>
                     </div>
                   </div>
 
                   {expanded && (
-                    <div className="mt-3 space-y-3 border-t border-slate-100 pt-3 animate-fade-up">
+                    <div className="mt-1 space-y-2.5 animate-fade-up">
                       {sortedAnswers.map((ans) => {
                         const ansMenuKey = `ans-${ans.id}`;
                         return (
                           <div
                             key={ans.id}
                             className={cn(
-                              'rounded-xl border p-3.5 transition',
+                              'rounded-xl border p-3 transition',
                               ans.isAccepted
-                                ? 'border-emerald-300 bg-emerald-50/70'
-                                : 'border-[#E7E3DC] bg-[#F5F2EC]'
+                                ? 'border-[#DCEDE4] border-l-2 border-l-[#27845B] bg-[#F3FAF6]'
+                                : 'border-[#E7E3DC] bg-white'
                             )}
                           >
                             {ans.isAccepted && (
-                              <div className="mb-2 inline-flex items-center gap-1 rounded-full bg-emerald-600 px-2.5 py-0.5 text-[10px] font-bold text-white">
+                              <div className="mb-2 inline-flex items-center gap-1.5 text-sm font-bold text-[#176B45]">
                                 <CheckCircle2 className="h-3 w-3" />
-                                Accepted Answer
+                                Accepted answer
                               </div>
                             )}
-                            <div className="flex flex-wrap items-start justify-between gap-2">
+                            <div className="space-y-2">
                               <AuthorIdentity
                                 isAnonymous={ans.isAnonymous}
                                 author={ans.isAnonymous ? undefined : ans.author}
-                                timestamp={ans.timestamp}
+                                {...doubtTime(ans)}
                                 compact
                               />
-                              <div className="flex items-center gap-1.5 relative">
+                              <p className="whitespace-pre-wrap break-words text-sm leading-relaxed text-[#20211F]">
+                                {ans.content}
+                              </p>
+                              <div className="relative flex w-fit flex-wrap items-center gap-1.5">
                                 {isDoubtAuthor && (
                                   <button
                                     type="button"
                                     onClick={() => onMarkUsefulAnswer(doubt.id, ans.id)}
+                                    aria-pressed={ans.isAccepted}
+                                    aria-label={ans.isAccepted ? 'Toggle accepted answer' : 'Accept answer'}
+                                    title={ans.isAccepted ? 'Toggle accepted answer' : 'Accept answer'}
                                     className={cn(
                                       'inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition',
                                       ans.isAccepted
@@ -795,12 +822,14 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
                                     )}
                                   >
                                     <Award className="h-3 w-3" />
-                                    {ans.isAccepted ? 'Accepted' : 'Accept Answer'}
+                                    {!ans.isAccepted && 'Accept answer'}
                                   </button>
                                 )}
                                 <button
                                   type="button"
                                   onClick={() => onUpvoteAnswer(doubt.id, ans.id)}
+                                  aria-label={'Upvote answer, ' + ans.upvotes + ' votes'}
+                                  aria-pressed={Boolean(ans.upvotedByMe)}
                                   className={cn(
                                     'inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs font-semibold transition',
                                     ans.upvotedByMe
@@ -860,9 +889,7 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
                                 )}
                               </div>
                             </div>
-                            <p className="mt-2 text-xs sm:text-sm text-[#1E293B] leading-relaxed">
-                              {ans.content}
-                            </p>
+
                           </div>
                         );
                       })}
@@ -880,7 +907,7 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
                         <div className="flex items-center gap-2">
                           <LabelInput
                             size="sm"
-                            label="Your Answer"
+                            label="Your answer"
                             value={answerInputs[doubt.id] ?? ''}
                             onChange={(val) =>
                               setAnswerInputs((prev) => ({
@@ -888,11 +915,12 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
                                 [doubt.id]: val,
                               }))
                             }
-                            className="flex-1"
+                            className="min-w-0 flex-1"
                           />
                           <button
                             type="submit"
-                            className="mt-1.5 rounded-xl bg-[#4F46E5] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#4338CA]"
+                            disabled={!(answerInputs[doubt.id] ?? '').trim()}
+                            className="mt-1.5 min-h-10 rounded-xl bg-[#20211F] px-4 text-sm font-semibold text-white enabled:hover:bg-[#3A3B37] disabled:opacity-50"
                           >
                             Answer
                           </button>

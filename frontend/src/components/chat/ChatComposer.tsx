@@ -1,3 +1,4 @@
+import { useSessionUploads } from '../../hooks/useSessionUploads';
 import React, { useRef, useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { ImagePlus, Loader2, Paperclip, RotateCcw, Send, X } from 'lucide-react';
@@ -44,6 +45,12 @@ const ChatComposerInner: React.FC<ChatComposerProps> = ({
   const [chatAnon, setChatAnon] = useState(defaultAnonymous);
   const [attachedFile, setAttachedFile] = useState('');
   const [pendingImages, setPendingImages] = useState<PendingAttachmentItem[]>([]);
+  const uploads = useSessionUploads();
+  const registerPreview = (file: File) => {
+    const url = URL.createObjectURL(file);
+    uploads.previews.add(url);
+    return url;
+  };
   const imageInputRef = useRef<HTMLInputElement>(null);
   const prefersReducedMotion = useReducedMotion();
 
@@ -55,6 +62,7 @@ const ChatComposerInner: React.FC<ChatComposerProps> = ({
 
   const uploadSingleImage = async (item: PendingAttachmentItem) => {
     const controller = new AbortController();
+    uploads.controllers.add(controller);
     setPendingImages((prev) =>
       prev.map((x) =>
         x.localId === item.localId
@@ -116,6 +124,7 @@ const ChatComposerInner: React.FC<ChatComposerProps> = ({
         );
       }
     } catch (err) {
+      if (controller.signal.aborted) return;
       if (err instanceof DOMException && err.name === 'AbortError') {
         setPendingImages((prev) => prev.filter((x) => x.localId !== item.localId));
         return;
@@ -128,6 +137,8 @@ const ChatComposerInner: React.FC<ChatComposerProps> = ({
             : x
         )
       );
+    } finally {
+      uploads.controllers.delete(controller);
     }
   };
 
@@ -140,7 +151,7 @@ const ChatComposerInner: React.FC<ChatComposerProps> = ({
     const newItems: PendingAttachmentItem[] = files.map((file) => ({
       localId: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       file,
-      previewUrl: file.type.startsWith('image/') ? URL.createObjectURL(file) : '',
+      previewUrl: file.type.startsWith('image/') ? registerPreview(file) : '',
       status: 'compressing',
       progress: 0,
     }));
@@ -153,7 +164,7 @@ const ChatComposerInner: React.FC<ChatComposerProps> = ({
 
   const handleRemoveImage = (item: PendingAttachmentItem) => {
     item.abortController?.abort();
-    if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+    if (item.previewUrl && uploads.previews.delete(item.previewUrl)) URL.revokeObjectURL(item.previewUrl);
     if (item.mediaId && isBackendConfigured() && authStorage.getToken()) {
       void apiClient.deleteMedia(item.mediaId).catch(() => {});
     }
@@ -193,7 +204,7 @@ const ChatComposerInner: React.FC<ChatComposerProps> = ({
     );
 
     pendingImages.forEach((it) => {
-      if (it.previewUrl) URL.revokeObjectURL(it.previewUrl);
+      if (it.previewUrl && uploads.previews.delete(it.previewUrl)) URL.revokeObjectURL(it.previewUrl);
     });
     setChatText('');
     onClearReply();

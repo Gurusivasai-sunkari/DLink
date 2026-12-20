@@ -200,6 +200,7 @@ export function mapBackendDoubt(raw: any): StudyDoubt {
     authorId: raw.authorId || raw.author?.id || undefined,
     author: raw.isAnonymous ? undefined : mapAuthor(raw.author),
     timestamp: formatTimeLabel(raw.createdAt),
+    createdAt: raw.createdAt,
     solved: Boolean(raw.solved),
     answers: Array.isArray(raw.answers)
       ? raw.answers.map((a: any) => ({
@@ -209,6 +210,7 @@ export function mapBackendDoubt(raw: any): StudyDoubt {
           author: a.isAnonymous ? undefined : mapAuthor(a.author),
           content: a.content,
           timestamp: formatTimeLabel(a.createdAt),
+          createdAt: a.createdAt,
           upvotes: Number(a.upvotes ?? 0),
           isAccepted: Boolean(a.isAccepted),
         }))
@@ -253,12 +255,14 @@ export function mapBackendEvent(raw: any): CampusEvent {
 export function mapBackendNotification(raw: any): AppNotification {
   return {
     id: raw.id,
-    category: (raw.category || 'comment') as AppNotification['category'],
+    category: (raw.category || 'Comments') as AppNotification['category'],
     title: raw.title,
     body: raw.body,
     timestamp: formatTimeLabel(raw.createdAt),
     read: Boolean(raw.read),
-    targetSection: raw.targetSection || 'home',
+    targetSection: raw.targetSection || undefined,
+    publicActor: raw.isAnonymous === false && raw.publicActor?.id ? mapAuthor(raw.publicActor) : undefined,
+    createdAt: raw.createdAt,
   };
 }
 

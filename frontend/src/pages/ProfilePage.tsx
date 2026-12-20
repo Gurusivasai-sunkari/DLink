@@ -1,4 +1,8 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import { createLatestRequest, onRoomRevoked, roomAllowsPost } from '../services/resourceAccess';
+import { currentPostAccess, onPostRevoked, revokeContentMedia } from '../services/contentRevocation';
+import { createViewerCache, denialStatus } from '../services/sessionBoundary';
+import { ApiError } from '../services/api';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
   ArchiveRestore,
@@ -68,10 +72,13 @@ interface ProfilePageProps {
 type ProfileTab = 'posts' | 'archived' | 'saved';
 
 const PUBLIC_PROFILE_CACHE_TTL_MS = 30_000;
-const publicProfileCache = new Map<
-  string,
+const publicProfileCache = createViewerCache<
   { profile: PublicAuthor; posts: CommunityPost[]; hasMore: boolean; cachedAt: number }
->();
+>(48);
+
+function profileCacheKey(id: string, role: UserProfile['role']) {
+  return publicProfileCache.key(JSON.stringify([role, id, 1, 10]));
+}
 
 function mapBackendPost(raw: any): CommunityPost {
   return {
@@ -81,8 +88,9 @@ function mapBackendPost(raw: any): CommunityPost {
     category: raw.category,
     isAnonymous: Boolean(raw.isAnonymous),
     isArchived: Boolean(raw.isArchived),
+    isSharedToCampus: Boolean(raw.isSharedToCampus),
     isOwnPost: Boolean(raw.isOwnPost),
-    author: raw.author
+    author: !raw.isAnonymous && raw.author
       ? {
           id: raw.author.id,
           name: raw.author.displayName,
@@ -161,13 +169,28 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
   const [publicHasMore, setPublicHasMore] = useState(false);
   const [publicPage, setPublicPage] = useState(1);
   const [loadingMorePublic, setLoadingMorePublic] = useState(false);
+  const [publicDenied, setPublicDenied] = useState(false);
   const [publicError, setPublicError] = useState<string | null>(null);
+
+  const profileRequest = useRef(createLatestRequest());
+  const visibleProfileId = useRef(viewingStudent?.id);
+  visibleProfileId.current = viewingStudent?.id;
+
+  const clearDeniedProfile = (key: string) => {
+    publicProfileCache.get(key)?.posts.forEach(revokeContentMedia);
+    publicPosts?.forEach(revokeContentMedia);
+    publicProfileCache.delete(key);
+    setPublicDenied(true);
+    setPublicProfile(null);
+    setPublicPosts([]);
+    setPublicHasMore(false);
+  };
 
   const isOwnProfile = !viewingStudent || viewingStudent.id === user.id;
 
   useEffect(() => {
-    const unsub = realtimeClient.subscribe<{ id: string }>('post:deleted', (ev) => {
-      if (!ev?.id) return;
+    const unsub = onPostRevoked((id) => {
+      const ev = { id };
       setPublicPosts((prev) => (prev ? prev.filter((p) => p.id !== ev.id) : prev));
       setOwnBackendPosts((prev) => (prev ? prev.filter((p) => p.id !== ev.id) : prev));
       for (const [uid, entry] of publicProfileCache.entries()) {
@@ -177,6 +200,15 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
             posts: entry.posts.filter((p) => p.id !== ev.id),
           });
         }
+      }
+    });
+    const stopRoomRevocations = onRoomRevoked(() => {
+      const keep = (post: CommunityPost) => roomAllowsPost(post.communityId, post.isSharedToCampus);
+      setPublicPosts((prev) => prev?.filter(keep) ?? prev);
+      setOwnBackendPosts((prev) => prev?.filter(keep) ?? prev);
+      for (const [key, entry] of publicProfileCache.entries()) {
+        entry.posts.filter((post) => !keep(post)).forEach(revokeContentMedia);
+        publicProfileCache.set(key, { ...entry, posts: entry.posts.filter(keep) });
       }
     });
     const unsubProfile = realtimeClient.subscribe<{
@@ -203,9 +235,10 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
       setOwnBackendPosts((prev) =>
         prev ? prev.map((p) => (p.isAnonymous ? p : { ...p, author: patch(p.author) })) : prev
       );
-      const cached = publicProfileCache.get(u.id);
+      const key = profileCacheKey(u.id, user.role);
+      const cached = publicProfileCache.get(key);
       if (cached) {
-        publicProfileCache.set(u.id, {
+        publicProfileCache.set(key, {
           ...cached,
           profile: patch(cached.profile) ?? cached.profile,
           posts: cached.posts.map((p) => (p.isAnonymous ? p : { ...p, author: patch(p.author) })),
@@ -215,10 +248,13 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
     return () => {
       unsub();
       unsubProfile();
+      stopRoomRevocations();
     };
-  }, []);
+  }, [user.role]);
 
   useEffect(() => {
+    setLoadingMorePublic(false);
+    setPublicDenied(false);
     if (isOwnProfile || !viewingStudent) {
       setPublicProfile(null);
       setPublicPosts(null);
@@ -235,17 +271,19 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
       setPublicError(null);
       return;
     }
-    const cached = publicProfileCache.get(viewingStudent.id);
+    const key = profileCacheKey(viewingStudent.id, user.role);
+    const cached = publicProfileCache.get(key);
     if (cached && Date.now() - cached.cachedAt < PUBLIC_PROFILE_CACHE_TTL_MS) {
       setPublicProfile(cached.profile);
-      setPublicPosts(cached.posts);
+      setPublicPosts(cached.posts.filter((post) => currentPostAccess().allows(post.id) && roomAllowsPost(post.communityId, post.isSharedToCampus)));
       setPublicHasMore(cached.hasMore);
       setPublicPage(1);
       setPublicError(null);
       setPublicLoading(false);
       return;
     }
-    let cancelled = false;
+    const ownsRequest = profileRequest.current.start();
+    const isCurrent = () => ownsRequest() && visibleProfileId.current === viewingStudent.id;
     setPublicProfile(viewingStudent);
     setPublicPosts(null);
     setPublicHasMore(false);
@@ -255,7 +293,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
     apiClient
       .getPublicStudentProfile(viewingStudent.id, { page: 1, limit: 10 })
       .then((res) => {
-        if (cancelled) return;
+        if (!isCurrent()) return;
         const p = res.profile;
         const nextProfile: PublicAuthor = {
           id: p.id,
@@ -272,12 +310,12 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
           department: p.department || '',
           year: p.year || '',
         };
-        const mappedPosts = (res.posts || []).map(mapBackendPost);
+        const mappedPosts = (res.posts || []).map(mapBackendPost).filter((post) => currentPostAccess().allows(post.id) && roomAllowsPost(post.communityId, post.isSharedToCampus));
         const hasMore = Boolean(res.hasMore);
         setPublicProfile(nextProfile);
         setPublicPosts(mappedPosts);
         setPublicHasMore(hasMore);
-        publicProfileCache.set(viewingStudent.id, {
+        publicProfileCache.set(key, {
           profile: nextProfile,
           posts: mappedPosts,
           hasMore,
@@ -285,27 +323,32 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
         });
       })
       .catch((err) => {
-        if (cancelled) return;
+        if (!isCurrent()) return;
+        if (err instanceof ApiError && denialStatus(err.status)) clearDeniedProfile(key);
         setPublicError(
           err instanceof Error ? err.message : 'This student profile is unavailable.'
         );
       })
       .finally(() => {
-        if (!cancelled) setPublicLoading(false);
+        if (isCurrent()) setPublicLoading(false);
       });
     return () => {
-      cancelled = true;
+      profileRequest.current.invalidate();
     };
-  }, [isOwnProfile, viewingStudent?.id, isBackendAuth]);
+  }, [isOwnProfile, viewingStudent?.id, isBackendAuth, user.role]);
 
   const handleLoadMorePublicPosts = () => {
     if (!viewingStudent || !isBackendAuth || loadingMorePublic || !publicHasMore) return;
+    const ownsRequest = profileRequest.current.start();
+    const isCurrent = () => ownsRequest() && visibleProfileId.current === viewingStudent.id;
+    const key = profileCacheKey(viewingStudent.id, user.role);
     const nextPage = publicPage + 1;
     setLoadingMorePublic(true);
     apiClient
       .getPublicStudentProfile(viewingStudent.id, { page: nextPage, limit: 10 })
       .then((res) => {
-        const extra = (res.posts || []).map(mapBackendPost);
+        if (!isCurrent()) return;
+        const extra = (res.posts || []).map(mapBackendPost).filter((post) => currentPostAccess().allows(post.id) && roomAllowsPost(post.communityId, post.isSharedToCampus));
         setPublicPosts((prev) => {
           const base = prev || [];
           const existingIds = new Set(base.map((p) => p.id));
@@ -314,8 +357,12 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
         setPublicPage(nextPage);
         setPublicHasMore(Boolean(res.hasMore));
       })
-      .catch(() => undefined)
-      .finally(() => setLoadingMorePublic(false));
+      .catch((err: unknown) => {
+        if (!isCurrent() || !(err instanceof ApiError) || !denialStatus(err.status)) return;
+        clearDeniedProfile(key);
+        setPublicError(err.message);
+      })
+      .finally(() => { if (isCurrent()) setLoadingMorePublic(false); });
   };
 
   useEffect(() => {
@@ -336,7 +383,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
       .then(([statsRes, postsRes]) => {
         if (cancelled) return;
         if (statsRes?.stats) setStats(statsRes.stats);
-        if (postsRes?.posts) setOwnBackendPosts(postsRes.posts.map(mapBackendPost));
+        if (postsRes?.posts) setOwnBackendPosts(postsRes.posts.map(mapBackendPost).filter((post) => currentPostAccess().allows(post.id) && roomAllowsPost(post.communityId, post.isSharedToCampus)));
       })
       .finally(() => {
         if (!cancelled) setLoadingOwnData(false);
@@ -446,13 +493,13 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
       {!isOwnProfile ? (
         <>
           <GlassProfileBar
-            userName={displayName}
+            userName={publicDenied ? 'Student' : displayName}
             isBlocked={isBlocked}
             onBack={() =>
               onBackFromPublicProfile ? onBackFromPublicProfile() : onClearViewingStudent()
             }
             onBlock={() => {
-              if (!resolvedPublic) return;
+              if (!resolvedPublic || publicDenied) return;
               if (isBlocked) {
                 onUnblockAuthor?.(resolvedPublic.id);
               } else {
