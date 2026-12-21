@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from 'react';
+import { createRemoteSearch, normalizeSearchQuery } from '../services/remoteSearch';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   Clock,
   HelpCircle,
@@ -25,6 +26,8 @@ const SUGGESTIONS = ['Canteen', 'DBMS', 'Hackathon', 'Library', 'Design', 'Red-B
 
 interface SearchPageProps {
   query: string;
+  submission: { query: string } | null;
+  remoteSearchOpen: boolean;
   onQueryChange: (q: string) => void;
   recentSearches: string[];
   onAddRecentSearch: (q: string) => void;
@@ -39,6 +42,8 @@ interface SearchPageProps {
 
 export const SearchPage: React.FC<SearchPageProps> = ({
   query,
+  submission,
+  remoteSearchOpen,
   onQueryChange,
   recentSearches,
   onAddRecentSearch,
@@ -51,45 +56,51 @@ export const SearchPage: React.FC<SearchPageProps> = ({
   onViewStudent,
 }) => {
   const [tab, setTab] = useState<SearchTab>('all');
-  const [backendStudents, setBackendStudents] = useState<PublicAuthor[] | null>(null);
-  const q = query.trim().toLowerCase();
+  const [remoteResult, setRemoteResult] = useState<{ query: string; students: PublicAuthor[] } | null>(null);
+  type StudentResponse = Awaited<ReturnType<typeof apiClient.searchPublicStudents>>;
+  const search = useRef<ReturnType<typeof createRemoteSearch<StudentResponse>> | null>(null);
+  const lastSubmission = useRef<typeof submission>(null);
+  const q = normalizeSearchQuery(query);
+  const hasAuth = isBackendConfigured() && Boolean(authStorage.getToken());
 
-  useEffect(() => {
-    const hasAuth = isBackendConfigured() && Boolean(authStorage.getToken());
-    if (!hasAuth || !q) {
-      setBackendStudents(null);
+  useLayoutEffect(() => {
+    const request = createRemoteSearch(apiClient.searchPublicStudents, (term, result) => {
+      setRemoteResult({ query: term, students: (result?.students ?? []).map((student) => ({
+        id: student.id,
+        name: student.displayName,
+        handle: student.handle,
+        avatarColor: 'bg-[#3F4E42] text-white',
+        avatarId: student.avatarId ?? null,
+        initials: (student.displayName || 'DL').split(' ').map((word) => word[0]).join('').slice(0, 2).toUpperCase(),
+        department: student.department || '',
+        year: student.year || '',
+        verified: true,
+      })) });
+    });
+    search.current = request;
+    return () => {
+      request.dispose();
+      search.current = null;
+      lastSubmission.current = null;
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!hasAuth || !q || !remoteSearchOpen) {
+      search.current?.cancel();
+      if (!q) setRemoteResult(null);
       return;
     }
-    let cancelled = false;
-    apiClient
-      .searchPublicStudents(q)
-      .then((res) => {
-        if (cancelled) return;
-        setBackendStudents(
-          (res.students || []).map((s) => ({
-            id: s.id,
-            name: s.displayName,
-            handle: s.handle,
-            avatarColor: 'bg-[#3F4E42] text-white',
-            avatarId: s.avatarId ?? null,
-            initials: (s.displayName || 'DL')
-              .split(' ')
-              .map((w) => w[0])
-              .join('')
-              .slice(0, 2)
-              .toUpperCase(),
-            department: s.department || '',
-            year: s.year || '',
-          }))
-        );
-      })
-      .catch(() => {
-        if (!cancelled) setBackendStudents([]);
-      });
-    return () => {
-      cancelled = true;
-    };
+    const immediate = submission !== lastSubmission.current && submission?.query === q;
+    lastSubmission.current = submission;
+    search.current?.start(q, immediate);
+  }, [hasAuth, q, remoteSearchOpen, submission]);
+
+  useEffect(() => {
+    setRemoteResult((previous) => previous?.query === q ? previous : null);
   }, [q]);
+
+  const backendStudents = hasAuth && remoteResult?.query === q ? remoteResult.students : null;
 
   // IMPORTANT PRIVACY RULE: Anonymous posts never match real author names/handles in search!
   const matchedPosts = q

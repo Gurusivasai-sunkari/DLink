@@ -13,6 +13,7 @@ interface PrivateMediaImageProps {
   className?: string;
   style?: React.CSSProperties;
   onClick?: (e: React.MouseEvent<HTMLImageElement>) => void;
+  onOpen?: (element: HTMLImageElement, keyboard: boolean) => void;
 }
 
 export const PrivateMediaImage: React.FC<PrivateMediaImageProps> = (props) =>
@@ -25,6 +26,7 @@ const PrivateMediaImageContent: React.FC<PrivateMediaImageProps> = ({
   className = '',
   style,
   onClick,
+  onOpen,
 }) => {
   const requestVersion = useRef(0);
   const denied = useRef(false);
@@ -124,7 +126,19 @@ const PrivateMediaImageContent: React.FC<PrivateMediaImageProps> = ({
       className={className}
       style={style}
       loading="lazy"
-      onClick={onClick}
+      onClick={onOpen ? (event) => {
+        event.stopPropagation();
+        onOpen(event.currentTarget, false);
+      } : onClick}
+      role={onOpen ? 'button' : undefined}
+      aria-haspopup={onOpen ? 'dialog' : undefined}
+      tabIndex={onOpen ? 0 : undefined}
+      onKeyDown={onOpen ? (event) => {
+        if (event.key !== 'Enter' && event.key !== ' ') return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (!event.repeat) onOpen(event.currentTarget, true);
+      } : undefined}
       onError={handleImageError}
     />
   );

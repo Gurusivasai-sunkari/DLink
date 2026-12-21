@@ -1,9 +1,11 @@
-import { currentPostAccess } from '../services/contentRevocation';
+import { PostRemovalItem } from '../components/PostRemovalItem';
+import { createMutationLocks, clearSubmittedDraft } from '../services/mutationOwnership';
+import { currentPostAccess, wasPostDeleted } from '../services/contentRevocation';
 import { useSessionUploads } from '../hooks/useSessionUploads';
 import { authorizedPost, createLatestRequest, roomAllowsPost } from '../services/resourceAccess';
 import { denialStatus } from '../services/sessionBoundary';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { motion, useReducedMotion } from 'framer-motion';
+import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -35,11 +37,14 @@ import type { PendingAttachmentItem } from '../components/media/MediaAttachmentP
 
 interface PostDetailPageProps {
   postId: string | null;
+  removingPostIds: ReadonlySet<string>;
+  deletionPending: boolean;
+  deletionUnverified: boolean;
   cachedPost?: CommunityPost;
   user: UserProfile;
   hasBackendAuth: boolean;
   onBack: () => void;
-  onSyncPost: (post: CommunityPost) => void;
+  onSyncPost: (post: CommunityPost, baseline?: CommunityPost) => void;
   onPostDenied: (id: string, post?: CommunityPost) => void;
   onToggleLike: (postId: string) => void;
   onReactPost?: (postId: string, type: ReactionType) => void;
@@ -76,6 +81,9 @@ interface PostDetailPageProps {
 export const PostDetailPage: React.FC<PostDetailPageProps> = ({
   postId,
   cachedPost,
+  deletionPending,
+  deletionUnverified,
+  removingPostIds,
   user,
   hasBackendAuth,
   onBack,
@@ -263,6 +271,10 @@ export const PostDetailPage: React.FC<PostDetailPageProps> = ({
     setReplyImages((prev) => prev.filter((x) => x.localId !== item.localId));
   };
 
+  const [composerLocks] = useState(createMutationLocks);
+  const currentReply = useRef({ replyingTo, replyText, replyImages });
+  currentReply.current = { replyingTo, replyText, replyImages };
+
   const handleBottomReplySubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activePost || isSubmittingReply || isUploadingReplyImages || hasReplyImageError) return;
@@ -284,6 +296,8 @@ export const PostDetailPage: React.FC<PostDetailPageProps> = ({
         originalUrl: it.url || null,
       }));
 
+    const op = composerLocks.begin('reply');
+    if (!op) return;
     setIsSubmittingReply(true);
     try {
       const ok = await Promise.resolve(
@@ -305,20 +319,22 @@ export const PostDetailPage: React.FC<PostDetailPageProps> = ({
               attachments.length > 0 ? attachments : undefined
             )
       );
-      if (ok !== false) {
-        replyImages.forEach((it) => {
+      const current = currentReply.current;
+      if (ok !== false && op.owns() && current.replyingTo === replyingTo) {
+        if (current.replyImages === replyImages) replyImages.forEach((it) => {
           if (it.previewUrl && uploads.previews.delete(it.previewUrl)) URL.revokeObjectURL(it.previewUrl);
         });
-        setReplyText('');
-        setReplyImages([]);
-        setReplyImageNotice(null);
-        setReplyingTo(null);
-        if (replyTextareaRef.current) {
-          replyTextareaRef.current.style.height = 'auto';
+        setReplyText((value) => clearSubmittedDraft(value, replyText, ''));
+        setReplyImages((value) => clearSubmittedDraft(value, replyImages, []));
+        if (current.replyText === replyText && current.replyImages === replyImages) {
+          setReplyImageNotice(null);
+          setReplyingTo(null);
+          if (replyTextareaRef.current) replyTextareaRef.current.style.height = 'auto';
         }
       }
     } finally {
-      setIsSubmittingReply(false);
+      if (op.owns()) setIsSubmittingReply(false);
+      op.release();
     }
   };
 
@@ -354,6 +370,7 @@ export const PostDetailPage: React.FC<PostDetailPageProps> = ({
     }
 
     const ownsAccess = currentPostAccess().captureVersion(postId);
+    if (wasPostDeleted(postId)) { setLoading(false); return; }
     setLoading(true);
     setErrorState(null);
     try {
@@ -366,7 +383,7 @@ export const PostDetailPage: React.FC<PostDetailPageProps> = ({
       currentPostAccess().allow(mapped.id);
       setDeniedId(null);
       setFetchedPost(mapped);
-      onSyncPost(mapped);
+      onSyncPost(mapped, cachedPost);
     } catch (err) {
       if (!isCurrent() || !ownsAccess()) return;
       if (err instanceof ApiError) {
@@ -413,7 +430,7 @@ export const PostDetailPage: React.FC<PostDetailPageProps> = ({
 
   // Prefer live cachedPost once hydrated/mutated so optimistic replies/reactions reflect immediately
   const candidate = authorizedPost(postId, cachedPost, fetchedPost, deniedId);
-  const activePost = candidate && currentPostAccess().allows(candidate.id) &&
+  const activePost = !deletionPending && candidate && currentPostAccess().allows(candidate.id) &&
     roomAllowsPost(candidate.communityId, candidate.isSharedToCampus) ? candidate : undefined;
 
   const unavailable = errorState ?? (postId && !currentPostAccess().allows(postId)
@@ -446,7 +463,7 @@ export const PostDetailPage: React.FC<PostDetailPageProps> = ({
         </h1>
       </header>
 
-      {loading && !activePost && (
+      {!deletionPending && loading && !activePost && (
         <div
           className="space-y-3 rounded-2xl border border-[#E7E3DC] bg-white p-4 sm:p-5 animate-pulse"
           aria-label="Loading post"
@@ -467,7 +484,17 @@ export const PostDetailPage: React.FC<PostDetailPageProps> = ({
         </div>
       )}
 
-      {unavailable && !activePost && (
+      {deletionPending && (
+        <div className="py-6 text-center text-sm text-[#77766F]">
+          <p role="status">{deletionUnverified ? 'Deletion could not be verified.' : 'Removing post…'}</p>
+          {deletionUnverified && (
+            <button type="button" onClick={loadPost} disabled={loading} className="mt-2 font-semibold underline">
+              {loading ? 'Checking…' : 'Check again'}
+            </button>
+          )}
+        </div>
+      )}
+      {!deletionPending && unavailable && !activePost && (
         <div className="rounded-2xl border border-[#E7E3DC] bg-white p-6 text-center space-y-3">
           <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-2xl bg-[#F5F2EC] text-[#526457]">
             {unavailable.kind === 'forbidden' ? (
@@ -508,9 +535,7 @@ export const PostDetailPage: React.FC<PostDetailPageProps> = ({
         </div>
       )}
 
-      {activePost && (
-        <>
-          {errorState && errorState.kind === 'network' && (
+      {activePost && errorState?.kind === 'network' && (
             <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs text-amber-900">
               <span>Showing cached preview. Could not refresh latest discussion.</span>
               <button
@@ -521,43 +546,49 @@ export const PostDetailPage: React.FC<PostDetailPageProps> = ({
                 Retry
               </button>
             </div>
-          )}
+      )}
 
-          <PostCard
-            post={activePost}
-            currentUserId={user.id}
-            currentUserDisplayName={user.displayName}
-            defaultAnonymous={user.defaultAnonymous}
-            isFeedPreview={false}
-            defaultCommentsOpen={true}
-            hideInlineCommentComposer={true}
-            externalReplyTarget={replyingTo}
-            onSelectReplyTarget={(target) => {
-              setReplyingTo(target);
-              if (target) {
-                window.setTimeout(() => replyTextareaRef.current?.focus(), 40);
-              }
-            }}
-            onToggleLike={onToggleLike}
-            onReactPost={onReactPost}
-            onToggleBookmark={onToggleBookmark}
-            onShare={onShare}
-            onVotePoll={onVotePoll}
-            onAddComment={onAddComment}
-            onAddReply={onAddReply}
-            onDeleteComment={onDeleteComment}
-            onToggleCommentLike={onToggleCommentLike}
-            onEditPost={onEditPost}
-            onDeletePost={(id) => {
-              onDeletePost?.(id);
-              onBack();
-            }}
-            onReportPost={onReportPost}
-            onBlockAuthor={onBlockAuthor}
-            onAuthorClick={onAuthorClick}
-            isAdminView={isAdminView}
-            onAdminModeratePost={onAdminModeratePost}
-          />
+      <AnimatePresence initial={false} custom={removingPostIds}>
+        {activePost && (
+          <PostRemovalItem key={activePost.id} id={activePost.id} settling={false}>
+            <PostCard
+              post={activePost}
+              currentUserId={user.id}
+              currentUserDisplayName={user.displayName}
+              defaultAnonymous={user.defaultAnonymous}
+              isFeedPreview={false}
+              defaultCommentsOpen={true}
+              hideInlineCommentComposer={true}
+              externalReplyTarget={replyingTo}
+              onSelectReplyTarget={(target) => {
+                setReplyingTo(target);
+                if (target) {
+                  window.setTimeout(() => replyTextareaRef.current?.focus(), 40);
+                }
+              }}
+              onToggleLike={onToggleLike}
+              onReactPost={onReactPost}
+              onToggleBookmark={onToggleBookmark}
+              onShare={onShare}
+              onVotePoll={onVotePoll}
+              onAddComment={onAddComment}
+              onAddReply={onAddReply}
+              onDeleteComment={onDeleteComment}
+              onToggleCommentLike={onToggleCommentLike}
+              onEditPost={onEditPost}
+              onDeletePost={onDeletePost}
+              onReportPost={onReportPost}
+              onBlockAuthor={onBlockAuthor}
+              onAuthorClick={onAuthorClick}
+              isAdminView={isAdminView}
+              onAdminModeratePost={onAdminModeratePost}
+            />
+          </PostRemovalItem>
+        )}
+      </AnimatePresence>
+
+      {activePost && (
+        <>
 
           {/* Glassy Floating Reply Composer Dock */}
           <motion.div

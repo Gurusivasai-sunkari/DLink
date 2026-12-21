@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from 'react';
+import { createMutationLocks, clearSubmittedDraft } from '../services/mutationOwnership';
+import React, { useEffect, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
 import {
   Bookmark,
@@ -324,6 +325,8 @@ function countCommentsRecursive(
 interface CommentNodeProps {
   comment: PostComment;
   postId: string;
+  roomId?: string;
+  shared?: boolean;
   depth?: number;
   isAdminView: boolean;
   currentUserId?: string;
@@ -352,6 +355,8 @@ interface CommentNodeProps {
 const CommentNode: React.FC<CommentNodeProps> = ({
   comment,
   postId,
+  roomId,
+  shared,
   depth = 0,
   isAdminView,
   currentUserId,
@@ -470,6 +475,8 @@ const CommentNode: React.FC<CommentNodeProps> = ({
             altPrefix="Reply attachment"
             compact
             disableLightbox
+            interactive
+            viewerSource={{ postId, commentId: comment.id, roomId, shared }}
           />
         )}
       </div>
@@ -607,6 +614,8 @@ const CommentNode: React.FC<CommentNodeProps> = ({
               key={rep.id}
               comment={rep}
               postId={postId}
+              roomId={roomId}
+              shared={shared}
               depth={depth + 1}
               isAdminView={isAdminView}
               currentUserId={currentUserId}
@@ -827,86 +836,59 @@ export const PostCard: React.FC<PostCardProps> = ({
     return { mediaIds, attachments };
   };
 
-  const handleCommentSubmit = (e: React.FormEvent) => {
+  const [composerLocks] = useState(createMutationLocks);
+  const currentReply = useRef({ replyTarget, replyText, replyAttachments });
+  currentReply.current = { replyTarget, replyText, replyAttachments };
+
+  const handleCommentSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (isSubmittingComment) return;
-    if (commentAttachments.some((a) => a.status === 'compressing' || a.status === 'uploading' || a.status === 'error')) {
-      return;
-    }
-    const trimmed = commentText.trim();
+    if (commentAttachments.some((a) => a.status === 'compressing' || a.status === 'uploading' || a.status === 'error')) return;
+    const content = commentText.trim();
     const { mediaIds, attachments } = buildReadyAttachments(commentAttachments);
-    if (!trimmed && attachments.length === 0) return;
-    const savedAttachments = commentAttachments;
-    const finalContent = trimmed;
+    if (!content && !attachments.length) return;
+    const op = composerLocks.begin('comment');
+    if (!op) return;
     setIsSubmittingComment(true);
-    setCommentText('');
-    setCommentAttachments([]);
     setShowComments(true);
-    void Promise.resolve(
-      onAddComment(
-        post.id,
-        finalContent,
-        commentAnon,
-        mediaIds.length > 0 ? mediaIds : undefined,
-        attachments.length > 0 ? attachments : undefined
-      )
-    )
-      .then((ok) => {
-        if (ok === false) {
-          setCommentText(trimmed);
-          setCommentAttachments(savedAttachments);
-        }
-      })
-      .finally(() => {
-        setIsSubmittingComment(false);
-      });
+    try {
+      const ok = await onAddComment(post.id, content, commentAnon, mediaIds, attachments);
+      if (ok !== false && op.owns()) {
+        setCommentText((current) => clearSubmittedDraft(current, commentText, ''));
+        setCommentAttachments((current) => clearSubmittedDraft(current, commentAttachments, []));
+      }
+    } finally {
+      if (op.owns()) setIsSubmittingComment(false);
+      op.release();
+    }
   };
 
   const handleToggleExpand = (commentId: string) => {
     setExpandedCommentIds((prev) => ({ ...prev, [commentId]: !prev[commentId] }));
   };
 
-  const handleReplySubmit = (e: React.FormEvent) => {
+  const handleReplySubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!replyTarget || isSubmittingReply) return;
-    if (replyAttachments.some((a) => a.status === 'compressing' || a.status === 'uploading' || a.status === 'error')) {
-      return;
-    }
-    const trimmed = replyText.trim();
+    if (!replyTarget || replyAttachments.some((a) => a.status === 'compressing' || a.status === 'uploading' || a.status === 'error')) return;
+    const content = replyText.trim();
     const { mediaIds, attachments } = buildReadyAttachments(replyAttachments);
-    if (!trimmed && attachments.length === 0) return;
-    const savedTarget = replyTarget;
-    const savedAttachments = replyAttachments;
-    const finalContent = trimmed;
+    if ((!content && !attachments.length) || attachments.length > 1) return;
+    const op = composerLocks.begin('reply');
+    if (!op) return;
     setIsSubmittingReply(true);
-    setExpandedCommentIds((prev) => ({
-      ...prev,
-      [savedTarget.parentCommentId]: true,
-    }));
-    setReplyText('');
-    setReplyAttachments([]);
-    setReplyTarget(null);
-    void Promise.resolve(
-      onAddReply(
-        post.id,
-        savedTarget.parentCommentId,
-        finalContent,
-        replyAnon,
-        savedTarget.replyToAuthor,
-        mediaIds.length > 0 ? mediaIds : undefined,
-        attachments.length > 0 ? attachments : undefined
-      )
-    )
-      .then((ok) => {
-        if (ok === false) {
-          setReplyTarget(savedTarget);
-          setReplyText(trimmed);
-          setReplyAttachments(savedAttachments);
-        }
-      })
-      .finally(() => {
-        setIsSubmittingReply(false);
-      });
+    setExpandedCommentIds((prev) => ({ ...prev, [replyTarget.parentCommentId]: true }));
+    try {
+      const ok = await onAddReply(post.id, replyTarget.parentCommentId, content, replyAnon,
+        replyTarget.replyToAuthor, mediaIds, attachments);
+      const current = currentReply.current;
+      if (ok !== false && op.owns() && current.replyTarget === replyTarget) {
+        setReplyText((value) => clearSubmittedDraft(value, replyText, ''));
+        setReplyAttachments((value) => clearSubmittedDraft(value, replyAttachments, []));
+        if (current.replyText === replyText && current.replyAttachments === replyAttachments) setReplyTarget(null);
+      }
+    } finally {
+      if (op.owns()) setIsSubmittingReply(false);
+      op.release();
+    }
   };
 
   const handleSaveEdit = (e: React.FormEvent) => {
@@ -1504,6 +1486,8 @@ export const PostCard: React.FC<PostCardProps> = ({
               altPrefix={post.title || 'Campus post attachment'}
               isDetail={!isFeedPreview}
               disableLightbox
+              interactive={!previewMode}
+              viewerSource={{ postId: post.id, roomId: post.communityId, shared: post.isSharedToCampus }}
             />
           )}
 
@@ -1941,6 +1925,8 @@ export const PostCard: React.FC<PostCardProps> = ({
                   key={comment.id}
                   comment={comment}
                   postId={post.id}
+                  roomId={post.communityId}
+                  shared={post.isSharedToCampus}
                   isAdminView={isAdminView}
                   currentUserId={currentUserId}
                   currentUserDisplayName={currentUserDisplayName}

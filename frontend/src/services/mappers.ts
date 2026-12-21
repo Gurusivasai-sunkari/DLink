@@ -202,6 +202,7 @@ export function mapBackendDoubt(raw: any): StudyDoubt {
     timestamp: formatTimeLabel(raw.createdAt),
     createdAt: raw.createdAt,
     solved: Boolean(raw.solved),
+    attachments: Array.isArray(raw.attachments) ? raw.attachments : [],
     answers: Array.isArray(raw.answers)
       ? raw.answers.map((a: any) => ({
           id: a.id,
@@ -213,6 +214,7 @@ export function mapBackendDoubt(raw: any): StudyDoubt {
           createdAt: a.createdAt,
           upvotes: Number(a.upvotes ?? 0),
           isAccepted: Boolean(a.isAccepted),
+          attachments: Array.isArray(a.attachments) ? a.attachments : [],
         }))
       : [],
   };

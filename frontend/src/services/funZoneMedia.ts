@@ -1,0 +1,210 @@
+import { sessionBoundary } from './sessionBoundary';
+
+export type FunZoneUploadPurpose = 'campus_shot' | 'fun_zone';
+
+export interface FunZoneMediaState {
+  externalUrl: string;
+  previewUrl: string | null;
+  mediaId: string | null;
+  uploading: boolean;
+  error: string | null;
+  pendingFile: File | null;
+}
+
+export function createInitialFunZoneMediaState(): FunZoneMediaState {
+  return {
+    externalUrl: '',
+    previewUrl: null,
+    mediaId: null,
+    uploading: false,
+    error: null,
+    pendingFile: null,
+  };
+}
+
+export function isDataUrl(value: string): boolean {
+  return /^data:/i.test(value.trim());
+}
+
+export function isBlobUrl(value: string): boolean {
+  return /^blob:/i.test(value.trim());
+}
+
+export function buildFunZoneMediaPayload(state: FunZoneMediaState): {
+  mediaIds?: string[];
+  imageUrl?: string;
+} {
+  if (state.mediaId) {
+    return { mediaIds: [state.mediaId] };
+  }
+  const trimmed = state.externalUrl.trim();
+  if (!trimmed || isDataUrl(trimmed) || isBlobUrl(trimmed)) {
+    return {};
+  }
+  return { imageUrl: trimmed };
+}
+
+export interface FunZoneUploadDeps {
+  compressImage: (file: File, purpose: FunZoneUploadPurpose) => Promise<File>;
+  readPreviewDataUrl: (file: File) => Promise<string>;
+  uploadToR2: (
+    file: File,
+    purpose: FunZoneUploadPurpose,
+    options: { signal: AbortSignal }
+  ) => Promise<{ media: { id: string } }>;
+  deleteMedia?: (mediaId: string) => Promise<unknown>;
+}
+
+export class FunZoneMediaController {
+  private state: FunZoneMediaState = createInitialFunZoneMediaState();
+  private activeAbort: AbortController | null = null;
+  private uploadGeneration = 0;
+  private readonly purpose: FunZoneUploadPurpose;
+  private readonly deps: FunZoneUploadDeps;
+  private readonly onChange: (next: FunZoneMediaState) => void;
+
+  constructor(
+    purpose: FunZoneUploadPurpose,
+    deps: FunZoneUploadDeps,
+    onChange: (next: FunZoneMediaState) => void
+  ) {
+    this.purpose = purpose;
+    this.deps = deps;
+    this.onChange = onChange;
+  }
+
+  getState(): FunZoneMediaState {
+    return this.state;
+  }
+
+  private emit(patch: Partial<FunZoneMediaState>): void {
+    this.state = { ...this.state, ...patch };
+    this.onChange(this.state);
+  }
+
+  setExternalUrl(value: string): void {
+    if (isDataUrl(value) || isBlobUrl(value)) {
+      this.emit({ error: 'Please upload an image file or paste an https:// image URL.' });
+      return;
+    }
+    this.cancelInFlight();
+    const oldMediaId = this.state.mediaId;
+    if (oldMediaId && this.deps.deleteMedia) {
+      void this.deps.deleteMedia(oldMediaId).catch(() => {});
+    }
+    this.emit({
+      externalUrl: value,
+      previewUrl: value.trim() || null,
+      mediaId: null,
+      pendingFile: null,
+      uploading: false,
+      error: null,
+    });
+  }
+
+  cancelInFlight(): void {
+    this.uploadGeneration += 1;
+    if (this.activeAbort) {
+      this.activeAbort.abort();
+      this.activeAbort = null;
+    }
+    if (this.state.uploading) {
+      this.emit({ uploading: false });
+    }
+  }
+
+  clear(deleteUploaded = true): void {
+    this.cancelInFlight();
+    const oldMediaId = this.state.mediaId;
+    if (deleteUploaded && oldMediaId && this.deps.deleteMedia) {
+      void this.deps.deleteMedia(oldMediaId).catch(() => {});
+    }
+    this.state = createInitialFunZoneMediaState();
+    this.onChange(this.state);
+  }
+
+  async selectFile(file: File | undefined, externalSignal?: AbortSignal): Promise<boolean> {
+    if (!file) return false;
+    this.cancelInFlight();
+    const gen = ++this.uploadGeneration;
+    const session = sessionBoundary.capture();
+    const controller = new AbortController();
+    this.activeAbort = controller;
+    const signal = AbortSignal.any([
+      controller.signal,
+      session.signal,
+      ...(externalSignal ? [externalSignal] : []),
+    ]);
+
+    const oldMediaId = this.state.mediaId;
+    if (oldMediaId && this.deps.deleteMedia) {
+      void this.deps.deleteMedia(oldMediaId).catch(() => {});
+    }
+
+    this.emit({
+      externalUrl: '',
+      mediaId: null,
+      pendingFile: file,
+      uploading: true,
+      error: null,
+    });
+
+    try {
+      const processed = await this.deps.compressImage(file, this.purpose);
+      if (signal.aborted || gen !== this.uploadGeneration || session.signal.aborted) {
+        return false;
+      }
+      if (processed.size > 4 * 1024 * 1024) {
+        this.emit({
+          uploading: false,
+          error: 'Image should be under 4 MB after compression.',
+        });
+        return false;
+      }
+
+      const preview = await this.deps.readPreviewDataUrl(processed);
+      if (signal.aborted || gen !== this.uploadGeneration || session.signal.aborted) {
+        return false;
+      }
+      this.emit({ previewUrl: preview, pendingFile: processed });
+
+      const res = await this.deps.uploadToR2(processed, this.purpose, { signal });
+      if (signal.aborted || gen !== this.uploadGeneration || session.signal.aborted) {
+        void this.deps.deleteMedia?.(res.media.id).catch(() => {});
+        return false;
+      }
+      this.emit({
+        mediaId: res.media.id,
+        uploading: false,
+        error: null,
+      });
+      return true;
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        if (gen === this.uploadGeneration) {
+          this.emit({ uploading: false });
+        }
+        return false;
+      }
+      if (gen !== this.uploadGeneration || session.signal.aborted) {
+        return false;
+      }
+      const msg = err instanceof Error ? err.message : 'Failed to upload image.';
+      this.emit({
+        uploading: false,
+        mediaId: null,
+        error: msg,
+      });
+      return false;
+    } finally {
+      if (this.activeAbort === controller) {
+        this.activeAbort = null;
+      }
+    }
+  }
+
+  async retry(externalSignal?: AbortSignal): Promise<boolean> {
+    if (!this.state.pendingFile) return false;
+    return this.selectFile(this.state.pendingFile, externalSignal);
+  }
+}

@@ -1,3 +1,4 @@
+import { PostRemovalItem } from '../components/PostRemovalItem';
 import type { ForYouHighlight } from '../types';
 import React, { useMemo, useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
@@ -54,6 +55,7 @@ interface HomePageProps {
   onToggleLike: (postId: string) => void;
   onReactPost: (postId: string, reaction: ReactionType) => void;
   onEditPost: (postId: string, nextTitle: string | undefined, nextContent: string) => void;
+  removingPostIds: ReadonlySet<string>;
   onDeletePost: (postId: string) => void;
   onToggleBookmark: (postId: string) => void;
   onShare: (postId: string) => void;
@@ -106,6 +108,7 @@ export const HomePage: React.FC<HomePageProps> = ({
   onReactPost,
   onEditPost,
   onDeletePost,
+  removingPostIds,
   onToggleBookmark,
   onShare,
   onVotePoll,
@@ -272,6 +275,7 @@ export const HomePage: React.FC<HomePageProps> = ({
 
       {/* Clean Campus Feed */}
       <div className="mx-2 sm:mx-0 space-y-2.5">
+        <AnimatePresence initial={false} custom={removingPostIds}>
         {loadError && visiblePosts.length === 0 ? (
           <div className="rounded-2xl border border-[#E2E8F0] bg-white p-8 text-center">
             <p className="text-sm font-semibold text-[#0F172A]">
@@ -332,35 +336,37 @@ export const HomePage: React.FC<HomePageProps> = ({
           </div>
         ) : (
           visiblePosts.map((post) => (
-            <PostCard
-              key={post.id}
-              post={post}
-              currentUserId={user.id}
-              currentUserDisplayName={user.displayName}
-              defaultAnonymous={user.defaultAnonymous}
-              isAdminView={isAdmin}
-              onAdminModeratePost={onAdminModeratePost}
-              onToggleLike={onToggleLike}
-              onReactPost={onReactPost}
-              onEditPost={onEditPost}
-              onDeletePost={onDeletePost}
-              onToggleBookmark={onToggleBookmark}
-              onShare={onShare}
-              onVotePoll={onVotePoll}
-              onAddComment={onAddComment}
-              onAddReply={onAddReply}
-              onDeleteComment={onDeleteComment}
-              onToggleCommentLike={onToggleCommentLike}
-              onReportPost={onReportPost}
-              onBlockAuthor={onBlockAuthor}
-              onAuthorClick={onAuthorClick}
-              onTagClick={onTagClick}
-              onOpenDetail={onOpenPostDetail}
-              isFeedPreview={true}
-              romanticConfessionCard={feedFilter === 'confessions'}
-            />
+            <PostRemovalItem key={post.id} id={post.id} settling={removingPostIds.size > 0}>
+              <PostCard
+                post={post}
+                currentUserId={user.id}
+                currentUserDisplayName={user.displayName}
+                defaultAnonymous={user.defaultAnonymous}
+                isAdminView={isAdmin}
+                onAdminModeratePost={onAdminModeratePost}
+                onToggleLike={onToggleLike}
+                onReactPost={onReactPost}
+                onEditPost={onEditPost}
+                onDeletePost={onDeletePost}
+                onToggleBookmark={onToggleBookmark}
+                onShare={onShare}
+                onVotePoll={onVotePoll}
+                onAddComment={onAddComment}
+                onAddReply={onAddReply}
+                onDeleteComment={onDeleteComment}
+                onToggleCommentLike={onToggleCommentLike}
+                onReportPost={onReportPost}
+                onBlockAuthor={onBlockAuthor}
+                onAuthorClick={onAuthorClick}
+                onTagClick={onTagClick}
+                onOpenDetail={onOpenPostDetail}
+                isFeedPreview={true}
+                romanticConfessionCard={feedFilter === 'confessions'}
+              />
+            </PostRemovalItem>
           ))
         )}
+        </AnimatePresence>
 
         {hasMore && onLoadMore && !isLoading && (
           <div className="pt-2 flex justify-center">

@@ -228,6 +228,7 @@ const ChatMessageItemInner: React.FC<ChatMessageItemProps> = ({
             altPrefix="Chat attachment"
             compact
             chatPreview
+            viewerSource={{ roomId: msg.communityId, messageId: msg.id }}
           />
         )}
 

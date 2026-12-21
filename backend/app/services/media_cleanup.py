@@ -1,10 +1,11 @@
 import logging
 import re
+import uuid
+from dataclasses import dataclass
 from typing import Iterable
 
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
-from sqlalchemy.orm.attributes import flag_modified
 
 from app.integrations.storage.registry import get_media_storage, visibility_for_purpose
 from app.models import (
@@ -45,48 +46,71 @@ def collect_asset_keys(asset: MediaAsset) -> list[str]:
     return keys
 
 
-def delete_storage_objects_with_retry_state(storage, asset: MediaAsset) -> bool:
-    """
-    Attempt to delete original + variant objects from storage.
-    Always leaves MediaAsset.status = DELETED; records cleanupPending in variantsJson
-    if any storage delete fails so /api/media/cleanup can retry safely.
-    """
-    keys = (
-        list(asset.variantsJson.get("pendingKeys", []))
-        if isinstance(asset.variantsJson, dict)
-        and asset.variantsJson.get("cleanupPending") is True
-        and isinstance(asset.variantsJson.get("pendingKeys"), list)
-        and asset.variantsJson.get("pendingKeys")
-        else collect_asset_keys(asset)
-    )
+@dataclass(frozen=True)
+class CleanupPlan:
+    asset_id: str
+    purpose: str
+    generation: str | None
+    keys: tuple[str, ...]
 
-    failed_keys: list[str] = []
-    for key in keys:
+
+def queue_cleanup(asset: MediaAsset) -> CleanupPlan:
+    """Create a durable obligation, including variants a concurrent processor may have written."""
+    keys = collect_asset_keys(asset)
+    generation = uuid.uuid4().hex
+    meta = asset.variantsJson if isinstance(asset.variantsJson, dict) else {}
+    asset.status = MediaStatus.DELETED
+    asset.variantsJson = {
+        **meta, "cleanupPending": True,
+        "pendingKeys": keys, "cleanupGeneration": generation,
+    }
+    return CleanupPlan(asset.id, asset.purpose, generation, tuple(keys))
+
+
+def delete_cleanup_keys(storage, plan: CleanupPlan) -> set[str]:
+    """No database objects are passed to external storage."""
+    if not storage.is_configured():
+        return set(plan.keys)
+    delete_many = getattr(storage, "delete_many", None)
+    if callable(delete_many):
+        try:
+            return set(delete_many(list(plan.keys)))
+        except Exception:
+            logger.warning("Storage batch cleanup failed for asset %s", plan.asset_id)
+            return set(plan.keys)
+    failed = set()
+    for key in plan.keys:
         try:
             storage.delete(key)
-        except Exception as exc:
-            logger.warning(
-                "Media cleanup delete failed for key=%s (%s)",
-                key,
-                type(exc).__name__,
-            )
-            failed_keys.append(key)
+        except Exception:
+            failed.add(key)
+    return failed
 
-    meta = dict(asset.variantsJson) if isinstance(asset.variantsJson, dict) else {}
-    if failed_keys:
-        meta["cleanupPending"] = True
-        meta["pendingKeys"] = failed_keys
-        meta["cleanupAttempts"] = int(meta.get("cleanupAttempts") or 0) + 1
-        asset.variantsJson = meta
-        flag_modified(asset, "variantsJson")
+
+def reconcile_cleanup(db: Session, plan: CleanupPlan, failed: set[str]) -> bool:
+    asset = (db.query(MediaAsset).filter(MediaAsset.id == plan.asset_id)
+             .populate_existing().with_for_update().first())
+    meta = dict(asset.variantsJson) if asset and isinstance(asset.variantsJson, dict) else {}
+    if (not asset or asset.status != MediaStatus.DELETED or not meta.get("cleanupPending")
+            or meta.get("cleanupGeneration") != plan.generation):
+        db.rollback()
         return False
-
-    if "cleanupPending" in meta or "pendingKeys" in meta:
-        meta.pop("cleanupPending", None)
-        meta.pop("pendingKeys", None)
-        asset.variantsJson = meta or None
-        flag_modified(asset, "variantsJson")
-    return True
+    succeeded = set(plan.keys) - failed
+    remaining = [k for k in meta.get("pendingKeys", []) if k not in succeeded]
+    if remaining:
+        meta["pendingKeys"] = remaining
+        meta["cleanupAttempts"] = int(meta.get("cleanupAttempts") or 0) + 1
+    else:
+        for field in ("cleanupPending", "pendingKeys", "cleanupGeneration"):
+            meta.pop(field, None)
+    asset.variantsJson = meta or None
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        logger.warning("Retry state could not be updated for asset %s", plan.asset_id)
+        return False
+    return not remaining
 
 
 def _extract_media_ids(urls: Iterable[str]) -> set[str]:
@@ -163,41 +187,67 @@ def is_asset_still_referenced(
     refs = _asset_reference_urls(asset)
     access_path = f"/api/media/{asset.id}/access"
 
-    posts_q = db.query(Post).filter(Post.moderationStatus != ModerationStatus.REMOVED)
+    posts_q = db.query(Post.imageUrls).filter(Post.moderationStatus != ModerationStatus.REMOVED)
     if exclude_post_id:
         posts_q = posts_q.filter(Post.id != exclude_post_id)
-    for post in posts_q.all():
-        for url in post.imageUrls or []:
+    for (image_urls,) in posts_q.all():
+        for url in image_urls or []:
             if url in refs or (isinstance(url, str) and url.startswith(access_path)):
                 return True
 
-    msgs_q = db.query(CommunityMessage).filter(
+    msgs_q = db.query(CommunityMessage.imageUrl).filter(
         CommunityMessage.moderationStatus != ModerationStatus.REMOVED,
         CommunityMessage.imageUrl.is_not(None),
     )
     if exclude_message_id:
         msgs_q = msgs_q.filter(CommunityMessage.id != exclude_message_id)
-    for msg in msgs_q.all():
-        if msg.imageUrl and (msg.imageUrl in refs or msg.imageUrl.startswith(access_path)):
+    for (image_url,) in msgs_q.all():
+        if image_url and (image_url in refs or image_url.startswith(access_path)):
             return True
 
-    notes = db.query(StudyNote).filter(StudyNote.fileUrl.is_not(None)).all()
-    for note in notes:
-        if note.fileUrl and (note.fileUrl in refs or note.fileUrl.startswith(access_path)):
+    for (file_url,) in db.query(StudyNote.fileUrl).filter(StudyNote.fileUrl.is_not(None)).all():
+        if file_url and (file_url in refs or file_url.startswith(access_path)):
             return True
 
-    for meme in db.query(CampusMeme).filter(CampusMeme.imageUrl.is_not(None)).all():
-        if meme.imageUrl and (meme.imageUrl in refs or meme.imageUrl.startswith(access_path)):
+    for (image_url,) in db.query(CampusMeme.imageUrl).filter(CampusMeme.imageUrl.is_not(None)).all():
+        if image_url and (image_url in refs or image_url.startswith(access_path)):
             return True
 
-    for entry in db.query(CreativeEntry).filter(CreativeEntry.imageUrl.is_not(None)).all():
-        if entry.imageUrl and (entry.imageUrl in refs or entry.imageUrl.startswith(access_path)):
+    for (image_url,) in db.query(CreativeEntry.imageUrl).filter(CreativeEntry.imageUrl.is_not(None)).all():
+        if image_url and (image_url in refs or image_url.startswith(access_path)):
             return True
 
     if db.query(MediaAttachment).filter(MediaAttachment.mediaId == asset.id).first() is not None:
         return True
 
     return False
+
+
+def _mark_assets_for_cleanup(
+    db: Session,
+    assets: Iterable[MediaAsset],
+    *,
+    exclude_post_id: str | None = None,
+    exclude_message_id: str | None = None,
+) -> list[str]:
+    """
+    Mark unreferenced MediaAsset rows as DELETED and persist durable cleanupPending/pendingKeys
+    metadata inside the caller's transaction before db.commit().
+    """
+    asset_ids: list[str] = []
+    for asset in assets:
+        if asset.status == MediaStatus.DELETED:
+            continue
+        if is_asset_still_referenced(
+            db,
+            asset,
+            exclude_post_id=exclude_post_id,
+            exclude_message_id=exclude_message_id,
+        ):
+            continue
+        queue_cleanup(asset)
+        asset_ids.append(asset.id)
+    return asset_ids
 
 
 def prepare_media_cleanup_by_ids(
@@ -208,29 +258,25 @@ def prepare_media_cleanup_by_ids(
     exclude_message_id: str | None = None,
 ) -> list[str]:
     """
-    Phase 1 (before db.commit()): mark unreferenced MediaAsset rows (by ID) as DELETED
-    and return their IDs for post-commit R2 cleanup.
+    Phase 1 (before db.commit()): lock and mark unreferenced MediaAsset rows (by ID) as DELETED
+    with durable cleanupPending metadata, returning their IDs for post-commit R2 cleanup.
     """
-    ids = [mid for mid in media_ids if mid]
+    ids = sorted({mid for mid in media_ids if mid})
     if not ids:
         return []
     assets = (
         db.query(MediaAsset)
         .filter(MediaAsset.id.in_(ids), MediaAsset.status != MediaStatus.DELETED)
+        .order_by(MediaAsset.id.asc())
+        .with_for_update()
         .all()
     )
-    cleanup_ids: list[str] = []
-    for asset in assets:
-        if is_asset_still_referenced(
-            db,
-            asset,
-            exclude_post_id=exclude_post_id,
-            exclude_message_id=exclude_message_id,
-        ):
-            continue
-        asset.status = MediaStatus.DELETED
-        cleanup_ids.append(asset.id)
-    return cleanup_ids
+    return _mark_assets_for_cleanup(
+        db,
+        assets,
+        exclude_post_id=exclude_post_id,
+        exclude_message_id=exclude_message_id,
+    )
 
 
 def prepare_media_cleanup(
@@ -241,82 +287,71 @@ def prepare_media_cleanup(
     exclude_message_id: str | None = None,
 ) -> list[str]:
     """
-    Phase 1 (before db.commit()): revoke access by marking unreferenced MediaAsset rows
+    Phase 1 (before db.commit()): revoke access by locking and marking unreferenced MediaAsset rows
     DELETED inside the caller's transaction and return their IDs for post-commit R2 cleanup.
     """
     assets = find_assets_for_urls(db, urls)
-    asset_ids: list[str] = []
-    for asset in assets:
-        if is_asset_still_referenced(
-            db,
-            asset,
-            exclude_post_id=exclude_post_id,
-            exclude_message_id=exclude_message_id,
-        ):
-            continue
-        asset.status = MediaStatus.DELETED
-        meta = dict(asset.variantsJson) if isinstance(asset.variantsJson, dict) else {}
-        meta["cleanupPending"] = True
-        meta["pendingKeys"] = collect_asset_keys(asset)
-        asset.variantsJson = meta
-        flag_modified(asset, "variantsJson")
-        asset_ids.append(asset.id)
-    return asset_ids
+    if not assets:
+        return []
+    ids = sorted({a.id for a in assets})
+    locked_assets = (
+        db.query(MediaAsset)
+        .filter(MediaAsset.id.in_(ids), MediaAsset.status != MediaStatus.DELETED)
+        .order_by(MediaAsset.id.asc())
+        .with_for_update()
+        .all()
+    )
+    return _mark_assets_for_cleanup(
+        db,
+        locked_assets,
+        exclude_post_id=exclude_post_id,
+        exclude_message_id=exclude_message_id,
+    )
+
+
+def _pending_plans(query, limit=None) -> list[CleanupPlan]:
+    plans = []
+    query = query.filter(
+        MediaAsset.status == MediaStatus.DELETED,
+        MediaAsset.variantsJson["cleanupPending"].as_boolean().is_(True),
+    ).order_by(MediaAsset.id)
+    if limit is not None:
+        query = query.limit(limit)
+    for asset in query.all():
+        meta = asset.variantsJson
+        plans.append(CleanupPlan(asset.id, asset.purpose, meta.get("cleanupGeneration"),
+                                 tuple(meta.get("pendingKeys") or collect_asset_keys(asset))))
+    return plans
+
+
+def perform_cleanup(db, plans, storage_for):
+    succeeded = 0
+    for plan in plans:
+        try:
+            visibility = visibility_for_purpose(plan.purpose)
+        except ValueError:
+            visibility = "public"  # Legacy single-bucket uploads.
+        storage = storage_for(visibility)
+        failed = delete_cleanup_keys(storage, plan)
+        succeeded += reconcile_cleanup(db, plan, failed)
+    return succeeded
 
 
 def execute_media_cleanup(db: Session, asset_ids: list[str]) -> int:
-    """
-    Phase 2 (after db.commit()): delete R2 objects for already-committed DELETED assets.
-    Persists cleanupPending/pendingKeys in a separate transaction if R2 deletion fails.
-    """
+    """Caller has committed the tombstones. End the snapshot before external I/O."""
     if not asset_ids:
         return 0
+    plans = _pending_plans(db.query(MediaAsset).filter(MediaAsset.id.in_(asset_ids)))
+    db.commit()
+    perform_cleanup(db, plans, get_media_storage)
+    return len(plans)
 
-    assets = db.query(MediaAsset).filter(MediaAsset.id.in_(asset_ids)).all()
-    cleaned = 0
-    needs_commit = False
-    for asset in assets:
-        if asset.status != MediaStatus.DELETED:
-            continue
-        try:
-            visibility = visibility_for_purpose(asset.purpose)
-        except ValueError:
-            visibility = "public"
-        storage = get_media_storage(visibility)
-        if storage.is_configured():
-            delete_storage_objects_with_retry_state(storage, asset)
-            needs_commit = True
-        cleaned += 1
 
-    if needs_commit:
-        try:
-            db.commit()
-        except Exception as exc:
-            logger.warning("Could not persist media cleanup retry state (%s)", type(exc).__name__)
-            db.rollback()
-    return cleaned
+def pending_cleanup_plans(db, limit=200):
+    return _pending_plans(db.query(MediaAsset), limit)
 
 
 def retry_pending_deleted_media_cleanup(db: Session, limit: int = 200) -> dict[str, int]:
-    """Retry R2 deletion for previously deleted MediaAssets marked cleanupPending in SQL."""
-    pending_assets = (
-        db.query(MediaAsset)
-        .filter(
-            MediaAsset.status == MediaStatus.DELETED,
-            MediaAsset.variantsJson["cleanupPending"].as_boolean().is_(True),
-        )
-        .limit(limit)
-        .all()
-    )
-    retried = 0
-    succeeded = 0
-    for asset in pending_assets:
-        retried += 1
-        try:
-            visibility = visibility_for_purpose(asset.purpose)
-        except ValueError:
-            visibility = "public"
-        storage = get_media_storage(visibility)
-        if storage.is_configured() and delete_storage_objects_with_retry_state(storage, asset):
-            succeeded += 1
-    return {"retried": retried, "succeeded": succeeded}
+    plans = pending_cleanup_plans(db, limit)
+    db.commit()
+    return {"retried": len(plans), "succeeded": perform_cleanup(db, plans, get_media_storage)}
