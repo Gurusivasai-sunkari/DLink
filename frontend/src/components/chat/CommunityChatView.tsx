@@ -209,7 +209,7 @@ const CommunityMessagePanel: React.FC<CommunityMessagePanelProps> = memo(
                 />
               ))}
             </div>
-          ) : messages.length === 0 ? (
+          ) : !(isActive && loadError) && messages.length === 0 ? (
             <div className="flex min-h-[260px] flex-col items-center justify-center px-4 text-center">
               <CommunityAvatar community={community} size="lg" className="mb-3" />
               <p className="font-display text-sm font-bold text-[#18181B]">

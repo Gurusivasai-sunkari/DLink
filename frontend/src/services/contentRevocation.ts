@@ -5,6 +5,7 @@ import type { MediaAttachmentItem, PostComment } from '../types';
 
 let accessOwner: AbortSignal | undefined;
 let postAccess = createResourceAccess();
+const deletedPosts = new Set<string>();
 const listeners = new Set<(id: string) => void>();
 
 export function currentPostAccess() {
@@ -12,6 +13,7 @@ export function currentPostAccess() {
   if (signal !== accessOwner) {
     accessOwner = signal;
     postAccess = createResourceAccess();
+    deletedPosts.clear();
   }
   return postAccess;
 }
@@ -19,6 +21,17 @@ export function currentPostAccess() {
 export function revokePost(id: string) {
   currentPostAccess().deny(id);
   listeners.forEach((listener) => listener(id));
+}
+
+export function markPostDeleted(id: string) {
+  currentPostAccess();
+  deletedPosts.add(id);
+  revokePost(id);
+}
+
+export function wasPostDeleted(id: string) {
+  currentPostAccess();
+  return deletedPosts.has(id);
 }
 
 export function onPostRevoked(listener: (id: string) => void) {

@@ -19,7 +19,7 @@ COMPATIBLE_PURPOSES: dict[str, set[str]] = {
     "study_doubt": {"study_note"},
     "doubt_answer": {"study_note"},
     "campus_meme": {"post_image", "fun_zone", "campus_shot"},
-    "creative_entry": {"post_image", "fun_zone"},
+    "creative_entry": {"post_image", "fun_zone", "campus_shot"},
 }
 
 
@@ -61,6 +61,8 @@ def validate_and_claim_media_ids(
     assets = (
         db.query(MediaAsset)
         .filter(MediaAsset.id.in_(ids))
+        .order_by(MediaAsset.id.asc())
+        .with_for_update()
         .all()
     )
     asset_by_id = {a.id: a for a in assets}

@@ -231,6 +231,7 @@ export interface CommunityMessage {
   isOwnMessage?: boolean;
   text: string;
   imageUrl?: string;
+  mediaIds?: string[];
   attachments?: MediaAttachmentItem[];
   fileName?: string;
   replyTo?: {
@@ -409,6 +410,7 @@ export interface OpenMicEntry {
   title: string;
   content: string;
   imageUrl?: string;
+  mediaIds?: string[];
   attachments?: MediaAttachmentItem[];
   isAnonymous: boolean;
   authorId?: string;

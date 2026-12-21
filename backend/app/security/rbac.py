@@ -55,6 +55,17 @@ def _decode_and_load_user(
     return live_payload
 
 
+def authenticate_user_in_session(
+    request: Request,
+    creds: HTTPAuthorizationCredentials | None,
+    db: Session,
+) -> AuthPayload:
+    """Authenticate the current user inside an explicit short-lived DB session."""
+    return _decode_and_load_user(
+        request, creds, db, allow_suspended=False, allow_unboarded=False
+    )
+
+
 def get_current_user(
     request: Request,
     creds: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),

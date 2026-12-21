@@ -1,8 +1,10 @@
 import asyncio
+import contextvars
 import logging
 import threading
 import time
 from collections.abc import AsyncGenerator
+from contextlib import contextmanager
 from typing import Any, Literal
 from urllib.parse import parse_qs, urlparse
 
@@ -136,6 +138,7 @@ def get_session_factory() -> sessionmaker[Session] | None:
 
 _DB_ADMISSION_TIMEOUT_SECONDS = 5.0
 _db_semaphores: dict[int, tuple[int, asyncio.Semaphore]] = {}
+_OVERRIDE_SESSION_LOCK = threading.Lock()
 
 
 def _get_db_semaphore() -> asyncio.Semaphore:
@@ -151,32 +154,112 @@ def _get_db_semaphore() -> asyncio.Semaphore:
     return entry[1]
 
 
-async def get_db() -> AsyncGenerator[Session, None]:
-    factory = get_session_factory()
-    if factory is None:
-        raise RuntimeError("DATABASE_URL is not configured.")
+async def _admit() -> asyncio.Semaphore:
     sem = _get_db_semaphore()
     try:
-        await asyncio.wait_for(sem.acquire(), timeout=_DB_ADMISSION_TIMEOUT_SECONDS)
-    except asyncio.TimeoutError as exc:
+        async with asyncio.timeout(_DB_ADMISSION_TIMEOUT_SECONDS):
+            await sem.acquire()
+    except TimeoutError as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Database capacity temporarily saturated; please retry.",
             headers={"Retry-After": "1"},
         ) from exc
+    return sem
 
-    with _pool_lock:
-        _pool_telemetry["sessionsOpened"] = int(_pool_telemetry["sessionsOpened"]) + 1
+
+def _open_session(factory):
     db = factory()
+    with _pool_lock:
+        _pool_telemetry["sessionsOpened"] += 1
+    return db
+
+
+def _close_session(db):
+    db.close()
+    with _pool_lock:
+        _pool_telemetry["sessionsClosed"] += 1
+
+
+async def _run_admitted(sem, work):
+    # Submit synchronously. Only the executor future can signal that even a queued
+    # worker has finished. Its callbacks run on the semaphore's owning loop.
+    loop = asyncio.get_running_loop()
+    waiter = loop.create_future()
+    try:
+        future = loop.run_in_executor(None, contextvars.copy_context().run, work)
+    except BaseException:
+        sem.release()
+        raise
+
+    def completed(result):
+        sem.release()
+        if result.cancelled():
+            waiter.cancel()
+            return
+        error = result.exception()  # Observe failures even if the caller disconnected.
+        if not waiter.done():
+            if error is not None:
+                waiter.set_exception(error)
+            else:
+                waiter.set_result(result.result())
+
+    future.add_done_callback(completed)
+    return await waiter
+
+
+async def get_db() -> AsyncGenerator[Session, None]:
+    factory = get_session_factory()
+    if factory is None:
+        raise RuntimeError("DATABASE_URL is not configured.")
+    sem = await _admit()
+    try:
+        db = _open_session(factory)
+    except BaseException:
+        sem.release()
+        raise
     try:
         yield db
     finally:
+        await _run_admitted(sem, lambda: _close_session(db))
+
+
+async def run_short_db_tx(fn: Any, *, app: Any = None) -> Any:
+    """
+    Execute a short synchronous DB callback inside bounded admission + session lifecycle,
+    releasing both the SQLAlchemy Session and DB admission semaphore immediately afterward.
+    """
+    override = getattr(app, "dependency_overrides", {}).get(get_db) if app is not None else None
+    if override is not None:
+        def _run_overridden() -> Any:
+            with _OVERRIDE_SESSION_LOCK, contextmanager(override)() as db:
+                return fn(db)
+
+        return await anyio.to_thread.run_sync(_run_overridden, abandon_on_cancel=True)
+
+    factory = get_session_factory()
+    if factory is None:
+        raise RuntimeError("DATABASE_URL is not configured.")
+    sem = await _admit()
+    cancelled = threading.Event()
+
+    def _run() -> Any:
+        if cancelled.is_set():
+            return None
+        db = _open_session(factory)
         try:
-            await anyio.to_thread.run_sync(db.close, abandon_on_cancel=True)
+            return fn(db)
+        except BaseException:
+            db.rollback()
+            raise
         finally:
-            with _pool_lock:
-                _pool_telemetry["sessionsClosed"] = int(_pool_telemetry["sessionsClosed"]) + 1
-            sem.release()
+            _close_session(db)
+
+    try:
+        return await _run_admitted(sem, _run)
+    except asyncio.CancelledError:
+        cancelled.set()
+        raise
 
 
 def get_pool_stats() -> dict[str, int | float | str]:

@@ -1,3 +1,5 @@
+import { PostRemovalItem } from '../components/PostRemovalItem';
+import { AnimatePresence } from 'framer-motion';
 import { createLatestRequest, onRoomRevoked, roomAllowsPost } from '../services/resourceAccess';
 import { currentPostAccess, onPostRevoked, revokeContentMedia } from '../services/contentRevocation';
 import { createViewerCache, denialStatus } from '../services/sessionBoundary';
@@ -38,6 +40,7 @@ interface ProfilePageProps {
   onUnblockAuthor?: (authorId: string) => void;
   onClearViewingStudent: () => void;
   posts: CommunityPost[];
+  savedCandidates: CommunityPost[];
   isBackendAuth?: boolean;
   onUpdateProfile: (next: UserProfile) => void | Promise<boolean>;
   onToggleLike: (postId: string) => void;
@@ -45,7 +48,12 @@ interface ProfilePageProps {
   onOpenPostDetail?: (postId: string) => void;
   onToggleBookmark: (postId: string) => void;
   onToggleArchivePost?: (postId: string) => void;
-  onDeletePost?: (postId: string) => void;
+  onDeletePost?: (postId: string, post?: CommunityPost) => void;
+  removingPostIds: ReadonlySet<string>;
+  hiddenPostIds: ReadonlySet<string>;
+  projectPost: (post: CommunityPost) => CommunityPost;
+  resolveProfilePost: (post: CommunityPost) => CommunityPost;
+  onProfilePost: (post: CommunityPost) => void;
   onShare: (postId: string) => void;
   onVotePoll: (postId: string, optionId: string) => void;
   onAddComment: (
@@ -133,6 +141,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
   onUnblockAuthor,
   onClearViewingStudent,
   posts,
+  savedCandidates,
   isBackendAuth = false,
   onUpdateProfile,
   onToggleLike,
@@ -141,6 +150,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
   onToggleBookmark,
   onToggleArchivePost,
   onDeletePost,
+  hiddenPostIds, removingPostIds, projectPost, resolveProfilePost, onProfilePost,
   onShare,
   onVotePoll,
   onAddComment,
@@ -291,7 +301,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
     setPublicLoading(true);
     setPublicError(null);
     apiClient
-      .getPublicStudentProfile(viewingStudent.id, { page: 1, limit: 10 })
+      .getPublicStudentProfile(viewingStudent.id, { page: 1, limit: 10 }, { scope: user.role })
       .then((res) => {
         if (!isCurrent()) return;
         const p = res.profile;
@@ -345,7 +355,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
     const nextPage = publicPage + 1;
     setLoadingMorePublic(true);
     apiClient
-      .getPublicStudentProfile(viewingStudent.id, { page: nextPage, limit: 10 })
+      .getPublicStudentProfile(viewingStudent.id, { page: nextPage, limit: 10 }, { scope: user.role })
       .then((res) => {
         if (!isCurrent()) return;
         const extra = (res.posts || []).map(mapBackendPost).filter((post) => currentPostAccess().allows(post.id) && roomAllowsPost(post.communityId, post.isSharedToCampus));
@@ -391,7 +401,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [isOwnProfile, isBackendAuth, posts.length]);
+  }, [isOwnProfile, isBackendAuth]);
 
   const ownAllPosts = useMemo(() => {
     if (isOwnProfile && isBackendAuth && ownBackendPosts) {
@@ -402,7 +412,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
     );
   }, [isOwnProfile, isBackendAuth, ownBackendPosts, posts, user.id]);
 
-  const activeProfilePosts = useMemo(() => {
+  const allActiveProfilePosts = useMemo(() => {
     if (isOwnProfile) {
       return ownAllPosts.filter((p) => !p.isArchived);
     }
@@ -414,14 +424,21 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
     );
   }, [isOwnProfile, ownAllPosts, isBackendAuth, publicPosts, posts, viewingStudent?.id]);
 
-  const archivedPosts = useMemo(
+  const allArchivedPosts = useMemo(
     () => (isOwnProfile ? ownAllPosts.filter((p) => Boolean(p.isArchived)) : []),
     [isOwnProfile, ownAllPosts]
   );
+  const presentProfilePost = (post: CommunityPost) => projectPost(resolveProfilePost(post));
+  const profilePostVisible = (post: CommunityPost) => !hiddenPostIds.has(post.id) &&
+    currentPostAccess().allows(post.id) && roomAllowsPost(post.communityId, post.isSharedToCampus);
+  const activeProfilePosts = allActiveProfilePosts.filter(profilePostVisible).map(presentProfilePost);
+  const archivedPosts = allArchivedPosts.filter(profilePostVisible).map(presentProfilePost);
+
+
 
   const savedPosts = useMemo(
-    () => posts.filter((p) => p.bookmarked && !p.isArchived),
-    [posts]
+    () => savedCandidates.filter((p) => p.bookmarked && !p.isArchived),
+    [savedCandidates]
   );
 
   const displayStats: ProfileStats = useMemo(() => {
@@ -529,17 +546,17 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                   currentUserId={user.id}
                   currentUserDisplayName={user.displayName}
                   defaultAnonymous={user.defaultAnonymous}
-                  onToggleLike={onToggleLike}
-                  onReactPost={onReactPost}
+                  onToggleLike={(...args) => { onProfilePost(post); return onToggleLike(...args); }}
+                  onReactPost={(...args) => { onProfilePost(post); return onReactPost?.(...args); }}
                   onOpenDetail={onOpenPostDetail}
                   isFeedPreview={true}
-                  onToggleBookmark={onToggleBookmark}
+                  onToggleBookmark={(...args) => { onProfilePost(post); return onToggleBookmark(...args); }}
                   onShare={onShare}
                   onVotePoll={onVotePoll}
-                  onAddComment={onAddComment}
-                  onAddReply={onAddReply}
+                  onAddComment={(...args) => { onProfilePost(post); return onAddComment(...args); }}
+                  onAddReply={(...args) => { onProfilePost(post); return onAddReply(...args); }}
                   onDeleteComment={onDeleteComment}
-                  onToggleCommentLike={onToggleCommentLike}
+                  onToggleCommentLike={(...args) => { onProfilePost(post); return onToggleCommentLike(...args); }}
                   onReportPost={onReportPost}
                 />
               ))}
@@ -824,6 +841,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
       {/* Tab Content */}
       {tab === 'posts' && (
         <div className="space-y-3">
+          <AnimatePresence initial={false} custom={removingPostIds}>
           {loadingOwnData && ownBackendPosts === null ? (
             <div className="rounded-2xl border border-[#E2DFD7] bg-white p-6 text-center text-xs text-[#71717A]">
               Loading posts...
@@ -834,23 +852,23 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
             </div>
           ) : (
             activeProfilePosts.map((post) => (
-              <div key={post.id} className="space-y-1.5">
+              <PostRemovalItem key={post.id} id={post.id} settling={removingPostIds.size > 0} className="space-y-1.5">
                 <PostCard
                   post={post}
                   currentUserId={user.id}
                   currentUserDisplayName={user.displayName}
                   defaultAnonymous={user.defaultAnonymous}
-                  onToggleLike={onToggleLike}
-                  onReactPost={onReactPost}
+                  onToggleLike={(...args) => { onProfilePost(post); return onToggleLike(...args); }}
+                  onReactPost={(...args) => { onProfilePost(post); return onReactPost?.(...args); }}
                   onOpenDetail={onOpenPostDetail}
                   isFeedPreview={true}
-                  onToggleBookmark={onToggleBookmark}
+                  onToggleBookmark={(...args) => { onProfilePost(post); return onToggleBookmark(...args); }}
                   onShare={onShare}
                   onVotePoll={onVotePoll}
-                  onAddComment={onAddComment}
-                  onAddReply={onAddReply}
+                  onAddComment={(...args) => { onProfilePost(post); return onAddComment(...args); }}
+                  onAddReply={(...args) => { onProfilePost(post); return onAddReply(...args); }}
                   onDeleteComment={onDeleteComment}
-                  onToggleCommentLike={onToggleCommentLike}
+                  onToggleCommentLike={(...args) => { onProfilePost(post); return onToggleCommentLike(...args); }}
                   onReportPost={onReportPost}
                 />
                 {isOwnProfile && (
@@ -867,7 +885,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                     {onDeletePost && (
                       <button
                         type="button"
-                        onClick={() => onDeletePost(post.id)}
+                        onClick={() => onDeletePost(post.id, post)}
                         className="inline-flex items-center gap-1 rounded-full border border-rose-200 bg-rose-50 px-2.5 py-1 text-[11px] font-medium text-rose-700 hover:bg-rose-100 cursor-pointer"
                       >
                         <Trash2 className="h-3 w-3" /> Delete
@@ -875,37 +893,39 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                     )}
                   </div>
                 )}
-              </div>
+              </PostRemovalItem>
             ))
           )}
+          </AnimatePresence>
         </div>
       )}
 
       {isOwnProfile && tab === 'archived' && (
         <div className="space-y-3">
+          <AnimatePresence initial={false} custom={removingPostIds}>
           {archivedPosts.length === 0 ? (
             <div className="rounded-2xl border border-[#E2DFD7] bg-white p-6 text-center text-xs text-[#71717A]">
               No archived posts.
             </div>
           ) : (
             archivedPosts.map((post) => (
-              <div key={post.id} className="space-y-1.5">
+              <PostRemovalItem key={post.id} id={post.id} settling={removingPostIds.size > 0} className="space-y-1.5">
                 <PostCard
                   post={post}
                   currentUserId={user.id}
                   currentUserDisplayName={user.displayName}
                   defaultAnonymous={user.defaultAnonymous}
-                  onToggleLike={onToggleLike}
-                  onReactPost={onReactPost}
+                  onToggleLike={(...args) => { onProfilePost(post); return onToggleLike(...args); }}
+                  onReactPost={(...args) => { onProfilePost(post); return onReactPost?.(...args); }}
                   onOpenDetail={onOpenPostDetail}
                   isFeedPreview={true}
-                  onToggleBookmark={onToggleBookmark}
+                  onToggleBookmark={(...args) => { onProfilePost(post); return onToggleBookmark(...args); }}
                   onShare={onShare}
                   onVotePoll={onVotePoll}
-                  onAddComment={onAddComment}
-                  onAddReply={onAddReply}
+                  onAddComment={(...args) => { onProfilePost(post); return onAddComment(...args); }}
+                  onAddReply={(...args) => { onProfilePost(post); return onAddReply(...args); }}
                   onDeleteComment={onDeleteComment}
-                  onToggleCommentLike={onToggleCommentLike}
+                  onToggleCommentLike={(...args) => { onProfilePost(post); return onToggleCommentLike(...args); }}
                   onReportPost={onReportPost}
                 />
                 <div className="flex justify-end gap-2 px-1">
@@ -921,16 +941,17 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                   {onDeletePost && (
                     <button
                       type="button"
-                      onClick={() => onDeletePost(post.id)}
+                      onClick={() => onDeletePost(post.id, post)}
                       className="inline-flex items-center gap-1 rounded-full border border-rose-200 bg-rose-50 px-2.5 py-1 text-[11px] font-medium text-rose-700 hover:bg-rose-100 cursor-pointer"
                     >
                       <Trash2 className="h-3 w-3" /> Delete
                     </button>
                   )}
                 </div>
-              </div>
+              </PostRemovalItem>
             ))
           )}
+          </AnimatePresence>
         </div>
       )}
 
@@ -948,17 +969,17 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                 currentUserId={user.id}
                 currentUserDisplayName={user.displayName}
                 defaultAnonymous={user.defaultAnonymous}
-                onToggleLike={onToggleLike}
-                onReactPost={onReactPost}
+                onToggleLike={(...args) => { onProfilePost(post); return onToggleLike(...args); }}
+                onReactPost={(...args) => { onProfilePost(post); return onReactPost?.(...args); }}
                 onOpenDetail={onOpenPostDetail}
                 isFeedPreview={true}
-                onToggleBookmark={onToggleBookmark}
+                onToggleBookmark={(...args) => { onProfilePost(post); return onToggleBookmark(...args); }}
                 onShare={onShare}
                 onVotePoll={onVotePoll}
-                onAddComment={onAddComment}
-                onAddReply={onAddReply}
+                onAddComment={(...args) => { onProfilePost(post); return onAddComment(...args); }}
+                onAddReply={(...args) => { onProfilePost(post); return onAddReply(...args); }}
                 onDeleteComment={onDeleteComment}
-                onToggleCommentLike={onToggleCommentLike}
+                onToggleCommentLike={(...args) => { onProfilePost(post); return onToggleCommentLike(...args); }}
                 onReportPost={onReportPost}
               />
             ))

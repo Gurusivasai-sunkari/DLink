@@ -1,15 +1,16 @@
 import logging
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 
 import anyio
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
-from app.database.session import get_db
+from app.database.session import get_db, run_short_db_tx
 from app.integrations.storage.base import StorageNotConfiguredError
 from app.integrations.storage.registry import (
     ALLOWED_MEDIA_RULES,
@@ -36,13 +37,12 @@ from app.models import (
     UserRole,
 )
 from app.security.jwt import AuthPayload
-from app.security.rbac import get_current_user, require_roles
+from app.security.rbac import authenticate_user_in_session, bearer_scheme, get_current_user, require_roles
 from app.services.image_concurrency import image_processing_gate
 from app.services.image_processor import process_image_variants
 from app.services.media_cleanup import (
-    delete_storage_objects_with_retry_state,
+    queue_cleanup, delete_cleanup_keys, reconcile_cleanup, pending_cleanup_plans, perform_cleanup,
     is_asset_still_referenced,
-    retry_pending_deleted_media_cleanup,
 )
 
 logger = logging.getLogger("dlink.media")
@@ -78,25 +78,10 @@ class PresignUploadRequest(BaseModel):
     durationSeconds: float | None = Field(default=None, gt=0)
 
 
-def _delete_asset_objects(storage, asset: MediaAsset) -> None:
-    """Idempotently delete the original object and any generated image variants."""
-    delete_storage_objects_with_retry_state(storage, asset)
-
-
-def _reject_upload(
-    db: Session, storage, asset: MediaAsset, detail: str, *, status_code: int = status.HTTP_400_BAD_REQUEST
-):
-    """Delete the stored object(s), mark the record DELETED (so it no longer counts against the
-    user's quota or lingers as PENDING), and return a client error."""
-    _delete_asset_objects(storage, asset)
-    asset.status = MediaStatus.DELETED
-    db.commit()
-    raise HTTPException(status_code=status_code, detail=detail)
-
-
 @router.post("/presign", status_code=status.HTTP_201_CREATED, dependencies=[Depends(upload_rate_limiter)])
 def request_presigned_upload(
     body: PresignUploadRequest,
+    request: Request,
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -146,8 +131,11 @@ def request_presigned_upload(
         )
 
     settings = get_settings()
-    since_yesterday = datetime.now(timezone.utc) - timedelta(days=1)
+    t_start = time.perf_counter()
+    now = datetime.now(timezone.utc)
+    since_yesterday = now - timedelta(days=1)
 
+    t_quota0 = time.perf_counter()
     daily_count = (
         db.query(func.count(MediaAsset.id))
         .filter(MediaAsset.ownerId == auth.user_id, MediaAsset.createdAt >= since_yesterday)
@@ -162,10 +150,15 @@ def request_presigned_upload(
 
     total_bytes = (
         db.query(func.coalesce(func.sum(MediaAsset.sizeBytes), 0))
-        .filter(MediaAsset.ownerId == auth.user_id, MediaAsset.status != MediaStatus.DELETED)
+        .filter(
+            MediaAsset.ownerId == auth.user_id,
+            MediaAsset.status != MediaStatus.DELETED,
+            or_(MediaAsset.status != MediaStatus.PENDING_UPLOAD, MediaAsset.expiresAt >= now),
+        )
         .scalar()
         or 0
     )
+    quota_ms = round((time.perf_counter() - t_quota0) * 1000.0, 1)
     if int(total_bytes) + body.sizeBytes > settings.media_max_user_bytes:
         raise HTTPException(
             status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
@@ -173,6 +166,7 @@ def request_presigned_upload(
         )
 
     object_key = generate_object_key(body.purpose, auth.user_id, ext)
+    t_sign0 = time.perf_counter()
     try:
         presigned = storage.create_presigned_upload_url(
             object_key=object_key,
@@ -186,7 +180,9 @@ def request_presigned_upload(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Media storage is temporarily unavailable.",
         )
+    sign_ms = round((time.perf_counter() - t_sign0) * 1000.0, 1)
 
+    t_db0 = time.perf_counter()
     asset = MediaAsset(
         ownerId=auth.user_id,
         objectKey=object_key,
@@ -202,6 +198,25 @@ def request_presigned_upload(
     db.add(asset)
     db.commit()
     db.refresh(asset)
+    commit_ms = round((time.perf_counter() - t_db0) * 1000.0, 1)
+    route_ms = round((time.perf_counter() - t_start) * 1000.0, 1)
+    req_started = getattr(request.state, "req_started_monotonic", None)
+    dep_ms = (
+        round(max(0.0, (time.monotonic() - req_started) * 1000.0 - route_ms), 1)
+        if isinstance(req_started, (int, float))
+        else 0.0
+    )
+    total_ms = round(dep_ms + route_ms, 1)
+    if total_ms >= 2000.0:
+        logger.warning(
+            "Slow media presign purpose=%s total_ms=%.1f dep_ms=%.1f quota_ms=%.1f sign_ms=%.1f commit_ms=%.1f",
+            body.purpose,
+            total_ms,
+            dep_ms,
+            quota_ms,
+            sign_ms,
+            commit_ms,
+        )
 
     return {
         "mediaId": asset.id,
@@ -212,13 +227,34 @@ def request_presigned_upload(
     }
 
 
+def _serialize_verified_media(asset: MediaAsset, visibility: str) -> dict:
+    return {
+        "media": {
+            "id": asset.id,
+            "status": asset.status.value,
+            "mediaKind": asset.mediaKind,
+            "durationSeconds": asset.durationSeconds,
+            "publicUrl": asset.publicUrl if visibility == "public" else None,
+            "accessUrl": f"/api/media/{asset.id}/access" if visibility == "private" else None,
+            "objectKey": asset.objectKey,
+            "variants": (
+                {"width": asset.variantsJson.get("width"), "height": asset.variantsJson.get("height")}
+                if visibility == "private" and isinstance(asset.variantsJson, dict)
+                else asset.variantsJson
+            ),
+        }
+    }
+
+
 @router.post("/{media_id}/complete", dependencies=[Depends(complete_rate_limiter)])
 async def complete_media_upload(
     media_id: str,
-    auth: AuthPayload = Depends(get_current_user),
-    db: Session = Depends(get_db),
+    request: Request,
+    creds=Depends(bearer_scheme),
 ):
-    def _prepare_completion():
+    # PHASE 1: Short authorization transaction (releases DB connection + admission immediately)
+    def _phase1_load(db: Session):
+        auth = authenticate_user_in_session(request, creds, db)
         asset = db.query(MediaAsset).filter(MediaAsset.id == media_id).first()
         # Someone else's upload looks exactly like a missing one (404, not 403), so media ids
         # cannot be probed.
@@ -230,76 +266,106 @@ async def complete_media_upload(
 
         visibility = visibility_for_purpose(asset.purpose)
         if asset.status == MediaStatus.VERIFIED:
-            return (
-                {
-                    "media": {
-                        "id": asset.id,
-                        "status": asset.status.value,
-                        "publicUrl": asset.publicUrl if visibility == "public" else None,
-                        "accessUrl": f"/api/media/{asset.id}/access" if visibility == "private" else None,
-                        "objectKey": asset.objectKey,
-                        "variants": (
-                            {"width": asset.variantsJson.get("width"), "height": asset.variantsJson.get("height")}
-                            if visibility == "private" and isinstance(asset.variantsJson, dict)
-                            else asset.variantsJson
-                        ),
-                    }
-                },
-                None,
-            )
+            return (_serialize_verified_media(asset, visibility), None)
 
         expires_at = asset.expiresAt
         if expires_at.tzinfo is None:
             expires_at = expires_at.replace(tzinfo=timezone.utc)
-        if expires_at < datetime.now(timezone.utc):
-            raise HTTPException(
-                status_code=status.HTTP_410_GONE,
-                detail="Upload URL has expired. Request a new upload URL.",
-            )
+        return (
+            None,
+            {
+                "id": asset.id,
+                "objectKey": asset.objectKey,
+                "mimeType": asset.mimeType,
+                "purpose": asset.purpose,
+                "expired": expires_at < datetime.now(timezone.utc),
+                "visibility": visibility,
+            },
+        )
 
-        storage = get_media_storage(visibility)
-        try:
-            meta = storage.get_metadata(asset.objectKey)
-        except StorageNotConfiguredError:
-            logger.exception("Storage not configured while reading object metadata")
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="Media storage is temporarily unavailable.",
-            )
-
-        if meta is None:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Uploaded object not found in storage.",
-            )
-
-        rule = ALLOWED_MEDIA_RULES.get(asset.mimeType)
-        max_bytes = int(rule["max_bytes"]) if rule else 0  # type: ignore[arg-type]
-        if rule is None or meta.content_length <= 0 or meta.content_length > max_bytes:
-            _reject_upload(db, storage, asset, "Uploaded file size is invalid.")
-
-        if not validate_magic_bytes(meta.header_bytes, asset.mimeType):
-            _reject_upload(
-                db, storage, asset, "Uploaded file content does not match the declared MIME type."
-            )
-
-        return (None, (asset, visibility, storage, max_bytes, meta.content_length))
-
-    early_response, prepared = await anyio.to_thread.run_sync(_prepare_completion)
+    early_response, meta_info = await run_short_db_tx(_phase1_load, app=request.app)
     if early_response is not None:
         return early_response
-    assert prepared is not None
-    asset, visibility, storage, max_bytes, content_length = prepared
+    assert meta_info is not None
+
+    object_key: str = meta_info["objectKey"]
+    mime_type: str = meta_info["mimeType"]
+    visibility: str = meta_info["visibility"]
+
+    # PHASE 2: External storage & image processing WITHOUT a checked-out DB connection or semaphore
+    storage = get_media_storage(visibility)
+
+    async def cleanup_committed(plan):
+        if plan is not None:
+            failed = await anyio.to_thread.run_sync(delete_cleanup_keys, storage, plan)
+            await run_short_db_tx(lambda db: reconcile_cleanup(db, plan, failed), app=request.app)
+
+    async def _reject_outside_tx(
+        detail: str, *, status_code: int = status.HTTP_400_BAD_REQUEST, variants_started: bool = False,
+    ):
+        def mark_rejected(db: Session):
+            auth = authenticate_user_in_session(request, creds, db)
+            row = (db.query(MediaAsset).filter(MediaAsset.id == media_id)
+                   .populate_existing().with_for_update().first())
+            if row is None or row.ownerId != auth.user_id:
+                raise HTTPException(status_code=404, detail="Media upload record not found.")
+            if row.status == MediaStatus.DELETED:
+                # A failed processor may have uploaded a variant after a concurrent
+                # deletion completed. Requeue under the terminal row lock.
+                plan = queue_cleanup(row) if variants_started else None
+                db.commit()
+                return "deleted", plan
+            if row.status == MediaStatus.VERIFIED:
+                return "verified", _serialize_verified_media(row, visibility)
+            if is_asset_still_referenced(db, row):
+                return "rejected", None
+            plan = queue_cleanup(row)
+            db.commit()
+            return "rejected", plan
+
+        state, payload = await run_short_db_tx(mark_rejected, app=request.app)
+        if state == "verified":
+            return payload
+        await cleanup_committed(payload)
+        if state == "deleted":
+            raise HTTPException(status_code=404, detail="Media upload record not found.")
+        raise HTTPException(status_code=status_code, detail=detail)
+
+    if meta_info["expired"]:
+        return await _reject_outside_tx("Upload URL has expired. Request a new upload URL.", status_code=410)
+
+    try:
+        obj_meta = await anyio.to_thread.run_sync(storage.get_metadata, object_key)
+    except StorageNotConfiguredError:
+        logger.exception("Storage not configured while reading object metadata")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Media storage is temporarily unavailable.",
+        )
+
+    if obj_meta is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Uploaded object not found in storage.",
+        )
+
+    rule = ALLOWED_MEDIA_RULES.get(mime_type)
+    max_bytes = int(rule["max_bytes"]) if rule else 0  # type: ignore[arg-type]
+    if rule is None or obj_meta.content_length <= 0 or obj_meta.content_length > max_bytes:
+        return await _reject_outside_tx("Uploaded file size is invalid.")
+
+    if not validate_magic_bytes(obj_meta.header_bytes, mime_type):
+        return await _reject_outside_tx("Uploaded file content does not match the declared MIME type.")
 
     variants_json = None
-    if asset.mimeType.startswith("image/"):
+    if mime_type.startswith("image/"):
         async with image_processing_gate.acquire():
             try:
                 def _process_sync():
-                    raw_bytes = storage.download_bytes(asset.objectKey, max_bytes)
+                    raw_bytes = storage.download_bytes(object_key, max_bytes)
                     try:
                         return process_image_variants(
-                            raw_bytes, asset.objectKey, visibility=visibility
+                            raw_bytes, object_key, visibility=visibility
                         )
                     finally:
                         del raw_bytes
@@ -323,41 +389,67 @@ async def complete_media_upload(
                     }
             except Exception:
                 # Never echo library/exception text to the client (paths, library versions, etc.).
-                logger.exception("Image processing failed for %s", asset.objectKey)
-                await anyio.to_thread.run_sync(
-                    _reject_upload,
-                    db,
-                    storage,
-                    asset,
-                    "Image could not be processed. It may be corrupted or too large.",
+                logger.exception("Image processing failed for %s", object_key)
+                return await _reject_outside_tx(
+                    "Image could not be processed. It may be corrupted or too large.", variants_started=True,
                 )
 
-    def _finalize_completion():
-        public_url = storage.generate_access_url(asset.objectKey, 3600) if visibility == "public" else None
+    public_url = (
+        await anyio.to_thread.run_sync(storage.generate_access_url, object_key, 3600)
+        if visibility == "public"
+        else None
+    )
+
+    # PHASE 3: Short finalization transaction with row lock & race validation
+    def _phase3_finalize(db: Session):
+        auth = authenticate_user_in_session(request, creds, db)
+        asset = (
+            db.query(MediaAsset)
+            .filter(MediaAsset.id == media_id)
+            .with_for_update()
+            .first()
+        )
+        if asset is None or asset.ownerId != auth.user_id:
+            return ("deleted", None)
+        if asset.status == MediaStatus.DELETED:
+            plan = queue_cleanup(asset) if variants_json else None
+            db.commit()
+            return ("deleted", plan)
+
+        if asset.status == MediaStatus.VERIFIED:
+            # Competing completion already won; return idempotently without overwriting.
+            return ("ok", _serialize_verified_media(asset, visibility))
+
+        expires_at = asset.expiresAt
+        if expires_at.tzinfo is None:
+            expires_at = expires_at.replace(tzinfo=timezone.utc)
+        if expires_at < datetime.now(timezone.utc):
+            plan = None if is_asset_still_referenced(db, asset) else queue_cleanup(asset)
+            db.commit()
+            return ("expired", plan)
+
         asset.status = MediaStatus.VERIFIED
-        asset.sizeBytes = content_length
+        asset.sizeBytes = obj_meta.content_length
         asset.publicUrl = public_url
         asset.variantsJson = variants_json
         db.commit()
         db.refresh(asset)
-        return {
-            "media": {
-                "id": asset.id,
-                "status": asset.status.value,
-                "mediaKind": asset.mediaKind,
-                "durationSeconds": asset.durationSeconds,
-                "publicUrl": asset.publicUrl if visibility == "public" else None,
-                "accessUrl": f"/api/media/{asset.id}/access" if visibility == "private" else None,
-                "objectKey": asset.objectKey,
-                "variants": (
-                    {"width": variants_json.get("width"), "height": variants_json.get("height")}
-                    if visibility == "private" and isinstance(variants_json, dict)
-                    else asset.variantsJson
-                ),
-            }
-        }
+        return ("ok", _serialize_verified_media(asset, visibility))
 
-    return await anyio.to_thread.run_sync(_finalize_completion)
+    outcome, payload = await run_short_db_tx(_phase3_finalize, app=request.app)
+    if outcome == "deleted":
+        await cleanup_committed(payload)
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Media upload record not found.",
+        )
+    if outcome == "expired":
+        await cleanup_committed(payload)
+        raise HTTPException(
+            status_code=status.HTTP_410_GONE,
+            detail="Upload URL has expired. Request a new upload URL.",
+        )
+    return payload
 
 
 @router.get("/{media_id}/access")
@@ -492,7 +584,7 @@ def delete_media(
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    asset = db.query(MediaAsset).filter(MediaAsset.id == media_id).first()
+    asset = db.query(MediaAsset).filter(MediaAsset.id == media_id).populate_existing().with_for_update().first()
     if asset is None or asset.status == MediaStatus.DELETED:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Media asset not found.")
 
@@ -501,15 +593,7 @@ def delete_media(
         # Students and community moderators must not learn that someone else's asset exists.
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Media asset not found.")
 
-    try:
-        visibility = visibility_for_purpose(asset.purpose)
-    except ValueError:
-        visibility = "public"
-    storage = get_media_storage(visibility)
-    if storage.is_configured():
-        _delete_asset_objects(storage, asset)
-
-    asset.status = MediaStatus.DELETED
+    plan = queue_cleanup(asset)
     if not is_owner:
         db.add(
             AuditLog(
@@ -520,6 +604,7 @@ def delete_media(
             )
         )
     db.commit()
+    perform_cleanup(db, [plan], get_media_storage)
     return {"ok": True}
 
 
@@ -528,27 +613,21 @@ def delete_media(
     dependencies=[Depends(require_roles(UserRole.ADMIN, UserRole.SUPER_ADMIN))],
 )
 def cleanup_expired_media(db: Session = Depends(get_db)):
+    retries = pending_cleanup_plans(db)
     expired = (
         db.query(MediaAsset)
         .filter(
             MediaAsset.status == MediaStatus.PENDING_UPLOAD,
             MediaAsset.expiresAt < datetime.now(timezone.utc),
         )
+        .order_by(MediaAsset.id.asc())
+        .with_for_update(skip_locked=True)
         .limit(200)
         .all()
     )
 
-    cleaned = 0
-    for item in expired:
-        try:
-            visibility = visibility_for_purpose(item.purpose)
-        except ValueError:
-            visibility = "public"
-        storage = get_media_storage(visibility)
-        if storage.is_configured():
-            _delete_asset_objects(storage, item)
-        item.status = MediaStatus.DELETED
-        cleaned += 1
+    plans = [queue_cleanup(item) for item in expired if not is_asset_still_referenced(db, item)]
+    cleaned = len(plans)
 
     orphan_cutoff = datetime.now(timezone.utc) - timedelta(hours=24)
     unattached_verified = (
@@ -557,28 +636,18 @@ def cleanup_expired_media(db: Session = Depends(get_db)):
             MediaAsset.status == MediaStatus.VERIFIED,
             MediaAsset.createdAt < orphan_cutoff,
         )
+        .order_by(MediaAsset.id.asc())
+        .with_for_update(skip_locked=True)
         .limit(200)
         .all()
     )
-    orphans_cleaned = 0
     for item in unattached_verified:
-        if is_asset_still_referenced(db, item):
-            continue
-        try:
-            visibility = visibility_for_purpose(item.purpose)
-        except ValueError:
-            visibility = "public"
-        storage = get_media_storage(visibility)
-        if storage.is_configured():
-            _delete_asset_objects(storage, item)
-        item.status = MediaStatus.DELETED
-        orphans_cleaned += 1
-
-    retry_stats = retry_pending_deleted_media_cleanup(db)
+        if not is_asset_still_referenced(db, item):
+            plans.append(queue_cleanup(item))
     db.commit()
+    perform_cleanup(db, plans, get_media_storage)
+    succeeded = perform_cleanup(db, retries, get_media_storage)
     return {
-        "cleaned": cleaned,
-        "orphansCleaned": orphans_cleaned,
-        "retried": retry_stats["retried"],
-        "retriedSucceeded": retry_stats["succeeded"],
+        "cleaned": cleaned, "orphansCleaned": len(plans) - cleaned,
+        "retried": len(retries), "retriedSucceeded": succeeded,
     }

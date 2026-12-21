@@ -2,6 +2,7 @@ import { sessionBoundary } from './sessionBoundary';
 
 export function createResourceAccess() {
   const revoked = new Set<string>();
+  let revision = 0;
   const versions = new Map<string, number>();
   function captureVersion(id: string) {
     const { signal } = sessionBoundary.capture();
@@ -9,17 +10,25 @@ export function createResourceAccess() {
     return () => !signal.aborted && versions.get(id) === version;
   }
   return {
+    revision: () => revision,
     allows(id: string) { return !revoked.has(id); },
+    version(id: string) { return versions.get(id) ?? 0; },
     captureVersion,
     capture(id: string) {
       const ownsVersion = captureVersion(id);
       return () => ownsVersion() && !revoked.has(id);
     },
     deny(id: string) {
+      revision += 1;
       revoked.add(id);
       versions.set(id, (versions.get(id) ?? 0) + 1);
     },
-    allow(id: string) { revoked.delete(id); },
+    allow(id: string, renew = false) {
+      if (revoked.delete(id) || renew) {
+        revision += 1;
+        versions.set(id, (versions.get(id) ?? 0) + 1);
+      }
+    },
   };
 }
 

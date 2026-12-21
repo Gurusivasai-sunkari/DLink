@@ -69,6 +69,16 @@ class MediaStorageProvider(ABC):
     @abstractmethod
     def delete(self, object_key: str) -> None: ...
 
+    def delete_many(self, object_keys: list[str]) -> list[str]:
+        """Delete multiple keys and return the list of keys that failed to delete."""
+        failed: list[str] = []
+        for key in dict.fromkeys(object_keys):
+            try:
+                self.delete(key)
+            except Exception:
+                failed.append(key)
+        return failed
+
     @abstractmethod
     def generate_access_url(self, object_key: str, expires_in_seconds: int = 3600) -> str: ...
 

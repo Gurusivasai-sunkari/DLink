@@ -1,3 +1,5 @@
+import hashlib
+import threading
 from datetime import datetime, timedelta, timezone
 
 import boto3
@@ -12,6 +14,31 @@ from app.integrations.storage.base import (
     StorageNotConfiguredError,
     StorageObjectMetadata,
 )
+
+_MAX_CACHED_S3_CLIENTS = 8
+_CLIENT_CACHE_LOCK = threading.Lock()
+_S3_CLIENT_CACHE: dict[tuple[str, str, str, str, str], object] = {}
+_S3_CLIENT_INIT_COUNT = 0
+
+
+def close_s3_clients() -> None:
+    """Close and clear all process-local cached S3 clients (e.g. on app shutdown or test reset)."""
+    with _CLIENT_CACHE_LOCK:
+        clients = list(_S3_CLIENT_CACHE.values())
+        _S3_CLIENT_CACHE.clear()
+    for client in clients:
+        close_fn = getattr(client, "close", None)
+        if callable(close_fn):
+            try:
+                close_fn()
+            except Exception:
+                pass
+
+
+def get_s3_client_init_count() -> int:
+    """Return total S3 client constructions in this process (for diagnostics/tests)."""
+    with _CLIENT_CACHE_LOCK:
+        return _S3_CLIENT_INIT_COUNT
 
 
 class S3CompatibleStorageProvider(MediaStorageProvider):
@@ -47,6 +74,7 @@ class S3CompatibleStorageProvider(MediaStorageProvider):
         )
 
     def _client_and_bucket(self):
+        global _S3_CLIENT_INIT_COUNT
         s = get_settings()
         bucket = self._resolve_bucket_name()
         if not self.is_configured() or not bucket:
@@ -54,14 +82,42 @@ class S3CompatibleStorageProvider(MediaStorageProvider):
                 f"Media storage provider ({self.visibility}) is not configured "
                 "(set MEDIA_STORAGE_PROVIDER=s3_compatible and S3_* env vars)."
             )
-        client = boto3.client(
-            "s3",
-            endpoint_url=s.s3_endpoint_url.strip() or None,
-            region_name=s.s3_region.strip() or "auto",
-            aws_access_key_id=s.s3_access_key_id.strip(),
-            aws_secret_access_key=s.s3_secret_access_key.strip(),
-            config=Config(signature_version="s3v4"),
-        )
+        endpoint_url = s.s3_endpoint_url.strip() or ""
+        region_name = s.s3_region.strip() or "auto"
+        access_key = s.s3_access_key_id.strip()
+        secret_key = s.s3_secret_access_key.strip()
+        cred_digest = hashlib.sha256(f"{access_key}:{secret_key}".encode("utf-8")).hexdigest()
+        cache_key = (self.visibility, endpoint_url, region_name, bucket, cred_digest)
+
+        with _CLIENT_CACHE_LOCK:
+            client = _S3_CLIENT_CACHE.get(cache_key)
+            if client is None:
+                if len(_S3_CLIENT_CACHE) >= _MAX_CACHED_S3_CLIENTS:
+                    oldest_key = next(iter(_S3_CLIENT_CACHE))
+                    old_client = _S3_CLIENT_CACHE.pop(oldest_key)
+                    close_fn = getattr(old_client, "close", None)
+                    if callable(close_fn):
+                        try:
+                            close_fn()
+                        except Exception:
+                            pass
+                session = boto3.session.Session()
+                client = session.client(
+                    "s3",
+                    endpoint_url=endpoint_url or None,
+                    region_name=region_name,
+                    aws_access_key_id=access_key,
+                    aws_secret_access_key=secret_key,
+                    config=Config(
+                        signature_version="s3v4",
+                        max_pool_connections=32,
+                        connect_timeout=5,
+                        read_timeout=15,
+                    ),
+                )
+                _S3_CLIENT_CACHE[cache_key] = client
+                _S3_CLIENT_INIT_COUNT += 1
+
         public_url = s.s3_public_url.strip().rstrip("/") if self.visibility == "public" else ""
         return client, bucket, public_url
 
@@ -146,6 +202,27 @@ class S3CompatibleStorageProvider(MediaStorageProvider):
     def delete(self, object_key: str) -> None:
         client, bucket, _ = self._client_and_bucket()
         client.delete_object(Bucket=bucket, Key=object_key)
+
+    def delete_many(self, object_keys: list[str]) -> list[str]:
+        unique_keys = [k for k in dict.fromkeys(object_keys) if k]
+        if not unique_keys:
+            return []
+        client, bucket, _ = self._client_and_bucket()
+        failed: list[str] = []
+        for i in range(0, len(unique_keys), 1000):
+            chunk = unique_keys[i : i + 1000]
+            try:
+                resp = client.delete_objects(
+                    Bucket=bucket,
+                    Delete={"Objects": [{"Key": k} for k in chunk], "Quiet": False},
+                )
+                for err in resp.get("Errors", []) or []:
+                    k = err.get("Key")
+                    if isinstance(k, str) and k:
+                        failed.append(k)
+            except Exception:
+                failed.extend(chunk)
+        return failed
 
     def generate_access_url(self, object_key: str, expires_in_seconds: int = 3600) -> str:
         client, bucket, public_url = self._client_and_bucket()

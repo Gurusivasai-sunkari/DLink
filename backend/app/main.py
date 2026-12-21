@@ -25,6 +25,7 @@ from app.integrations.realtime.socketio_server import (
 )
 from app.integrations.redis_client import check_redis_readiness, close_redis_clients
 from app.integrations.storage.registry import get_media_storage
+from app.integrations.storage.s3_compatible import close_s3_clients
 from app.services.bootstrap import ensure_super_admin_bootstrap
 
 logger = logging.getLogger("dlink")
@@ -61,6 +62,7 @@ async def lifespan(app_instance: FastAPI):
             await asyncio.wait_for(close_redis_clients(), timeout=2.0)
         except Exception:
             pass
+        close_s3_clients()
         set_socketio_event_loop(None)
         reset_engine_cache()
 
@@ -83,6 +85,7 @@ def create_fastapi_app() -> FastAPI:
     @app.middleware("http")
     async def security_and_logging_middleware(request: Request, call_next):
         started = time.monotonic()
+        request.state.req_started_monotonic = started
         runtime_metrics.inc_in_flight()
         try:
             response = await call_next(request)
@@ -171,7 +174,16 @@ def create_fastapi_app() -> FastAPI:
         )
 
     @app.exception_handler(OperationalError)
-    async def operational_exception_handler(_req: Request, _exc: OperationalError):
+    async def operational_exception_handler(req: Request, exc: OperationalError):
+        orig = getattr(exc, "orig", None)
+        sqlstate = getattr(orig, "sqlstate", None) or getattr(orig, "pgcode", None)
+        logger.warning(
+            "Database OperationalError on %s %s (orig=%s sqlstate=%s)",
+            req.method,
+            req.url.path,
+            type(orig).__name__ if orig is not None else "unknown",
+            sqlstate or "none",
+        )
         return JSONResponse(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             content={"error": "Database is currently unreachable."},

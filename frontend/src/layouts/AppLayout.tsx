@@ -1,5 +1,5 @@
 import { readSessionCollection } from '../services/sessionStoragePolicy';
-import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
+import React, { createContext, useContext, useCallback, useEffect, useRef, useState } from 'react';
 import { motion, useReducedMotion } from 'framer-motion';
 import {
   Bell,
@@ -47,6 +47,8 @@ interface AppLayoutProps {
   savedCount: number;
   searchQuery?: string;
   onSearchChange?: (query: string) => void;
+  onSearchSubmit?: (query: string) => void;
+  onSearchOpenChange?: (open: boolean) => void;
   isAuthenticated?: boolean;
   isDemoMode?: boolean;
   onGoogleSignIn?: (idToken: string) => Promise<void> | void;
@@ -118,6 +120,8 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
   savedCount,
   searchQuery = '',
   onSearchChange,
+  onSearchSubmit,
+  onSearchOpenChange,
   isAuthenticated = false,
   isDemoMode = false,
   onGoogleSignIn,
@@ -130,6 +134,13 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
   const prefersReducedMotion = useReducedMotion();
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [searchExpanded, setSearchExpanded] = useState(false);
+  const searchOpenRef = useRef(false);
+  const handleSearchOpenChange = useCallback((open: boolean) => {
+    setSearchExpanded(open);
+    if (searchOpenRef.current === open) return;
+    searchOpenRef.current = open;
+    onSearchOpenChange?.(open);
+  }, [onSearchOpenChange]);
   const [isDesktop, setIsDesktop] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 768 : false
   );
@@ -246,7 +257,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
                 width={isDesktop ? 260 : 168}
                 gap={8}
                 value={searchQuery}
-                onOpenChange={setSearchExpanded}
+                onOpenChange={handleSearchOpenChange}
                 onValueChange={(val) => {
                   onSearchChange?.(val);
                   if (
@@ -260,6 +271,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
                 }}
                 onSubmit={(val) => {
                   onSearchChange?.(val);
+                  onSearchSubmit?.(val);
                   if (
                     activeSection !== 'communities' &&
                     activeSection !== 'study-hub'

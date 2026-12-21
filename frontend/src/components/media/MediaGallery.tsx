@@ -1,6 +1,6 @@
-import React, { useState } from 'react';
+import React, { useRef } from 'react';
 import { PrivateMediaImage } from '../PrivateMediaImage';
-import { MediaLightbox } from './MediaLightbox';
+import { captureThumbnail, imageViewer, type ViewerSource } from './imageViewerState';
 import type { MediaAttachmentItem } from '../../types';
 
 interface MediaGalleryProps {
@@ -11,6 +11,8 @@ interface MediaGalleryProps {
   chatPreview?: boolean;
   isDetail?: boolean;
   disableLightbox?: boolean;
+  interactive?: boolean;
+  viewerSource?: ViewerSource;
 }
 
 export const MediaGallery: React.FC<MediaGalleryProps> = ({
@@ -21,33 +23,58 @@ export const MediaGallery: React.FC<MediaGalleryProps> = ({
   chatPreview = false,
   isDetail: _isDetail = false,
   disableLightbox = false,
+  interactive = !disableLightbox,
+  viewerSource,
 }) => {
-  const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
+  const gallery = useRef<HTMLDivElement>(null);
 
   const items: {
+    id: string;
     url: string;
     origUrl: string;
     variant: 'feed' | 'thumb' | 'original';
     width?: number | null;
     height?: number | null;
+    kind?: MediaAttachmentItem['kind'];
   }[] =
     attachments && attachments.length > 0
       ? attachments
           .filter((a) => a.kind !== 'document' && (a.url || a.originalUrl))
           .slice(0, 4)
           .map((a) => ({
+            id: a.mediaId || a.id,
             url: a.url || a.originalUrl || '',
             origUrl: a.originalUrl || a.url || '',
             variant: 'feed' as const,
             width: a.width,
             height: a.height,
+            kind: a.kind,
           }))
       : (imageUrls || [])
           .filter(Boolean)
           .slice(0, 4)
-          .map((u) => ({ url: u, origUrl: u, variant: 'feed' as const }));
+          .map((u, index) => ({ id: String(index), url: u, origUrl: u, variant: 'feed' as const }));
 
   if (items.length === 0) return null;
+
+  const viewerItems = items.filter((item) => item.kind !== 'video' && item.kind !== 'document');
+  const open = (item: typeof items[number], trigger: HTMLElement, keyboard: boolean) => {
+    const index = viewerItems.indexOf(item);
+    if (index < 0) return;
+    const wrapper = gallery.current;
+    imageViewer.open(viewerItems.map((entry) => ({
+      id: entry.id, preview: entry.url, original: entry.origUrl, width: entry.width, height: entry.height,
+      thumbnail: () => {
+        const tile = Array.from(wrapper?.querySelectorAll<HTMLElement>('[data-image-viewer-tile]') ?? [])
+          .find((element) => element.dataset.imageViewerTile === entry.id &&
+            element.dataset.imageViewerSource === entry.url);
+        return captureThumbnail(tile?.querySelector('img'));
+      },
+    })), index, trigger, keyboard, viewerSource);
+  };
+  const openImage = (item: typeof items[number]) => interactive && viewerItems.includes(item)
+    ? (trigger: HTMLImageElement, keyboard: boolean) => open(item, trigger, keyboard)
+    : undefined;
 
   const containerWidth = chatPreview
     ? 'w-full max-w-[200px] sm:max-w-[220px]'
@@ -56,7 +83,7 @@ export const MediaGallery: React.FC<MediaGalleryProps> = ({
       : 'w-full';
 
   const renderTile = (
-    item: { url: string; origUrl: string; variant: 'feed' | 'thumb' | 'original' },
+    item: typeof items[number],
     idx: number,
     heightClass: string
   ) => {
@@ -64,6 +91,7 @@ export const MediaGallery: React.FC<MediaGalleryProps> = ({
       return (
         <div
           key={`${item.url}-${idx}`}
+          data-image-viewer-tile={item.id} data-image-viewer-source={item.url}
           className={`flex items-center justify-center overflow-hidden bg-neutral-100/90 dark:bg-neutral-900/60 ${heightClass}`}
         >
           <PrivateMediaImage
@@ -71,6 +99,7 @@ export const MediaGallery: React.FC<MediaGalleryProps> = ({
             alt={`${altPrefix} ${idx + 1}`}
             variant={item.variant}
             onClick={(e) => e.stopPropagation()}
+            onOpen={openImage(item)}
             className="max-h-full max-w-full w-auto h-auto object-contain"
           />
         </div>
@@ -80,9 +109,11 @@ export const MediaGallery: React.FC<MediaGalleryProps> = ({
       <button
         key={`${item.url}-${idx}`}
         type="button"
+        data-image-viewer-tile={item.id} data-image-viewer-source={item.url}
+        aria-haspopup={interactive && viewerItems.includes(item) ? "dialog" : undefined}
         onClick={(e) => {
           e.stopPropagation();
-          setLightboxIndex(idx);
+          if (interactive) open(item, e.currentTarget, e.detail === 0);
         }}
         className={`group relative overflow-hidden rounded-xl border border-black/[0.08] dark:border-white/10 bg-black/[0.03] dark:bg-white/[0.04] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#526457] cursor-pointer ${heightClass}`}
       >
@@ -109,24 +140,26 @@ export const MediaGallery: React.FC<MediaGalleryProps> = ({
 
   return (
     <>
-      <div className={`${containerWidth} mt-2.5`}>
+      <div ref={gallery} className={`${containerWidth} mt-2.5`}>
         {items.length === 1 && (
           <div className="flex w-full justify-center">
-            <div className={singleFrameClass}>
+            <div className={singleFrameClass} data-image-viewer-tile={singleItem.id} data-image-viewer-source={singleItem.url}>
               {disableLightbox ? (
                 <PrivateMediaImage
                   src={singleItem.url}
                   alt={`${altPrefix} 1`}
                   variant="feed"
                   onClick={(e) => e.stopPropagation()}
+                  onOpen={openImage(singleItem)}
                   className={`block ${singleMaxHeightClass} w-auto max-w-full object-cover`}
                 />
               ) : (
                 <button
                   type="button"
+                  aria-haspopup={interactive && viewerItems.includes(singleItem) ? "dialog" : undefined}
                   onClick={(e) => {
                     e.stopPropagation();
-                    setLightboxIndex(0);
+                    if (interactive) open(singleItem, e.currentTarget, e.detail === 0);
                   }}
                   className="block focus:outline-none focus-visible:ring-2 focus-visible:ring-[#526457] cursor-pointer"
                 >
@@ -189,16 +222,6 @@ export const MediaGallery: React.FC<MediaGalleryProps> = ({
         )}
       </div>
 
-      {!disableLightbox && lightboxIndex !== null && (
-        <MediaLightbox
-          images={items.map((it, idx) => ({
-            url: it.origUrl,
-            alt: `${altPrefix} ${idx + 1}`,
-          }))}
-          initialIndex={lightboxIndex}
-          onClose={() => setLightboxIndex(null)}
-        />
-      )}
     </>
   );
 };

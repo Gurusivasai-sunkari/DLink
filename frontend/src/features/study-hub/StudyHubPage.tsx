@@ -1,4 +1,8 @@
-import React, { useMemo, useState } from 'react';
+import { MediaGallery } from '../../components/media/MediaGallery';
+import { accountStorageKey } from '../../services/sessionStoragePolicy';
+import { sessionBoundary } from '../../services/sessionBoundary';
+import { createMutationLocks, clearSubmittedDraft } from '../../services/mutationOwnership';
+import React, { useMemo, useRef, useState } from 'react';
 import { motion, useReducedMotion } from 'framer-motion';
 import {
   ArrowBigUp,
@@ -130,8 +134,8 @@ interface StudyHubPageProps {
   initialTab?: string;
   doubts: StudyDoubt[];
   notes?: StudyNote[];
-  onAddDoubt: (doubt: StudyDoubt) => void;
-  onAddDoubtAnswer: (doubtId: string, content: string, isAnonymous: boolean) => void;
+  onAddDoubt: (doubt: StudyDoubt) => Promise<string | undefined>;
+  onAddDoubtAnswer: (doubtId: string, content: string, isAnonymous: boolean) => Promise<boolean>;
   onUpvoteAnswer: (doubtId: string, answerId: string) => void;
   onMarkUsefulAnswer: (doubtId: string, answerId: string) => void;
   onToggleDoubtSolved: (doubtId: string) => void;
@@ -184,6 +188,7 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
   const [expFilter, setExpFilter] = useState<'All' | StudyExperienceCategory>('All');
   const [expModalOpen, setExpModalOpen] = useState(false);
   const [expCategory, setExpCategory] = useState<StudyExperienceCategory>('Exam Prep');
+  const [experienceError, setExperienceError] = useState<string | null>(null);
   const [expTitle, setExpTitle] = useState('');
   const [expCourse, setExpCourse] = useState('');
   const [expContent, setExpContent] = useState('');
@@ -260,7 +265,7 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
     e.preventDefault();
     if (!expTitle.trim() || !expContent.trim()) return;
     const newExp: StudyExperience = {
-      id: `exp-${Date.now()}`,
+      id: crypto.randomUUID(),
       category: expCategory,
       title: expTitle.trim(),
       courseOrTopic: expCourse.trim() || undefined,
@@ -285,7 +290,17 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
       likes: 1,
       likedByMe: true,
     };
-    setExperiences((prev) => [newExp, ...prev]);
+    const owner = sessionBoundary.capture();
+    const key = accountStorageKey('study-experiences', owner.viewer);
+    const next = [newExp, ...experiences];
+    try {
+      if (key) window.localStorage.setItem(key, JSON.stringify(next));
+    } catch {
+      setExperienceError('Could not save your experience. Your draft is still here.');
+      return;
+    }
+    setExperienceError(null);
+    setExperiences(next);
     setExpTitle('');
     setExpCourse('');
     setExpContent('');
@@ -306,7 +321,32 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
     );
   };
 
-  const handleAskSubmit = (e: React.FormEvent) => {
+  const [draftLocks] = useState(createMutationLocks);
+  const [postingDoubt, setPostingDoubt] = useState(false);
+  const [answerPending, setAnswerPending] = useState<ReadonlySet<string>>(() => new Set());
+  const doubtDraft = useRef({ doubtTitle, doubtDetails, doubtTagsInput, doubtAnon });
+  doubtDraft.current = { doubtTitle, doubtDetails, doubtTagsInput, doubtAnon };
+  const askInstance = useRef(0);
+
+  const submitAnswer = async (event: React.FormEvent, id: string) => {
+    event.preventDefault();
+    const submitted = answerInputs[id] ?? '';
+    if (!submitted.trim()) return;
+    const op = draftLocks.begin(id);
+    if (!op) return;
+    setAnswerPending((prev) => new Set(prev).add(id));
+    try {
+      const ok = await onAddDoubtAnswer(id, submitted.trim(), answerAnon);
+      if (ok && op.owns()) setAnswerInputs((prev) => ({
+        ...prev, [id]: clearSubmittedDraft(prev[id], submitted, ''),
+      }));
+    } finally {
+      if (op.owns()) setAnswerPending((prev) => new Set([...prev].filter((key) => key !== id)));
+      op.release();
+    }
+  };
+
+  const handleAskSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!doubtTitle.trim() || !doubtDetails.trim()) return;
     const parsedTags = doubtTagsInput
@@ -345,12 +385,25 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
       solved: false,
       answers: [],
     };
-    onAddDoubt(newDoubt);
-    setExpandedDoubtId(newDoubt.id);
-    setDoubtTitle('');
-    setDoubtDetails('');
-    setDoubtTagsInput('');
-    setAskModalOpen(false);
+    const op = draftLocks.begin('ask');
+    if (!op) return;
+    const instance = askInstance.current;
+    setPostingDoubt(true);
+    try {
+      const id = await onAddDoubt(newDoubt);
+      if (!id || !op.owns() || instance !== askInstance.current) return;
+      const current = doubtDraft.current;
+      if (current.doubtTitle !== doubtTitle || current.doubtDetails !== doubtDetails ||
+          current.doubtTagsInput !== doubtTagsInput || current.doubtAnon !== doubtAnon) return;
+      setExpandedDoubtId(id);
+      setDoubtTitle('');
+      setDoubtDetails('');
+      setDoubtTagsInput('');
+      setAskModalOpen(false);
+    } finally {
+      if (op.owns()) setPostingDoubt(false);
+      op.release();
+    }
   };
 
   const prefersReducedMotion = useReducedMotion();
@@ -731,6 +784,12 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
                     </p>
                   </button>
 
+                  {doubt.attachments?.some((item) => item.kind === 'image') && (
+                    <MediaGallery attachments={doubt.attachments.filter((item) => item.kind === 'image')}
+                      disableLightbox interactive altPrefix="Study attachment"
+                      viewerSource={{ studyId: doubt.id }} />
+                  )}
+
                   {doubt.tags && doubt.tags.length > 0 && (
                     <div className="mt-2.5 flex flex-wrap gap-1.5">
                       {doubt.tags.map((tag) => (
@@ -806,6 +865,11 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
                               <p className="whitespace-pre-wrap break-words text-sm leading-relaxed text-[#20211F]">
                                 {ans.content}
                               </p>
+                              {ans.attachments?.some((item) => item.kind === 'image') && (
+                                <MediaGallery attachments={ans.attachments.filter((item) => item.kind === 'image')}
+                                  disableLightbox interactive altPrefix="Study attachment"
+                                  viewerSource={{ studyId: doubt.id, answerId: ans.id }} />
+                              )}
                               <div className="relative flex w-fit flex-wrap items-center gap-1.5">
                                 {isDoubtAuthor && (
                                   <button
@@ -895,13 +959,7 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
                       })}
 
                       <form
-                        onSubmit={(e) => {
-                          e.preventDefault();
-                          const val = (answerInputs[doubt.id] ?? '').trim();
-                          if (!val) return;
-                          onAddDoubtAnswer(doubt.id, val, answerAnon);
-                          setAnswerInputs((prev) => ({ ...prev, [doubt.id]: '' }));
-                        }}
+                        onSubmit={(e) => void submitAnswer(e, doubt.id)}
                         className="space-y-2 pt-1"
                       >
                         <div className="flex items-center gap-2">
@@ -919,7 +977,7 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
                           />
                           <button
                             type="submit"
-                            disabled={!(answerInputs[doubt.id] ?? '').trim()}
+                            disabled={answerPending.has(doubt.id) || !(answerInputs[doubt.id] ?? '').trim()}
                             className="mt-1.5 min-h-10 rounded-xl bg-[#20211F] px-4 text-sm font-semibold text-white enabled:hover:bg-[#3A3B37] disabled:opacity-50"
                           >
                             Answer
@@ -1020,18 +1078,19 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
               Publish
             </button>
           </div>
+          {experienceError && <p role="alert" className="text-xs text-rose-600">{experienceError}</p>}
         </form>
       </GlassComposerPopover>
 
       {/* Ask Doubt Liquid-Glass Composer */}
       <GlassComposerPopover
         open={askModalOpen}
-        onClose={() => setAskModalOpen(false)}
+        onClose={() => { askInstance.current += 1; setAskModalOpen(false); }}
         title="Ask a Study Doubt"
         subtitle="Get clear explanations from SRM AP peers and seniors."
         anchorRect={composerAnchorRect}
       >
-        <form onSubmit={handleAskSubmit} className="space-y-3">
+        <form onSubmit={handleAskSubmit} className="space-y-3" aria-busy={postingDoubt}>
           <LabelInput
             label="Doubt Title"
             value={doubtTitle}
@@ -1060,6 +1119,7 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
             />
             <button
               type="submit"
+              disabled={postingDoubt}
               className="rounded-xl bg-[#4F46E5] px-4 py-2 text-xs font-semibold text-white hover:bg-[#4338CA]"
             >
               Post Doubt

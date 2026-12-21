@@ -1,3 +1,8 @@
+import { captureThumbnail, imageViewer } from '../../components/media/imageViewerState';
+import { PrivateMediaImage } from '../../components/PrivateMediaImage';
+import type { MediaAttachmentItem } from '../../types';
+import { mergeRecoveryRecords } from '../../services/feedReconciliation';
+import { clearSubmittedDraft, createMutationLocks, insertConfirmed } from '../../services/mutationOwnership';
 import { readSessionCollection, writeSessionCollection } from '../../services/sessionStoragePolicy';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
@@ -28,11 +33,18 @@ import { realtimeClient } from '../../services/realtime';
 import { ShareSheetModal } from '../../components/ShareSheetModal';
 import GlassSelect from '../../components/ui/GlassSelect';
 import { cn } from '../../utils/cn';
-import { apiClient, isBackendConfigured } from '../../services/api';
+import { apiClient, isBackendConfigured, isPrivateMediaAccessPath } from '../../services/api';
 import { authStorage } from '../auth/mockAuth';
 import { CAMPUS_REACTIONS } from '../../utils/reactions';
 import { sharePost, type SharePayload } from '../../utils/share';
 import { compressImageToWebP, IMAGE_COMPRESS_PRESETS } from '../../utils/imageCompress';
+import {
+  buildFunZoneMediaPayload,
+  createInitialFunZoneMediaState,
+  FunZoneMediaController,
+  type FunZoneMediaState,
+  type FunZoneUploadPurpose,
+} from '../../services/funZoneMedia';
 
 type MemeTheme = 'obsidian' | 'indigo' | 'peach' | 'mint';
 type QotdQuickReaction = 'like' | 'fire' | 'laugh';
@@ -84,7 +96,7 @@ interface FunZonePageProps {
   isDemoMode?: boolean;
   initialFocus?: string;
   openMic: OpenMicEntry[];
-  onAddOpenMic: (entry: OpenMicEntry) => void;
+  onAddOpenMic: (entry: OpenMicEntry) => void | Promise<void>;
   onToggleOpenMicLike: (entryId: string) => void;
   onNotify: (msg: string) => void;
   onAuthorClick?: (author: PublicAuthor) => void;
@@ -98,6 +110,7 @@ interface FunZonePageProps {
 
 interface MemeItem {
   id: string;
+  attachments?: MediaAttachmentItem[];
   tag: string;
   caption: string;
   imageUrl?: string;
@@ -120,6 +133,7 @@ interface BattleItem {
 
 interface CampusShotItem {
   id: string;
+  attachments?: MediaAttachmentItem[];
   location: string;
   caption: string;
   imageUrl: string;
@@ -365,12 +379,14 @@ const SHOT_GRADIENTS = [
 
 const ImageWithFallback: React.FC<{
   src?: string;
+  attachments?: MediaAttachmentItem[];
   alt: string;
   locationLabel?: string;
   gradientClass?: string;
   className?: string;
 }> = ({
   src,
+  attachments,
   alt,
   locationLabel,
   gradientClass = 'from-indigo-100 to-purple-100',
@@ -378,7 +394,10 @@ const ImageWithFallback: React.FC<{
 }) => {
   const [failed, setFailed] = useState(false);
 
-  if (!src || failed) {
+  const attachment = attachments?.find((item) => item.kind === 'image');
+  const preview = attachment?.url || attachment?.originalUrl || src;
+
+  if (!preview || failed) {
     return (
       <div
         className={cn(
@@ -397,13 +416,36 @@ const ImageWithFallback: React.FC<{
     );
   }
 
+  const open = (image: HTMLImageElement, keyboard: boolean) => {
+    imageViewer.open([{
+      id: attachment?.mediaId || 'photo',
+      preview, original: attachment?.originalUrl || preview,
+      width: attachment?.width, height: attachment?.height,
+      thumbnail: () => captureThumbnail(image),
+    }], 0, image, keyboard);
+  };
+
+  if (isPrivateMediaAccessPath(preview)) {
+    return <PrivateMediaImage src={preview} variant="feed" alt={alt} className={className} onOpen={open} />;
+  }
+
   return (
     <img
-      src={src}
+      src={preview}
       alt={alt}
       onError={() => setFailed(true)}
       className={className}
       loading="lazy"
+      role="button"
+      aria-haspopup="dialog"
+      tabIndex={0}
+      onClick={(event) => { event.stopPropagation(); open(event.currentTarget, false); }}
+      onKeyDown={(event) => {
+        if (event.key !== 'Enter' && event.key !== ' ') return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (!event.repeat) open(event.currentTarget, true);
+      }}
     />
   );
 };
@@ -517,7 +559,9 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
   const [memeModalOpen, setMemeModalOpen] = useState(false);
   const [memeTag, setMemeTag] = useState('MEME');
   const [memeCaption, setMemeCaption] = useState('');
-  const [memeImageUrl, setMemeImageUrl] = useState('');
+  const [memeMediaState, setMemeMediaState] = useState<FunZoneMediaState>(
+    createInitialFunZoneMediaState
+  );
   const [memeAnon, setMemeAnon] = useState(user.defaultAnonymous);
   const [poppingReaction, setPoppingReaction] = useState<string | null>(null);
 
@@ -529,7 +573,9 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
   const [shotModalOpen, setShotModalOpen] = useState(false);
   const [shotLocation, setShotLocation] = useState('Library Terrace');
   const [shotCaption, setShotCaption] = useState('');
-  const [shotImageUrl, setShotImageUrl] = useState('');
+  const [shotMediaState, setShotMediaState] = useState<FunZoneMediaState>(
+    createInitialFunZoneMediaState
+  );
   const [shotAnon, setShotAnon] = useState(user.defaultAnonymous);
 
   // 5. Creative Drops
@@ -558,41 +604,51 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
     }
   }, [initialFocus]);
 
+  const activeQotd = useRef(qotdId);
+
   useEffect(() => {
     if (!hasBackend) return;
     let cancelled = false;
+    const startingQuestion = activeQotd.current;
+    const qotdBaseline = new Map(qotdAnswers.map((answer) => [answer.id, answer]));
+    const memeBaseline = new Map(memes.map((meme) => [meme.id, meme]));
+    const battleBaseline = new Map(battles.map((battle) => [battle.id, battle]));
     Promise.allSettled([
       apiClient.getQotd(),
       apiClient.listMemes(),
       apiClient.listBattles(),
     ]).then(([qRes, mRes, bRes]) => {
       if (cancelled) return;
-      if (qRes.status === 'fulfilled') {
-        setQotdId(qRes.value.question?.id ?? null);
+      if (qRes.status === 'fulfilled' && activeQotd.current === startingQuestion) {
+        const question = qRes.value.question?.id ?? null;
+        const sameQuestion = startingQuestion === question;
+        activeQotd.current = question;
+        setQotdId(question);
         setQotdPrompt(qRes.value.question.prompt);
         const maybeSuggester = (qRes.value.question as { suggestedBy?: string })
           .suggestedBy;
         setQotdSuggestedBy(maybeSuggester || 'Campus Member');
         if (Array.isArray(qRes.value.responses)) {
-          setQotdAnswers(
-            qRes.value.responses.map((r) => ({
+          setQotdAnswers((prev) => activeQotd.current !== question ? prev : mergeRecoveryRecords(
+            sameQuestion ? prev : [], qRes.value.responses.map((r) => ({
               id: r.id,
               authorLabel: r.authorLabel,
               isAnonymous: r.isAnonymous,
+              isOwn: Boolean(r.isOwn),
               text: r.text,
               timestamp: 'Today',
               reactions: { like: 0, fire: 0, laugh: 0 },
-              myReaction: '',
+              myReaction: '' as const,
               replies: [],
-            }))
-          );
+            })), sameQuestion ? qotdBaseline : new Map(),
+          ));
         }
       }
       if (mRes.status === 'fulfilled') {
-        setMemes(mRes.value.memes);
+        setMemes((prev) => mergeRecoveryRecords(prev, mRes.value.memes, memeBaseline));
       }
       if (bRes.status === 'fulfilled') {
-        setBattles(bRes.value.battles);
+        setBattles((prev) => mergeRecoveryRecords(prev, bRes.value.battles, battleBaseline));
       }
       if (
         qRes.status === 'rejected' &&
@@ -625,12 +681,13 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
       replacement?: { id: string; prompt: string; suggestedBy?: string };
     }>('fun_zone:item_updated', (ev) => {
       if (ev.kind === 'qotd' && ev.action === 'activated' && ev.item?.prompt) {
+        activeQotd.current = ev.id;
         setQotdId(ev.id);
         setQotdPrompt(ev.item.prompt);
         if (ev.item.suggestedBy) setQotdSuggestedBy(ev.item.suggestedBy);
         setQotdAnswers([]);
         void apiClient.getQotd().then((res) => {
-          if (res.question?.id !== ev.id) return;
+          if (res.question?.id !== ev.id || activeQotd.current !== ev.id) return;
           setQotdAnswers(res.responses.map((r) => ({
             id: r.id, authorLabel: r.authorLabel, isAnonymous: r.isAnonymous,
             isOwn: Boolean(r.isOwn), text: r.text, timestamp: 'Today',
@@ -638,12 +695,13 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
           })));
         }).catch(() => {});
       } else if (ev.kind === 'qotd' && ev.action === 'deleted' && ev.id === qotdId) {
-        setQotdId(ev.replacement?.id ?? null);
+        activeQotd.current = ev.replacement?.id ?? null;
+        setQotdId(activeQotd.current);
         setQotdPrompt(ev.replacement?.prompt ?? 'Loading current question...');
         setQotdSuggestedBy(ev.replacement?.suggestedBy ?? 'Campus Member');
         setQotdAnswers([]);
         void apiClient.getQotd().then((res) => {
-          if (res.question?.id !== ev.replacement?.id) return;
+          if (res.question?.id !== ev.replacement?.id || activeQotd.current !== ev.replacement?.id) return;
           setQotdAnswers(res.responses.map((r) => ({
             id: r.id, authorLabel: r.authorLabel, isAnonymous: r.isAnonymous,
             isOwn: Boolean(r.isOwn), text: r.text, timestamp: 'Today',
@@ -689,11 +747,11 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
         )
       );
     });
-    const unsubRespCreated = realtimeClient.subscribe<{ response: any }>(
+    const unsubRespCreated = realtimeClient.subscribe<{ questionId: string; response: any }>(
       'fun_zone:response_created',
       (ev) => {
         const r = ev?.response;
-        if (!r?.id) return;
+        if (!r?.id || ev.questionId !== activeQotd.current) return;
         setQotdAnswers((prev) => {
           if (prev.some((a) => a.id === r.id)) return prev;
           return [
@@ -736,6 +794,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
       .filter((e) => e.kind === 'Photography')
       .map((e, idx) => ({
         id: e.id,
+        attachments: e.attachments,
         location: e.title || 'Campus Corner',
         caption: e.content,
         imageUrl:
@@ -811,40 +870,81 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
     });
   };
 
-  const handleImageFileUpload = async (
-    file: File | undefined,
-    setter: (val: string) => void
-  ) => {
-    if (!file) return;
-    let processed: File;
-    try {
-      processed = await compressImageToWebP(file, IMAGE_COMPRESS_PRESETS.fun_zone);
-    } catch (err) {
-      onNotify(
-        err instanceof Error
-          ? err.message
-          : 'Could not process this image. Please choose a valid JPG, PNG, or WebP file.'
-      );
-      return;
-    }
-    if (processed.size > 4 * 1024 * 1024) {
-      onNotify('Image should be under 4 MB after compression.');
-      return;
-    }
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setter(reader.result);
+  const createMediaDeps = (useBackend: boolean) => ({
+    compressImage: (file: File, purpose: FunZoneUploadPurpose) =>
+      compressImageToWebP(
+        file,
+        purpose === 'campus_shot' ? IMAGE_COMPRESS_PRESETS.campus_shot : IMAGE_COMPRESS_PRESETS.fun_zone
+      ),
+    readPreviewDataUrl: (file: File) =>
+      new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          if (typeof reader.result === 'string') resolve(reader.result);
+          else reject(new Error('Could not read preview image.'));
+        };
+        reader.onerror = () => reject(new Error('Could not read preview image.'));
+        reader.readAsDataURL(file);
+      }),
+    uploadToR2: async (
+      file: File,
+      purpose: FunZoneUploadPurpose,
+      options: { signal: AbortSignal }
+    ) => {
+      if (!useBackend) {
+        return { media: { id: `demo-${Date.now()}` } };
       }
+      return apiClient.uploadFileDirectToR2(file, purpose, { signal: options.signal });
+    },
+    deleteMedia: useBackend ? (id: string) => apiClient.deleteMedia(id) : undefined,
+  });
+
+  const memeControllerRef = useRef<FunZoneMediaController | null>(null);
+  if (!memeControllerRef.current) {
+    memeControllerRef.current = new FunZoneMediaController(
+      'fun_zone',
+      createMediaDeps(hasBackend),
+      setMemeMediaState
+    );
+  }
+  const shotControllerRef = useRef<FunZoneMediaController | null>(null);
+  if (!shotControllerRef.current) {
+    shotControllerRef.current = new FunZoneMediaController(
+      'campus_shot',
+      createMediaDeps(hasBackend),
+      setShotMediaState
+    );
+  }
+
+  useEffect(() => {
+    return () => {
+      memeControllerRef.current?.clear(false);
+      shotControllerRef.current?.clear(false);
     };
-    reader.readAsDataURL(processed);
-  };
+  }, []);
+
+  const [submissionLocks] = useState(createMutationLocks);
+  const submissionMounted = useRef(true);
+  useEffect(() => {
+    submissionMounted.current = true;
+    return () => { submissionMounted.current = false; };
+  }, []);
+  const beginSubmission = (key: string) => submissionLocks.begin(key, () => submissionMounted.current);
+  const modalRevision = useRef({ mic: 0, qotd: 0, battle: 0, meme: 0, shot: 0 });
+  const creativeDraft = useRef({ micTitle, micContent, micAnon, micKind });
+  creativeDraft.current = { micTitle, micContent, micAnon, micKind };
+  const mediaDraft = useRef({ memeCaption, memeTag, memeAnon, memeMediaState, shotCaption, shotLocation, shotAnon, shotMediaState });
+  mediaDraft.current = { memeCaption, memeTag, memeAnon, memeMediaState, shotCaption, shotLocation, shotAnon, shotMediaState };
+  const suggestionDraft = useRef({ suggestQotdText, suggestQotdAnon, suggestBattleTitle, suggestBattleLeft, suggestBattleRight, suggestBattleAnon });
+  suggestionDraft.current = { suggestQotdText, suggestQotdAnon, suggestBattleTitle, suggestBattleLeft, suggestBattleRight, suggestBattleAnon };
 
   // QOTD Handlers
   const handleQotdSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = qotdInput.trim();
-    if (!trimmed || qotdSubmitting) return;
+    if (!trimmed || qotdSubmitting || (hasBackend && !qotdId)) return;
+    const op = beginSubmission('qotd');
+    if (!op) return;
     setQotdSubmitting(true);
     setFunZoneError(null);
     const localAuthor: PublicAuthor | undefined = qotdAnon
@@ -864,12 +964,16 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
       if (hasBackend) {
         try {
           const res = await apiClient.submitQotdResponse(trimmed, qotdAnon);
-          setQotdAnswers((prev) => prev.some((answer) => answer.id === res.response.id) ? prev : [
+          if (!op.owns() || activeQotd.current !== qotdId) return;
+          setQotdAnswers((prev) => prev.some((answer) => answer.id === res.response.id)
+            ? prev.map((answer) => answer.id === res.response.id ? { ...answer, isOwn: true } : answer)
+            : [
             {
               id: res.response.id,
               authorLabel: res.response.authorLabel,
               isAnonymous: res.response.isAnonymous,
-              author: localAuthor,
+              isOwn: true,
+              author: res.response.isAnonymous ? undefined : localAuthor,
               text: res.response.text,
               timestamp: 'Just now',
               reactions: { like: 0, fire: 0, laugh: 0 },
@@ -878,7 +982,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
             },
             ...prev,
           ]);
-          setQotdInput('');
+          setQotdInput((current) => clearSubmittedDraft(current, qotdInput, ''));
           setQotdExpanded(true);
           onNotify(
             res.heldForReview
@@ -886,6 +990,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
               : 'Reply posted!'
           );
         } catch (err) {
+          if (!op.owns() || activeQotd.current !== qotdId) return;
           const msg = err instanceof Error ? err.message : 'Failed to submit response.';
           setFunZoneError(msg);
           onNotify(msg);
@@ -907,11 +1012,12 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
         },
         ...prev,
       ]);
-      setQotdInput('');
+      setQotdInput((current) => clearSubmittedDraft(current, qotdInput, ''));
       setQotdExpanded(true);
       onNotify('Reply posted!');
     } finally {
-      setQotdSubmitting(false);
+      if (op.owns()) setQotdSubmitting(false);
+      op.release();
     }
   };
 
@@ -1032,36 +1138,46 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
     e.preventDefault();
     const promptText = suggestQotdText.trim();
     if (!promptText || suggestQotdSubmitting) return;
-    if (isBackendConfigured() && authStorage.getToken()) {
-      setSuggestQotdSubmitting(true);
-      try {
-        await apiClient.suggestQotd({
-          prompt: promptText,
-          isAnonymous: suggestQotdAnon,
-        });
-      } catch (err) {
-        onNotify(
-          err instanceof Error ? err.message : 'Unable to submit QOTD suggestion.'
-        );
-        return;
-      } finally {
-        setSuggestQotdSubmitting(false);
+    const op = beginSubmission('suggest:qotd');
+    if (!op) return;
+    const revision = modalRevision.current.qotd;
+    setSuggestQotdSubmitting(true);
+    try {
+      if (isBackendConfigured() && authStorage.getToken()) {
+        try {
+          await apiClient.suggestQotd({
+            prompt: promptText,
+            isAnonymous: suggestQotdAnon,
+          });
+        } catch (err) {
+          if (!op.owns()) return;
+          onNotify(
+            err instanceof Error ? err.message : 'Unable to submit QOTD suggestion.'
+          );
+          return;
+        }
       }
+      if (!op.owns()) return;
+      const suggestedBy = suggestQotdAnon ? 'Anonymous Student' : user.displayName;
+      setQotdSuggestions((prev) => [
+        {
+          id: `qs-${Date.now()}`,
+          question: promptText,
+          suggestedBy,
+          isAnonymous: suggestQotdAnon,
+          createdAt: new Date().toISOString(),
+        },
+        ...prev,
+      ]);
+      if (revision === modalRevision.current.qotd && suggestionDraft.current.suggestQotdText === suggestQotdText && suggestionDraft.current.suggestQotdAnon === suggestQotdAnon) {
+        setSuggestQotdText('');
+        setSuggestQotdOpen(false);
+      }
+      onNotify('Sent to Admins for approval.');
+    } finally {
+      if (op.owns()) setSuggestQotdSubmitting(false);
+      op.release();
     }
-    const suggestedBy = suggestQotdAnon ? 'Anonymous Student' : user.displayName;
-    setQotdSuggestions((prev) => [
-      {
-        id: `qs-${Date.now()}`,
-        question: promptText,
-        suggestedBy,
-        isAnonymous: suggestQotdAnon,
-        createdAt: new Date().toISOString(),
-      },
-      ...prev,
-    ]);
-    setSuggestQotdText('');
-    setSuggestQotdOpen(false);
-    onNotify('Sent to Admins for approval.');
   };
 
   const handleTriggerShare = async (payload: SharePayload) => {
@@ -1073,36 +1189,43 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
 
   const handleAddMeme = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!memeCaption.trim() || memeSubmitting) return;
+    if (!memeCaption.trim() || memeSubmitting || memeMediaState.uploading) return;
+    const op = beginSubmission('meme');
+    if (!op) return;
+    const revision = modalRevision.current.meme;
     setMemeSubmitting(true);
     setFunZoneError(null);
     const cleanTag = memeTag.trim() || 'SRM AP Campus Meme';
-    const cleanImage = memeImageUrl.trim() || undefined;
+    const mediaPayload = buildFunZoneMediaPayload(memeMediaState);
     try {
       if (hasBackend) {
         try {
           const res = await apiClient.createMeme({
             tag: cleanTag,
             caption: memeCaption.trim(),
-            imageUrl: cleanImage,
+            ...mediaPayload,
             isAnonymous: memeAnon,
           });
-          setMemes((prev) => [
-            {
+          if (!op.owns()) return;
+          setMemes((prev) => insertConfirmed(prev, {
               ...res.meme,
               ...(!memeAnon ? { authorId: user.id, authorName: user.displayName } : {}),
-            },
-            ...prev,
-          ]);
-          setMemeCaption('');
-          setMemeImageUrl('');
-          setMemeModalOpen(false);
+            }, true));
+          if (mediaDraft.current.memeCaption === memeCaption &&
+              mediaDraft.current.memeTag === memeTag &&
+              mediaDraft.current.memeAnon === memeAnon &&
+              mediaDraft.current.memeMediaState === memeMediaState) {
+            setMemeCaption('');
+            memeControllerRef.current?.clear(false);
+            if (revision === modalRevision.current.meme) setMemeModalOpen(false);
+          }
           onNotify(
             res.heldForReview
               ? 'Meme held for moderation review.'
               : 'Posted to Fun Zone!'
           );
         } catch (err) {
+          if (!op.owns()) return;
           const msg = err instanceof Error ? err.message : 'Failed to publish meme.';
           setFunZoneError(msg);
           onNotify(msg);
@@ -1114,7 +1237,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
           id: `meme-${Date.now()}`,
           tag: cleanTag,
           caption: memeCaption.trim(),
-          imageUrl: cleanImage,
+          imageUrl: mediaPayload.imageUrl || memeMediaState.previewUrl || undefined,
           ...(!memeAnon ? { authorId: user.id, authorName: user.displayName } : {}),
           authorLabel: memeAnon ? 'Anonymous Student' : user.displayName,
           reactions: { laugh: 1, fire: 0, skull: 0 },
@@ -1123,11 +1246,12 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
         ...prev,
       ]);
       setMemeCaption('');
-      setMemeImageUrl('');
+      memeControllerRef.current?.clear(false);
       setMemeModalOpen(false);
       onNotify('Posted to Fun Zone!');
     } finally {
-      setMemeSubmitting(false);
+      if (op.owns()) setMemeSubmitting(false);
+      op.release();
     }
   };
 
@@ -1174,111 +1298,123 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
   };
 
   const handleVoteBattle = async (battleId: string, side: 'left' | 'right') => {
-    const existing = battles.find((b) => b.id === battleId);
-    if (existing?.voted || battleVoting) return; // One-time vote lock + duplicate guard
+    const battle = battles.find(({ id }) => id === battleId);
+    if (!battle || battle.voted || battleVoting) return;
+    const op = beginSubmission('battle:vote');
+    if (!op) return;
     setBattleVoting(true);
-    const prevSnapshot = battles;
-    // Optimistic immediate feedback while request is in flight
-    setBattles((prev) =>
-      prev.map((b) => {
-        if (b.id !== battleId || b.voted) return b;
-        return {
-          ...b,
-          voted: side,
-          left: { ...b.left, votes: b.left.votes + (side === 'left' ? 1 : 0) },
-          right: { ...b.right, votes: b.right.votes + (side === 'right' ? 1 : 0) },
-        };
-      })
-    );
     try {
-      if (hasBackend) {
-        try {
-          const res = await apiClient.voteBattle(battleId, side);
-          setBattles((prev) => prev.map((b) => (b.id === battleId ? res.battle : b)));
-          onNotify('Vote recorded!');
-        } catch (err) {
-          setBattles(prevSnapshot);
-          onNotify(err instanceof Error ? err.message : 'Failed to vote in battle.');
-        }
-        return;
-      }
+      const result = hasBackend ? await apiClient.voteBattle(battleId, side) : undefined;
+      if (!op.owns()) return;
+      setBattles((prev) => prev.map((item) => item.id !== battleId ? item : result?.battle ?? {
+        ...item, voted: side,
+        [side]: { ...item[side], votes: item[side].votes + 1 },
+      }));
       onNotify('Vote recorded!');
+    } catch (error) {
+      if (op.owns()) onNotify(error instanceof Error ? error.message : 'Failed to vote in battle.');
     } finally {
-      setBattleVoting(false);
+      if (op.owns()) setBattleVoting(false);
+      op.release();
     }
   };
 
-  const handleAddShot = (e: React.FormEvent) => {
+  const handleAddShot = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!shotCaption.trim() || shotSubmitting) return;
+    if (!shotCaption.trim() || shotSubmitting || shotMediaState.uploading) return;
+    const op = beginSubmission('shot');
+    if (!op) return;
+    const revision = modalRevision.current.shot;
     setShotSubmitting(true);
+    setFunZoneError(null);
     try {
       const cleanLocation = shotLocation.trim() || 'Campus Corner';
-      const cleanUrl =
-        shotImageUrl.trim() ||
+      const mediaPayload = buildFunZoneMediaPayload(shotMediaState);
+      const fallbackUrl =
         'https://images.unsplash.com/photo-1541339907198-e08756dedf3f?auto=format&fit=crop&w=1000&q=80';
 
       if (hasBackend) {
-        onAddOpenMic({
-          id: `shot-${Date.now()}`,
-          kind: 'Photography',
-          title: cleanLocation,
-          content: shotCaption.trim(),
-          imageUrl: cleanUrl,
-          isAnonymous: shotAnon,
-          ...(shotAnon
-            ? {}
-            : {
-                authorId: user.id,
-                authorName: user.displayName,
-                author: {
-                  id: user.id,
-                  name: user.displayName,
-                  handle: user.handle,
-                  avatarColor: user.avatarColor,
-                  initials: user.initials,
-                  department: user.department,
-                  year: user.year,
-                  verified: true,
-                },
-              }),
-          likes: 1,
-          likedByMe: true,
-          timestamp: 'Just now',
-        });
-      } else {
-        setCampusShots((prev) => [
-          {
+        try {
+          await onAddOpenMic({
             id: `shot-${Date.now()}`,
-            location: cleanLocation,
-            caption: shotCaption.trim(),
-            imageUrl: cleanUrl,
-            ...(!shotAnon ? { authorId: user.id, authorName: user.displayName } : {}),
-            authorLabel: shotAnon ? 'Anonymous Student' : user.displayName,
+            kind: 'Photography',
+            title: cleanLocation,
+            content: shotCaption.trim(),
+            ...(mediaPayload.mediaIds
+              ? { mediaIds: mediaPayload.mediaIds }
+              : { imageUrl: mediaPayload.imageUrl || fallbackUrl }),
             isAnonymous: shotAnon,
-            timestamp: 'Just now',
+            ...(shotAnon
+              ? {}
+              : {
+                  authorId: user.id,
+                  authorName: user.displayName,
+                  author: {
+                    id: user.id,
+                    name: user.displayName,
+                    handle: user.handle,
+                    avatarColor: user.avatarColor,
+                    initials: user.initials,
+                    department: user.department,
+                    year: user.year,
+                    verified: true,
+                  },
+                }),
             likes: 1,
             likedByMe: true,
-            fallbackGradient: SHOT_GRADIENTS[prev.length % SHOT_GRADIENTS.length],
-          },
-          ...prev,
-        ]);
+            timestamp: 'Just now',
+          });
+          if (!op.owns()) return;
+          if (mediaDraft.current.shotCaption === shotCaption &&
+              mediaDraft.current.shotLocation === shotLocation &&
+              mediaDraft.current.shotAnon === shotAnon &&
+              mediaDraft.current.shotMediaState === shotMediaState) {
+            setShotCaption('');
+            shotControllerRef.current?.clear(false);
+            if (revision === modalRevision.current.shot) setShotModalOpen(false);
+          }
+        } catch (err) {
+          if (!op.owns()) return;
+          const msg = err instanceof Error ? err.message : 'Failed to post Campus Shot.';
+          setFunZoneError(msg);
+        }
+        return;
       }
+      setCampusShots((prev) => [
+        {
+          id: `shot-${Date.now()}`,
+          location: cleanLocation,
+          caption: shotCaption.trim(),
+          imageUrl: mediaPayload.imageUrl || shotMediaState.previewUrl || fallbackUrl,
+          ...(!shotAnon ? { authorId: user.id, authorName: user.displayName } : {}),
+          authorLabel: shotAnon ? 'Anonymous Student' : user.displayName,
+          isAnonymous: shotAnon,
+          timestamp: 'Just now',
+          likes: 1,
+          likedByMe: true,
+          fallbackGradient: SHOT_GRADIENTS[prev.length % SHOT_GRADIENTS.length],
+        },
+        ...prev,
+      ]);
       onNotify('Posted to Fun Zone!');
       setShotCaption('');
-      setShotImageUrl('');
+      shotControllerRef.current?.clear(false);
       setShotModalOpen(false);
     } finally {
-      setShotSubmitting(false);
+      if (op.owns()) setShotSubmitting(false);
+      op.release();
     }
   };
 
-  const handleMicSubmit = (e: React.FormEvent) => {
+  const handleMicSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!micTitle.trim() || !micContent.trim() || micSubmitting) return;
+    const op = beginSubmission('mic');
+    if (!op) return;
+    const revision = modalRevision.current.mic;
     setMicSubmitting(true);
     try {
-      onAddOpenMic({
+      await onAddOpenMic({
         id: `om-${Date.now()}`,
         kind: micKind,
         title: micTitle.trim(),
@@ -1304,12 +1440,18 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
         likedByMe: true,
         timestamp: 'Just now',
       });
-      onNotify('Posted to Fun Zone!');
+      if (!op.owns() || revision !== modalRevision.current.mic) return;
+      const draft = creativeDraft.current;
+      if (draft.micTitle !== micTitle || draft.micContent !== micContent ||
+          draft.micAnon !== micAnon || draft.micKind !== micKind) return;
       setMicTitle('');
       setMicContent('');
       setMicModalOpen(false);
+    } catch {
+      // The shared Creative Corner handler reports the failure. Retain this draft.
     } finally {
-      setMicSubmitting(false);
+      if (op.owns()) setMicSubmitting(false);
+      op.release();
     }
   };
 
@@ -1319,42 +1461,52 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
     const rightText = suggestBattleRight.trim();
     if (!leftText || !rightText || suggestBattleSubmitting) return;
     const titleText = suggestBattleTitle.trim() || 'Which would you pick?';
-    if (isBackendConfigured() && authStorage.getToken()) {
-      setSuggestBattleSubmitting(true);
-      try {
-        await apiClient.suggestBattle({
-          title: titleText,
-          leftLabel: leftText,
-          rightLabel: rightText,
-          isAnonymous: suggestBattleAnon,
-        });
-      } catch (err) {
-        onNotify(
-          err instanceof Error ? err.message : 'Unable to submit battle suggestion.'
-        );
-        return;
-      } finally {
-        setSuggestBattleSubmitting(false);
+    const op = beginSubmission('suggest:battle');
+    if (!op) return;
+    const revision = modalRevision.current.battle;
+    setSuggestBattleSubmitting(true);
+    try {
+      if (isBackendConfigured() && authStorage.getToken()) {
+        try {
+          await apiClient.suggestBattle({
+            title: titleText,
+            leftLabel: leftText,
+            rightLabel: rightText,
+            isAnonymous: suggestBattleAnon,
+          });
+        } catch (err) {
+          if (!op.owns()) return;
+          onNotify(
+            err instanceof Error ? err.message : 'Unable to submit battle suggestion.'
+          );
+          return;
+        }
       }
+      if (!op.owns()) return;
+      const suggestedBy = suggestBattleAnon ? 'Anonymous Student' : user.displayName;
+      setBattleSuggestions((prev) => [
+        {
+          id: `bs-${Date.now()}`,
+          title: titleText,
+          left: leftText,
+          right: rightText,
+          suggestedBy,
+          isAnonymous: suggestBattleAnon,
+          createdAt: new Date().toISOString(),
+        },
+        ...prev,
+      ]);
+      if (revision === modalRevision.current.battle && suggestionDraft.current.suggestBattleTitle === suggestBattleTitle && suggestionDraft.current.suggestBattleLeft === suggestBattleLeft && suggestionDraft.current.suggestBattleRight === suggestBattleRight && suggestionDraft.current.suggestBattleAnon === suggestBattleAnon) {
+        setSuggestBattleTitle('');
+        setSuggestBattleLeft('');
+        setSuggestBattleRight('');
+        setSuggestBattleOpen(false);
+      }
+      onNotify("Submitted to Admins for tomorrow's battle.");
+    } finally {
+      if (op.owns()) setSuggestBattleSubmitting(false);
+      op.release();
     }
-    const suggestedBy = suggestBattleAnon ? 'Anonymous Student' : user.displayName;
-    setBattleSuggestions((prev) => [
-      {
-        id: `bs-${Date.now()}`,
-        title: titleText,
-        left: leftText,
-        right: rightText,
-        suggestedBy,
-        isAnonymous: suggestBattleAnon,
-        createdAt: new Date().toISOString(),
-      },
-      ...prev,
-    ]);
-    setSuggestBattleTitle('');
-    setSuggestBattleLeft('');
-    setSuggestBattleRight('');
-    setSuggestBattleOpen(false);
-    onNotify("Submitted to Admins for tomorrow's battle.");
   };
 
   const visibleQotdAnswers = qotdAnswers.slice(0, qotdVisibleCount);
@@ -1424,7 +1576,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
               />
               <button
                 type="submit"
-                disabled={!qotdInput.trim() || qotdSubmitting}
+                disabled={!qotdInput.trim() || qotdSubmitting || (hasBackend && !qotdId)}
                 className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-[#FF5E62] to-[#FF9966] text-white shadow-xs hover:opacity-95 disabled:opacity-40 transition active:scale-[0.97] cursor-pointer"
                 aria-label="Send QOTD response"
               >
@@ -2147,10 +2299,11 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                       key={`meme-${meme.id}`}
                       className="overflow-hidden rounded-2xl border border-[#EDE6DC] bg-white shadow-2xs"
                     >
-                      {meme.imageUrl && (
+                      {(meme.imageUrl || meme.attachments?.some((item) => item.kind === 'image')) && (
                         <div className="relative bg-slate-100">
                           <ImageWithFallback
                             src={meme.imageUrl}
+                            attachments={meme.attachments}
                             alt={meme.tag}
                             locationLabel={meme.tag}
                             className="w-full h-auto max-h-[480px] object-cover"
@@ -2275,6 +2428,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                       <div className="relative bg-slate-100">
                         <ImageWithFallback
                           src={shot.imageUrl}
+                          attachments={shot.attachments}
                           alt={shot.location}
                           locationLabel={shot.location}
                           gradientClass={shot.fallbackGradient}
@@ -2358,7 +2512,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                   ? 'Anonymous Student'
                   : creative.author?.name || 'DLink Student';
 
-                if (creative.imageUrl) {
+                if (creative.imageUrl || creative.attachments?.some((item) => item.kind === 'image')) {
                   return (
                     <article
                       key={`creative-${creative.id}`}
@@ -2367,6 +2521,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                       <div className="relative bg-slate-100">
                         <ImageWithFallback
                           src={creative.imageUrl}
+                          attachments={creative.attachments}
                           alt={creative.title}
                           locationLabel={creative.kind}
                           className="w-full h-auto max-h-[480px] object-cover"
@@ -2618,7 +2773,11 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
       {/* Post Meme Modal */}
       <Modal
         open={memeModalOpen}
-        onClose={() => setMemeModalOpen(false)}
+        onClose={() => {
+          if (!submissionLocks.has('meme')) memeControllerRef.current?.clear(true);
+          modalRevision.current.meme += 1;
+          setMemeModalOpen(false);
+        }}
         title="Post a Campus Meme"
         subtitle="Drop a relatable meme or upload an image of any size."
       >
@@ -2674,28 +2833,43 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
             <div className="flex items-center gap-2">
               <input
                 type="url"
-                value={memeImageUrl}
-                onChange={(e) => setMemeImageUrl(e.target.value)}
+                value={memeMediaState.externalUrl}
+                onChange={(e) => memeControllerRef.current?.setExternalUrl(e.target.value)}
                 placeholder="Paste image URL or upload..."
                 className="flex-1 rounded-xl border border-[#EDE6DC] bg-[#FAF8F4] px-3 py-2 text-xs focus:border-[#FF5E62] focus:bg-white focus:outline-none"
               />
               <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-[#EDE6DC] bg-white px-3 py-2 text-xs font-semibold text-slate-900 hover:bg-[#FAF8F4] shrink-0">
                 <ImagePlus className="h-3.5 w-3.5 text-[#E11D48]" />
-                <span>Upload</span>
+                <span>{memeMediaState.uploading ? 'Uploading...' : 'Upload'}</span>
                 <input
                   type="file"
                   accept="image/*"
                   className="hidden"
-                  onChange={(e) =>
-                    handleImageFileUpload(e.target.files?.[0], setMemeImageUrl)
-                  }
+                  onChange={(e) => {
+                    void memeControllerRef.current?.selectFile(e.target.files?.[0]);
+                    e.target.value = '';
+                  }}
                 />
               </label>
             </div>
-            {memeImageUrl.trim() && (
+            {memeMediaState.error && (
+              <div className="mt-1.5 flex items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-[11px] text-rose-700">
+                <span>{memeMediaState.error}</span>
+                {memeMediaState.pendingFile && (
+                  <button
+                    type="button"
+                    onClick={() => void memeControllerRef.current?.retry()}
+                    className="font-semibold underline shrink-0 cursor-pointer"
+                  >
+                    Retry
+                  </button>
+                )}
+              </div>
+            )}
+            {memeMediaState.previewUrl && (
               <div className="mt-2 overflow-hidden rounded-xl border border-[#EDE6DC] bg-[#FAF8F4] p-1.5">
                 <img
-                  src={memeImageUrl}
+                  src={memeMediaState.previewUrl}
                   alt="Meme preview"
                   className="w-full h-auto max-h-72 object-contain rounded-xl"
                 />
@@ -2711,7 +2885,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
             />
             <button
               type="submit"
-              disabled={memeSubmitting}
+              disabled={memeSubmitting || memeMediaState.uploading}
               className="rounded-full bg-gradient-to-r from-[#FF5E62] to-[#FF9966] px-4 py-2 text-xs font-bold text-white shadow-xs hover:opacity-95 disabled:opacity-50 cursor-pointer"
             >
               {memeSubmitting ? 'Publishing...' : 'Publish Meme'}
@@ -2723,7 +2897,11 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
       {/* Share Campus Shot Modal */}
       <Modal
         open={shotModalOpen}
-        onClose={() => setShotModalOpen(false)}
+        onClose={() => {
+          if (!submissionLocks.has('shot')) shotControllerRef.current?.clear(true);
+          modalRevision.current.shot += 1;
+          setShotModalOpen(false);
+        }}
         title="Share a Campus Shot"
         subtitle="Post a sunset, monsoon view, or campus corner in any aspect ratio."
       >
@@ -2770,28 +2948,43 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
             <div className="flex items-center gap-2">
               <input
                 type="url"
-                value={shotImageUrl}
-                onChange={(e) => setShotImageUrl(e.target.value)}
+                value={shotMediaState.externalUrl}
+                onChange={(e) => shotControllerRef.current?.setExternalUrl(e.target.value)}
                 placeholder="Paste image URL or upload..."
                 className="flex-1 rounded-xl border border-[#EDE6DC] bg-[#FAF8F4] px-3 py-2 text-xs focus:border-[#FF5E62] focus:bg-white focus:outline-none"
               />
               <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-[#EDE6DC] bg-white px-3 py-2 text-xs font-semibold text-slate-900 hover:bg-[#FAF8F4] shrink-0">
                 <Camera className="h-3.5 w-3.5 text-[#E11D48]" />
-                <span>Upload</span>
+                <span>{shotMediaState.uploading ? 'Uploading...' : 'Upload'}</span>
                 <input
                   type="file"
                   accept="image/*"
                   className="hidden"
-                  onChange={(e) =>
-                    handleImageFileUpload(e.target.files?.[0], setShotImageUrl)
-                  }
+                  onChange={(e) => {
+                    void shotControllerRef.current?.selectFile(e.target.files?.[0]);
+                    e.target.value = '';
+                  }}
                 />
               </label>
             </div>
-            {shotImageUrl.trim() && (
+            {shotMediaState.error && (
+              <div className="mt-1.5 flex items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-[11px] text-rose-700">
+                <span>{shotMediaState.error}</span>
+                {shotMediaState.pendingFile && (
+                  <button
+                    type="button"
+                    onClick={() => void shotControllerRef.current?.retry()}
+                    className="font-semibold underline shrink-0 cursor-pointer"
+                  >
+                    Retry
+                  </button>
+                )}
+              </div>
+            )}
+            {shotMediaState.previewUrl && (
               <div className="mt-2 overflow-hidden rounded-xl border border-[#EDE6DC] bg-[#FAF8F4] p-1.5">
                 <img
-                  src={shotImageUrl}
+                  src={shotMediaState.previewUrl}
                   alt="Shot preview"
                   className="w-full h-auto max-h-72 object-contain rounded-xl"
                 />
@@ -2821,7 +3014,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
             />
             <button
               type="submit"
-              disabled={shotSubmitting}
+              disabled={shotSubmitting || shotMediaState.uploading}
               className="rounded-full bg-gradient-to-r from-[#FF5E62] to-[#FF9966] px-4 py-2 text-xs font-bold text-white shadow-xs hover:opacity-95 disabled:opacity-50 cursor-pointer"
             >
               {shotSubmitting ? 'Posting...' : 'Post Shot'}
@@ -2833,7 +3026,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
       {/* Creative Drops Modal */}
       <Modal
         open={micModalOpen}
-        onClose={() => setMicModalOpen(false)}
+        onClose={() => { modalRevision.current.mic += 1; setMicModalOpen(false); }}
         title="Share in Creative Drops"
         subtitle="Poetry, short stories, sketches & creative writing."
       >
@@ -2884,7 +3077,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
       {/* Suggest a Question Modal */}
       <Modal
         open={suggestQotdOpen}
-        onClose={() => setSuggestQotdOpen(false)}
+        onClose={() => { modalRevision.current.qotd += 1; setSuggestQotdOpen(false); }}
         title="Suggest a Question"
         subtitle="Pitch a Question of the Day prompt for campus review."
         maxWidthClass="max-w-md"
@@ -2951,7 +3144,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
       {/* Suggest a Battle Modal */}
       <Modal
         open={suggestBattleOpen}
-        onClose={() => setSuggestBattleOpen(false)}
+        onClose={() => { modalRevision.current.battle += 1; setSuggestBattleOpen(false); }}
         title="Suggest a Battle"
         subtitle="Pitch a This or That matchup for tomorrow's campus vote."
         maxWidthClass="max-w-md"

@@ -1,5 +1,14 @@
+import { FullscreenImageViewer } from './components/media/FullscreenImageViewer';
+import { imageViewer } from './components/media/imageViewerState';
+import { normalizeSearchQuery } from './services/remoteSearch';
+import { createInFlightReads, createRecoveryCycle, isCancelledRead } from './services/inFlightReads';
+import {
+  claimFeedPage, emptyFeedBoundary, feedBoundary, feedKey, feedReadArgs, mergeChatHistory, mergeRecoveryRecords,
+  normalizeFeedTag, ownFeedRequest, reconcileFeedPosts, wireFeedPage,
+  type FeedBoundary,
+} from './services/feedReconciliation';
 import type { ForYouHighlight } from './types';
-import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   CURRENT_USER,
   INITIAL_AUDIT_LOGS as DEMO_AUDIT_LOGS,
@@ -35,9 +44,9 @@ import type {
   UserProfile,
   UserRole,
 } from './types';
-import { currentPostAccess, revokeContentMedia, revokePost } from './services/contentRevocation';
+import { currentPostAccess, revokeContentMedia, revokePost, markPostDeleted } from './services/contentRevocation';
 import { currentRoomAccess, revokeRoom, roomAllowsPost } from './services/resourceAccess';
-import { denialStatus, scheduleSessionWork, sessionBoundary } from './services/sessionBoundary';
+import { denialStatus, scheduleSessionWork, sessionBoundary, writeBounded } from './services/sessionBoundary';
 import { purgeLegacyUserStorage, readSavedNoteIds, writeSavedNoteIds, writeSessionCollection } from './services/sessionStoragePolicy';
 import { authStorage, isDemoModeEnabled, mockAuthService } from './features/auth/mockAuth';
 import {
@@ -54,6 +63,8 @@ import {
   ApiError,
   apiClient,
   isBackendConfigured,
+  invalidateCommunityDetails,
+  invalidateFeedReads,
   resolvePrivateMediaUrl,
   setUnauthorizedHandler,
 } from './services/api';
@@ -72,6 +83,10 @@ import {
   mapBackendReport,
   mapBackendUser,
 } from './services/mappers';
+import {
+  createMutationLocks, createToggleIntents, deleteWithReconciliation, findComment,
+  createReplyDeletions, settleReplyDeletion, withoutReplies, insertConfirmed, insertConfirmedComment, retainAtPosition, updateComment, withReaction, projectInbox, runOwnedSubmission, validPostReply, visibleMutationPosts,
+} from './services/mutationOwnership';
 import { AppLayout } from './layouts/AppLayout';
 import { ReportModal } from './components/ReportModal';
 import { ShareSheetModal } from './components/ShareSheetModal';
@@ -208,77 +223,6 @@ const INITIAL_STUDENT_DIRECTORY: UserProfile[] = demoOnly<UserProfile>([
   })),
 ]);
 
-function insertNestedReply(
-  comments: PostComment[],
-  parentCommentId: string,
-  reply: PostComment
-): PostComment[] {
-  return comments.map((c) => {
-    if (c.id === parentCommentId) {
-      return { ...c, replies: [...(c.replies ?? []), reply] };
-    }
-    if (c.replies && c.replies.length > 0) {
-      return {
-        ...c,
-        replies: insertNestedReply(c.replies, parentCommentId, reply),
-      };
-    }
-    return c;
-  });
-}
-
-function replaceCommentIdRecursive(
-  comments: PostComment[],
-  tempId: string,
-  realId: string,
-  moderationStatus: ModerationStatus,
-  attachments?: import('./types').MediaAttachmentItem[]
-): PostComment[] {
-  return comments.map((c) => {
-    const nextReplies =
-      c.replies && c.replies.length > 0
-        ? replaceCommentIdRecursive(c.replies, tempId, realId, moderationStatus, attachments)
-        : c.replies;
-    if (c.id === tempId) {
-      return {
-        ...c,
-        id: realId,
-        moderationStatus,
-        attachments: attachments && attachments.length > 0 ? attachments : c.attachments,
-        replies: nextReplies,
-      };
-    }
-    return nextReplies !== c.replies ? { ...c, replies: nextReplies } : c;
-  });
-}
-
-function toggleCommentLikeRecursive(
-  comments: PostComment[],
-  commentId: string,
-  override?: { liked: boolean; likes: number }
-): PostComment[] {
-  return comments.map((c) => {
-    if (c.id === commentId) {
-      return {
-        ...c,
-        likedByMe: override ? override.liked : !c.likedByMe,
-        likes: override
-          ? override.likes
-          : c.likedByMe
-            ? Math.max(0, c.likes - 1)
-            : c.likes + 1,
-      };
-    }
-    if (c.replies && c.replies.length > 0) {
-      return {
-        ...c,
-        replies: toggleCommentLikeRecursive(c.replies, commentId, override),
-      };
-    }
-    return c;
-  });
-}
-
 function canRetainPost(post: CommunityPost) {
   return currentPostAccess().allows(post.id) && roomAllowsPost(post.communityId, post.isSharedToCampus);
 }
@@ -292,8 +236,13 @@ export function App() {
   const [view, setView] = useState<{ generation: number; notice: ToastMessage | null }>({
     generation: 0, notice: null,
   });
-  return <SessionApp key={view.generation} initialNotice={view.notice}
-    resetView={(notice) => setView((prev) => ({ generation: prev.generation + 1, notice }))} />;
+  return (
+    <>
+      <SessionApp key={view.generation} initialNotice={view.notice}
+        resetView={(notice) => setView((prev) => ({ generation: prev.generation + 1, notice }))} />
+      <FullscreenImageViewer />
+    </>
+  );
 }
 
 function SessionApp({ initialNotice, resetView }: {
@@ -502,12 +451,17 @@ function SessionApp({ initialNotice, resetView }: {
   const [studentDirectory, setStudentDirectory] = useState<UserProfile[]>([]);
   const [appeals, setAppeals] = useState<UserAppeal[]>([]);
   const [doubts, setDoubts] = useState<StudyDoubt[]>([]);
+  useLayoutEffect(() => imageViewer.checkStudyAccess(doubts), [doubts]);
   const [notes, setNotes] = useState<StudyNote[]>([]);
   const [openMic, setOpenMic] = useState<OpenMicEntry[]>([]);
   useEffect(() => {
     if (!invalidated.current) writeSessionCollection('dlink_v1_open_mic', openMic);
   }, [openMic]);
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
+  const pendingNotificationReadsRef = useRef(new Map<string, number>());
+  const [pendingNotificationReads, setPendingNotificationReads] = useState<ReadonlySet<string>>(() => new Set());
+  const confirmedNotificationReads = useRef(new Map<string, true>());
+  const clearedNotifications = useRef(new Map<string, true>());
   const [reports, setReports] = useState<ModerationReport[]>([]);
   const [blockedAuthors, setBlockedAuthors] = useState<PublicAuthor[]>([]);
   const [recentSearches, setRecentSearches] = useState<string[]>(['Canteen', 'DBMS', 'SRM AP']);
@@ -515,6 +469,12 @@ function SessionApp({ initialNotice, resetView }: {
   // Ephemeral UI states
   const [adminMode, setAdminMode] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const [remoteSearchOpen, setRemoteSearchOpen] = useState(true);
+  const [searchSubmission, setSearchSubmission] = useState<{ query: string } | null>(null);
+  const submitSearch = useCallback((value: string) => {
+    setRemoteSearchOpen(true);
+    setSearchSubmission({ query: normalizeSearchQuery(value) });
+  }, []);
   const [createOpen, setCreateOpen] = useState(false);
   const [composerPreset, setComposerPreset] = useState<{
     category?: PostCategory;
@@ -530,7 +490,7 @@ function SessionApp({ initialNotice, resetView }: {
   const [communitiesLoading, setCommunitiesLoading] = useState(false);
   const [backendError, setBackendError] = useState<string | null>(null);
   const optimisticSeqRef = useRef(0);
-  const chatHistoryInFlightRef = useRef<Map<string, Promise<void>>>(new Map());
+  const [chatHistoryReads] = useState(() => createInFlightReads<void>());
   const sectionLoadStateRef = useRef<{
     communities: 'idle' | 'loading' | 'loaded';
     study: 'idle' | 'loading' | 'loaded';
@@ -542,29 +502,75 @@ function SessionApp({ initialNotice, resetView }: {
   const isMountedRef = useRef(true);
   const currentUserIdRef = useRef(user.id);
   currentUserIdRef.current = user.id;
-  const reactingPostIdsRef = useRef<Set<string>>(new Set());
+  const [locks] = useState(createMutationLocks);
+  const [replyDeletes] = useState(createReplyDeletions);
+  const [reactionIntents] = useState(createToggleIntents<string, ReactionType | null>);
+  const [bookmarkIntents] = useState(createToggleIntents<string, boolean>);
+  const [commentLikeIntents] = useState(createToggleIntents<string, boolean>);
+  const bookmarkedPosts = useRef(new Map<string, boolean>());
+  const deletingPosts = useRef(new Set<string>());
+  const unverifiedDeletes = useRef(new Set<string>());
+  const [hiddenPostIds, setHiddenPostIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [removingPostIds, setRemovingPostIds] = useState<ReadonlySet<string>>(() => new Set());
+  const postFromProfile = useRef(new Map<string, CommunityPost>());
+  const [, updatePostInteractionVersion] = useState(0);
+
+  const updatePostInteraction = (id: string, patch: (post: CommunityPost) => CommunityPost) => {
+    const apply = (list: CommunityPost[]) => {
+      const index = list.findIndex((post) => post.id === id);
+      if (index === -1) return list;
+      const updated = patch(list[index]);
+      if (updated === list[index]) return list;
+      const next = list.slice();
+      next[index] = updated;
+      return next;
+    };
+    for (const entry of feedCacheRef.current.values()) entry.posts = apply(entry.posts);
+    setPendingFeedPosts(apply);
+    setPosts(apply);
+    const profilePost = postFromProfile.current.get(id);
+    if (profilePost) {
+      postFromProfile.current.set(id, patch(profilePost));
+      updatePostInteractionVersion((version) => version + 1);
+    }
+  };
+  const getMutationPost = (id: string) =>
+    collectionsRef.current.posts.find((post) => post.id === id) ?? postFromProfile.current.get(id);
+  const capturePostMutation = (post: CommunityPost) => {
+    const ownsPost = currentPostAccess().capture(post.id);
+    const ownsRoom = post.communityId ? currentRoomAccess().captureVersion(post.communityId) : () => true;
+    return () => !invalidated.current && ownsPost() && ownsRoom() && canRetainPost(post);
+  };
 
   useEffect(() => {
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
+      disposeRecoveryRef.current?.();
       realtimeClient.disconnect();
     };
   }, []);
-  const [postsPage, setPostsPage] = useState(1);
   const [feedFilter, setFeedFilter] = useState<FeedFilter>('for_you');
-  const feedFilterRef = useRef<FeedFilter>('for_you');
-  feedFilterRef.current = feedFilter;
+  const feedSelectionRef = useRef<{ filter: FeedFilter; tag: string | null }>({ filter: 'for_you', tag: null });
   const [pendingFeedPosts, setPendingFeedPosts] = useState<CommunityPost[]>([]);
   const [feedLoading, setFeedLoading] = useState(false);
   const feedRequestSeqRef = useRef(0);
+  const [renderedFeedGeneration, setRenderedFeedGeneration] = useState(0);
   const [homeHighlights, setHomeHighlights] = useState<ForYouHighlight[]>([]);
-  const feedCacheRef = useRef<
-    Partial<Record<FeedFilter, { posts: CommunityPost[]; page: number; hasMore: boolean; tag: string | null }>>
-  >({});
+  const feedBoundaryRef = useRef<FeedBoundary>(emptyFeedBoundary);
+  const [renderedBoundary, setRenderedBoundary] = useState<FeedBoundary>(emptyFeedBoundary);
+  const feedCacheRef = useRef(new Map<string, {
+    posts: CommunityPost[];
+    boundary: FeedBoundary;
+    highlights: ForYouHighlight[];
+  }>());
+  const headReadRef = useRef<{ generation: number; permission: number; promise: Promise<void> } | null>(null);
+  const pageReadRef = useRef<{ generation: number } | null>(null);
   const [activeTagFilter, setActiveTagFilter] = useState<string | null>(null);
   const [hasMorePosts, setHasMorePosts] = useState(false);
   const [loadingMorePosts, setLoadingMorePosts] = useState(false);
+  const renderedFeedRef = useRef({ generation: renderedFeedGeneration, posts, homeHighlights, boundary: renderedBoundary });
+  renderedFeedRef.current = { generation: renderedFeedGeneration, posts, homeHighlights, boundary: renderedBoundary };
 
   const hasBackendAuth = () => isBackendConfigured() && Boolean(authStorage.getToken());
 
@@ -582,8 +588,8 @@ function SessionApp({ initialNotice, resetView }: {
             const res = await apiClient.listCommunities();
             if (epoch !== sessionEpoch.current) return;
             const mappedComms = res.communities.map(mapBackendCommunity);
-            setCommunities(mappedComms);
-            const joined = mappedComms.filter((c) => c.isJoined);
+            reconcileCommunities(mappedComms);
+            const joined = mappedComms.filter((c) => c.isJoined && roomAccess.current.allows(c.id));
             joined.forEach((c) => realtimeClient.joinCommunity(c.id));
             const activeCid = activeChatIdRef.current;
             if (activeCid) {
@@ -637,9 +643,10 @@ function SessionApp({ initialNotice, resetView }: {
         if (state.funZone === 'idle') {
           state.funZone = 'loading';
           try {
+            const baseline = new Map(collectionsRef.current.openMic.map((entry) => [entry.id, entry]));
             const creativeRes = await apiClient.listCreativeEntries();
             if (epoch !== sessionEpoch.current) return;
-            setOpenMic(creativeRes.entries.map(mapBackendOpenMic));
+            setOpenMic((prev) => mergeRecoveryRecords(prev, creativeRes.entries.map(mapBackendOpenMic), baseline));
             state.funZone = 'loaded';
           } catch {
             if (epoch === sessionEpoch.current) state.funZone = 'idle';
@@ -710,14 +717,19 @@ function SessionApp({ initialNotice, resetView }: {
   );
 
   const roomAccess = useRef(currentRoomAccess());
-  const collectionsRef = useRef({ posts, communityMessages, communities });
-  collectionsRef.current = { posts, communityMessages, communities };
+  const collectionsRef = useRef({ posts, communityMessages, communities, notifications, doubts, openMic });
+  collectionsRef.current = { posts, communityMessages, communities, notifications, doubts, openMic };
 
-  const invalidatePost = useCallback((id: string, detail?: CommunityPost) => {
-    revokePost(id);
+  const invalidatePost = useCallback((id: string, detail?: CommunityPost, deleted = false) => {
+    if (deleted) markPostDeleted(id);
+    else revokePost(id);
+    unverifiedDeletes.current.delete(id);
+    postFromProfile.current.delete(id);
+    bookmarkedPosts.current.delete(id);
+    if (deletingPosts.current.delete(id)) setHiddenPostIds(new Set(deletingPosts.current));
     if (detail) revokeContentMedia(detail);
     collectionsRef.current.posts.filter((post) => post.id === id).forEach(revokeContentMedia);
-    for (const entry of Object.values(feedCacheRef.current)) {
+    for (const entry of feedCacheRef.current.values()) {
       if (!entry) continue;
       entry.posts.filter((post) => post.id === id).forEach(revokeContentMedia);
       entry.posts = entry.posts.filter((post) => post.id !== id);
@@ -729,7 +741,7 @@ function SessionApp({ initialNotice, resetView }: {
   const invalidateCommunity = useCallback((id: string, keepCampusPosts = false) => {
     revokeRoom(id, keepCampusPosts);
     realtimeClient.leaveCommunity(id);
-    chatHistoryInFlightRef.current.delete(id);
+    chatHistoryReads.invalidate(id);
     collectionsRef.current.communityMessages.filter((message) => message.communityId === id).forEach(revokeContentMedia);
     setCommunityMessages((prev) => prev.filter((message) => message.communityId !== id));
     setUnreadByCommunity((prev) => {
@@ -743,7 +755,7 @@ function SessionApp({ initialNotice, resetView }: {
       for (const item of collectionsRef.current.posts) {
         if (item.communityId === id && (!keepCampusPosts || !item.isSharedToCampus)) restrictedPosts.set(item.id, item);
       }
-      for (const entry of Object.values(feedCacheRef.current)) {
+      for (const entry of feedCacheRef.current.values()) {
         entry?.posts.forEach((item) => {
           if (item.communityId === id && (!keepCampusPosts || !item.isSharedToCampus)) restrictedPosts.set(item.id, item);
         });
@@ -766,7 +778,7 @@ function SessionApp({ initialNotice, resetView }: {
     if ((activeChat || privateDetail) && activeSectionRef.current === 'communities') {
       window.history.replaceState(null, '', getPathForSection('communities'));
     }
-  }, [invalidatePost]);
+  }, [chatHistoryReads, invalidatePost]);
 
   const reconcileCommunities = useCallback((next: Community[]) => {
     const indexed = new Map(next.map((item) => [item.id, item]));
@@ -782,56 +794,33 @@ function SessionApp({ initialNotice, resetView }: {
       : { ...item, isJoined: false, membershipStatus: 'NOT_JOINED' }));
   }, [invalidateCommunity]);
 
-  const mergeCommunityHistory = useCallback(
-    (prev: CommunityMessage[], communityId: string, mapped: CommunityMessage[]): CommunityMessage[] => {
-      const others = prev.filter((m) => m.communityId !== communityId);
-      const serverIds = new Set(mapped.map((m) => m.id));
-      const pending = prev.filter(
-        (m) => m.communityId === communityId && m.id.startsWith('msg-tmp-') && !serverIds.has(m.id)
-      );
-      const newerRealtime = prev.filter(
-        (m) =>
-          m.communityId === communityId &&
-          !m.id.startsWith('msg-tmp-') &&
-          !serverIds.has(m.id) &&
-          seenRealtimeIdsRef.current.has(m.id)
-      );
-      return [...others, ...mapped, ...newerRealtime, ...pending];
-    },
-    []
-  );
-
   const loadCommunityMessages = useCallback(
-    (communityId: string): Promise<void> => {
+    (communityId: string, after?: number): Promise<void> => {
       if (!isBackendConfigured() || !authStorage.getToken()) return Promise.resolve();
-      if (!roomAccess.current.allows(communityId)) return Promise.reject(new ApiError('Community access unavailable.', 403));
-      const canCommit = roomAccess.current.capture(communityId);
-      const existing = chatHistoryInFlightRef.current.get(communityId);
-      if (existing) return existing;
+      const access = roomAccess.current;
+      if (!access.allows(communityId)) return Promise.reject(new ApiError('Community access unavailable.', 403));
+      const canCommit = access.capture(communityId);
+      const key = JSON.stringify([communityId, access.version(communityId), 100, roleRef.current]);
 
-      const epoch = sessionEpoch.current;
-      const promise = apiClient
-        .listCommunityMessages(communityId)
-        .then((res) => {
-          if (epoch !== sessionEpoch.current || !isMountedRef.current || !canCommit()) return;
+      return chatHistoryReads.read(key, async (signal) => {
+        if (!canCommit()) return;
+        const before = new Set(collectionsRef.current.communityMessages
+          .filter((message) => message.communityId === communityId).map((message) => message.id));
+        try {
+          const res = await apiClient.listCommunityMessages(communityId, signal);
+          if (!isMountedRef.current || !canCommit() || signal.aborted) return;
           const mapped = res.messages.map(mapBackendMessage);
-          setCommunityMessages((prev) => mergeCommunityHistory(prev, communityId, mapped));
-        })
-        .catch((error: unknown) => {
-          if (canCommit() && error instanceof ApiError && denialStatus(error.status)) {
+          setCommunityMessages((prev) => !canCommit() || signal.aborted ? prev
+            : mergeChatHistory(prev, communityId, mapped, before));
+        } catch (error) {
+          if (canCommit() && !signal.aborted && error instanceof ApiError && denialStatus(error.status)) {
             invalidateCommunity(communityId);
           }
           throw error;
-        })
-        .finally(() => {
-          if (chatHistoryInFlightRef.current.get(communityId) === promise) {
-            chatHistoryInFlightRef.current.delete(communityId);
-          }
-        });
-      chatHistoryInFlightRef.current.set(communityId, promise);
-      return promise;
+        }
+      }, { group: communityId, after });
     },
-    [invalidateCommunity, mergeCommunityHistory]
+    [chatHistoryReads, invalidateCommunity]
   );
 
   const handleMarkChatRead = useCallback((communityId: string) => {
@@ -843,6 +832,89 @@ function SessionApp({ initialNotice, resetView }: {
     });
   }, []);
 
+  const discardDeniedFeed = useCallback((feed: { filter: FeedFilter; tag: string | null }) => {
+    feedCacheRef.current.delete(feedKey(feed));
+    feedBoundaryRef.current = emptyFeedBoundary;
+    setRenderedBoundary(emptyFeedBoundary);
+    setPosts([]);
+    setPendingFeedPosts([]);
+    setHomeHighlights([]);
+    setHasMorePosts(false);
+  }, []);
+
+  const readFeedHead = useCallback((
+    feed: { filter: FeedFilter; tag: string | null },
+    generation: number,
+    uid: string | undefined,
+    options: {
+      cachedPosts?: CommunityPost[];
+      preloaded?: ReturnType<typeof apiClient.listPosts>;
+      recoveryAfter?: number;
+    } = {},
+  ): Promise<void> => {
+    const ownsFeed = ownFeedRequest(feedRequestSeqRef, generation);
+    const permission = roomAccess.current.revision();
+    const ownsResult = () => ownsFeed() && roomAccess.current.revision() === permission;
+    const previous = headReadRef.current;
+    if (previous?.generation === generation && previous.permission === permission) {
+      if (options.recoveryAfter === undefined) return previous.promise;
+      // A visible refresh already underway may predate the reconnect.
+      return previous.promise.catch(() => {}).then(() => {
+        if (ownsResult()) return readFeedHead(feed, generation, uid, options);
+      });
+    }
+    const baseline = new Map((options.cachedPosts ?? renderedFeedRef.current.posts)
+      .map((post) => [post.id, post]));
+    const pendingAtStart = new Set(reactionIntents.keys());
+    const pendingCommentLikesAtStart = new Set(commentLikeIntents.keys());
+    const recovery = options.recoveryAfter !== undefined;
+    const promise = (async () => {
+      const response = await (options.preloaded ?? apiClient.listPosts(feedReadArgs(feed, 1), {
+        scope: String(generation), after: options.recoveryAfter,
+      }));
+      if (!ownsResult()) return;
+      const highlights = response.highlights ?? [];
+      const wire = wireFeedPage(response.posts, highlights);
+      const incoming = response.posts.map((post) => mapBackendPost(post, uid)).filter(canRetainPost);
+      if (feed.filter === 'for_you') setHomeHighlights(highlights);
+      const next = feedBoundary(feedBoundaryRef.current, 1, wire.ids, wire.full, wire.slots);
+      feedBoundaryRef.current = next;
+      setRenderedBoundary(next);
+      setHasMorePosts(next.hasMore);
+
+      const deferNewPosts = recovery && feed.filter === 'for_you';
+      if (deferNewPosts) {
+        const known = new Set(renderedFeedRef.current.posts.map((post) => post.id));
+        const unseen = incoming.filter((post) => !known.has(post.id));
+        if (unseen.length) setPendingFeedPosts((prev) => {
+          if (!ownsResult()) return prev;
+          const queued = new Set(prev.map((post) => post.id));
+          return [...unseen.filter((post) => canRetainPost(post) && !queued.has(post.id)), ...prev];
+        });
+      }
+      const pendingReactions = new Set([...pendingAtStart, ...reactionIntents.keys()]);
+      setPosts((prev) => {
+        if (!ownsResult()) return prev;
+        const current = new Set(prev.map((post) => post.id));
+        const updates = deferNewPosts ? incoming.filter((post) => current.has(post.id)) : incoming;
+        // Keep the current For You order during silent recovery.
+        return reconcileFeedPosts(prev, updates, baseline, wire.ids, canRetainPost, {
+          keepOrder: deferNewPosts, chronological: feed.filter !== 'for_you', pendingReactions,
+          pendingCommentLikes: new Set([...pendingCommentLikesAtStart, ...commentLikeIntents.keys()]),
+        });
+      });
+    })().catch((error: unknown) => {
+      if (ownsResult() && error instanceof ApiError && denialStatus(error.status)) {
+        discardDeniedFeed(feed);
+      }
+      throw error;
+    }).finally(() => {
+      if (headReadRef.current?.promise === promise) headReadRef.current = null;
+    });
+    headReadRef.current = { generation, permission, promise };
+    return promise;
+  }, [discardDeniedFeed]);
+
   const hydrateFromBackend = useCallback(
     async (
       activeRole: UserRole,
@@ -852,8 +924,13 @@ function SessionApp({ initialNotice, resetView }: {
       if (!isBackendConfigured() || !authStorage.getToken()) return;
       const epoch = sessionEpoch.current;
       setSavedNotesStatus('loading');
-      feedCacheRef.current = {};
-      feedRequestSeqRef.current += 1;
+      invalidateFeedReads(feedRequestSeqRef.current);
+      const generation = ++feedRequestSeqRef.current;
+      const ownsFeed = ownFeedRequest(feedRequestSeqRef, generation);
+      const feed = feedSelectionRef.current;
+      setRenderedFeedGeneration(generation);
+      setLoadingMorePosts(false);
+      setFeedLoading(false);
       sectionLoadStateRef.current = {
         communities: 'idle',
         study: 'idle',
@@ -864,28 +941,20 @@ function SessionApp({ initialNotice, resetView }: {
       setBackendLoading(true);
       setBackendError(null);
       try {
-        const postsPromise =
-          preloadedPostsPromise ?? apiClient.listPosts({ page: 1, limit: 20, filter: 'for_you' });
-
+        const inboxAtStart = new Map(collectionsRef.current.notifications.map((item) => [item.id, item]));
         // Fetch notifications in parallel without blocking Home feed readiness.
         void apiClient
           .getNotifications()
           .then((notifRes) => {
             if (epoch !== sessionEpoch.current) return;
-            setNotifications(notifRes.notifications.map(mapBackendNotification));
+            setNotifications((prev) => epoch !== sessionEpoch.current ? prev :
+              mergeRecoveryRecords(prev, notifRes.notifications.map(mapBackendNotification), inboxAtStart));
           })
           .catch(() => undefined);
 
         if (activeSectionRef.current === 'saved') void ensureSectionData('saved', activeRole);
-        const postsVal = await postsPromise;
+        await readFeedHead(feed, generation, currentUid, { preloaded: preloadedPostsPromise });
         if (epoch !== sessionEpoch.current) return;
-
-        setHomeHighlights(postsVal.highlights ?? []);
-        setPosts(postsVal.posts.map((p) => mapBackendPost(p, currentUid)).filter(canRetainPost));
-        setPendingFeedPosts([]);
-        setPostsPage(1);
-        setHasMorePosts(postsVal.posts.length === 20);
-        setBackendLoading(false);
 
         // Non-blocking background room subscription so realtime unread chat badges stay live on Home.
         void ensureSectionData('communities', activeRole);
@@ -894,16 +963,31 @@ function SessionApp({ initialNotice, resetView }: {
         }
       } catch (err) {
         if (epoch !== sessionEpoch.current) return;
-        setBackendError(err instanceof Error ? err.message : 'Unable to load campus feed.');
-        setBackendLoading(false);
+        if (ownsFeed() && !isCancelledRead(err)) {
+          setBackendError(err instanceof Error ? err.message : 'Unable to load campus feed.');
+        }
+      } finally {
+        if (ownsFeed()) setBackendLoading(false);
       }
     },
-    [ensureSectionData]
+    [ensureSectionData, readFeedHead]
   );
 
   const hasSocketConnectedRef = useRef(false);
+  const disposeRecoveryRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
+    let studyRead = 0;
+    const refreshStudy = () => {
+      if (!isMountedRef.current || !hasBackendAuth()) return;
+      const read = ++studyRead;
+      const { signal } = sessionBoundary.capture();
+      const baseline = new Map(collectionsRef.current.doubts.map((doubt) => [doubt.id, doubt]));
+      void apiClient.listDoubts().then((response) => {
+        if (signal.aborted || !isMountedRef.current || read !== studyRead) return;
+        setDoubts((current) => mergeRecoveryRecords(current, response.doubts.map(mapBackendDoubt), baseline));
+      }).catch(() => undefined);
+    };
     const unsubs = [
       realtimeClient.subscribe<{ post: any }>('post:created', (ev) => {
         if (!isMountedRef.current || !ev?.post?.id) return;
@@ -916,7 +1000,7 @@ function SessionApp({ initialNotice, resetView }: {
       }),
       realtimeClient.subscribe<{ id: string }>('post:deleted', (ev) => {
         if (!isMountedRef.current || !ev?.id) return;
-        invalidatePost(ev.id);
+        invalidatePost(ev.id, undefined, true);
       }),
       realtimeClient.subscribe<{
         user: { id: string; displayName?: string; avatarId?: string | null; department?: string; year?: string };
@@ -962,15 +1046,11 @@ function SessionApp({ initialNotice, resetView }: {
       }),
       realtimeClient.subscribe<{ postId: string; commentId: string }>('comment:deleted', (ev) => {
         if (!isMountedRef.current || !ev?.postId || !ev?.commentId) return;
-        const removeComment = (list: PostComment[]): PostComment[] =>
-          list
-            .filter((c) => c.id !== ev.commentId)
-            .map((c) => (c.replies?.length ? { ...c, replies: removeComment(c.replies) } : c));
-        setPosts((prev) =>
-          prev.map((p) =>
-            p.id === ev.postId ? { ...p, comments: removeComment(p.comments || []) } : p
-          )
-        );
+        imageViewer.revokedItem('commentId', ev.commentId);
+        locks.invalidate('delete-reply:' + JSON.stringify([ev.postId, ev.commentId]));
+        replyDeletes.hide(ev.postId, ev.commentId);
+        updatePostInteraction(ev.postId, (item) => withoutReplies(item, new Set([ev.commentId])));
+        updatePostInteractionVersion((v) => v + 1);
       }),
       realtimeClient.subscribe<{ postId: string; parentId?: string | null; comment: any }>(
         'comment:created',
@@ -1005,108 +1085,9 @@ function SessionApp({ initialNotice, resetView }: {
             attachments: Array.isArray(rawC.attachments) ? rawC.attachments : [],
             replies: [],
           };
-          const hasCommentId = (list: PostComment[], targetId: string): boolean =>
-            list.some(
-              (c) => c.id === targetId || (c.replies?.length ? hasCommentId(c.replies, targetId) : false)
-            );
-          const reconcileOptimistic = (
-            list: PostComment[],
-            parentId?: string | null
-          ): { updated: PostComment[]; reconciled: boolean } => {
-            if (!parentId) {
-              let matched = false;
-              const next = list.map((c) => {
-                if (
-                  !matched &&
-                  c.id.startsWith('c-') &&
-                  c.content === mappedComment.content &&
-                  Boolean(c.isAnonymous) === Boolean(mappedComment.isAnonymous)
-                ) {
-                  matched = true;
-                  return {
-                    ...c,
-                    id: mappedComment.id,
-                    author: mappedComment.author ?? c.author,
-                    likes: mappedComment.likes,
-                    attachments:
-                      mappedComment.attachments && mappedComment.attachments.length > 0
-                        ? mappedComment.attachments
-                        : c.attachments,
-                    isOwnComment: c.isOwnComment ?? true,
-                  };
-                }
-                return c;
-              });
-              return { updated: next, reconciled: matched };
-            }
-            let matched = false;
-            const next = list.map((c) => {
-              if (c.id === parentId) {
-                const replies = c.replies || [];
-                const inner = replies.map((r) => {
-                  if (
-                    !matched &&
-                    r.id.startsWith('r-') &&
-                    r.content === mappedComment.content &&
-                    Boolean(r.isAnonymous) === Boolean(mappedComment.isAnonymous)
-                  ) {
-                    matched = true;
-                    return {
-                      ...r,
-                      id: mappedComment.id,
-                      author: mappedComment.author ?? r.author,
-                      likes: mappedComment.likes,
-                      attachments:
-                        mappedComment.attachments && mappedComment.attachments.length > 0
-                          ? mappedComment.attachments
-                          : r.attachments,
-                      isOwnComment: r.isOwnComment ?? true,
-                    };
-                  }
-                  return r;
-                });
-                return matched ? { ...c, replies: inner } : c;
-              }
-              if (c.replies?.length) {
-                const sub = reconcileOptimistic(c.replies, parentId);
-                if (sub.reconciled) {
-                  matched = true;
-                  return { ...c, replies: sub.updated };
-                }
-              }
-              return c;
-            });
-            return { updated: next, reconciled: matched };
-          };
-          const insertComment = (list: PostComment[]): PostComment[] => {
-            if (!ev.parentId) {
-              if (list.some((c) => c.id === mappedComment.id)) return list;
-              return [...list, mappedComment];
-            }
-            return list.map((c) => {
-              if (c.id === ev.parentId) {
-                const replies = c.replies || [];
-                if (replies.some((r) => r.id === mappedComment.id)) return c;
-                return { ...c, replies: [...replies, mappedComment] };
-              }
-              if (c.replies?.length) {
-                return { ...c, replies: insertComment(c.replies) };
-              }
-              return c;
-            });
-          };
-          setPosts((prev) =>
-            prev.map((p) => {
-              if (p.id !== ev.postId) return p;
-              const current = p.comments || [];
-              if (hasCommentId(current, mappedComment.id)) return p;
-              const rec = reconcileOptimistic(current, ev.parentId);
-              if (rec.reconciled) {
-                return { ...p, comments: rec.updated };
-              }
-              return { ...p, comments: insertComment(current) };
-            })
-          );
+          updatePostInteraction(ev.postId, (post) => ({
+            ...post, comments: insertConfirmedComment(post.comments, mappedComment, ev.parentId ?? undefined),
+          }));
         }
       ),
       realtimeClient.subscribe<{
@@ -1115,13 +1096,10 @@ function SessionApp({ initialNotice, resetView }: {
         likes: number;
       }>('reaction:updated', (ev) => {
         if (!isMountedRef.current || !ev?.postId) return;
-        setPosts((prev) =>
-          prev.map((p) =>
-            p.id === ev.postId
-              ? { ...p, reactions: ev.reactions || {}, likes: Number(ev.likes ?? 0) }
-              : p
-          )
-        );
+        if (reactionIntents.has(ev.postId)) return;
+        updatePostInteraction(ev.postId, (post) => ({
+          ...post, reactions: ev.reactions || {}, likes: Math.max(0, Number(ev.likes ?? 0)),
+        }));
       }),
       realtimeClient.subscribe<{ report: any }>('moderation:report_updated', (ev) => {
         if (!isMountedRef.current || !ev?.report?.id) return;
@@ -1133,17 +1111,12 @@ function SessionApp({ initialNotice, resetView }: {
         'comment:liked',
         (ev) => {
           if (!isMountedRef.current || !ev?.postId || !ev?.commentId) return;
-          const patchLikes = (list: PostComment[]): PostComment[] =>
-            list.map((c) => ({
-              ...c,
-              likes: c.id === ev.commentId ? Number(ev.likes ?? c.likes) : c.likes,
-              replies: c.replies?.length ? patchLikes(c.replies) : [],
-            }));
-          setPosts((prev) =>
-            prev.map((p) =>
-              p.id === ev.postId ? { ...p, comments: patchLikes(p.comments || []) } : p
-            )
-          );
+          if (commentLikeIntents.has(JSON.stringify([ev.postId, ev.commentId]))) return;
+          updatePostInteraction(ev.postId, (post) => ({
+            ...post, comments: updateComment(post.comments, ev.commentId, (comment) => ({
+              ...comment, likes: Math.max(0, Number(ev.likes ?? comment.likes)),
+            })),
+          }));
         }
       ),
       realtimeClient.subscribe<{ notification: any }>('notification:created', (ev) => {
@@ -1153,20 +1126,8 @@ function SessionApp({ initialNotice, resetView }: {
           prev.some((n) => n.id === mapped.id) ? prev : [mapped, ...prev]
         );
       }),
-      realtimeClient.subscribe('study:doubt_created', () => {
-        if (!isMountedRef.current || !hasBackendAuth()) return;
-        void apiClient
-          .listDoubts()
-          .then((res) => setDoubts(res.doubts.map(mapBackendDoubt)))
-          .catch(() => {});
-      }),
-      realtimeClient.subscribe('study:doubt_updated', () => {
-        if (!isMountedRef.current || !hasBackendAuth()) return;
-        void apiClient
-          .listDoubts()
-          .then((res) => setDoubts(res.doubts.map(mapBackendDoubt)))
-          .catch(() => {});
-      }),
+      realtimeClient.subscribe('study:doubt_created', refreshStudy),
+      realtimeClient.subscribe('study:doubt_updated', refreshStudy),
       realtimeClient.subscribe<{ community: any }>('community:created', (ev) => {
         if (!isMountedRef.current || !ev?.community?.id) return;
         const mapped = mapBackendCommunity(ev.community);
@@ -1199,6 +1160,7 @@ function SessionApp({ initialNotice, resetView }: {
         'community:message:deleted',
         (ev) => {
           if (!isMountedRef.current || !ev?.messageId) return;
+          imageViewer.revokedItem('messageId', ev.messageId);
           setCommunityMessages((prev) =>
             prev.map((m) =>
               m.id === ev.messageId ? { ...m, moderationStatus: 'removed' } : m
@@ -1221,7 +1183,8 @@ function SessionApp({ initialNotice, resetView }: {
 
   const connectRealtime = (token: string) => {
     const epoch = sessionEpoch.current;
-    const ownsSocket = () => epoch === sessionEpoch.current && !invalidated.current;
+    let connectionLive = true;
+    const ownsSocket = () => connectionLive && epoch === sessionEpoch.current && !invalidated.current;
     let checkingSocketAuth = false;
     const verifySocketAuth = () => {
       if (!ownsSocket() || checkingSocketAuth) return;
@@ -1234,6 +1197,46 @@ function SessionApp({ initialNotice, resetView }: {
           endSession('home', 'Your access changed. Sign in again.', 'warning');
         }
       });
+    };
+    disposeRecoveryRef.current?.();
+    let connectedLast = false;
+    const recovery = createRecoveryCycle(async (boundary) => {
+      if (!ownsSocket() || !hasBackendAuth()) return;
+      const generation = feedRequestSeqRef.current;
+      const feed = feedSelectionRef.current;
+      const activeCid = activeChatIdRef.current;
+      const inboxAtStart = new Map(collectionsRef.current.notifications.map((item) => [item.id, item]));
+      const rosterAtStart = new Map(collectionsRef.current.communities.map((item) => [item.id, item]));
+      const reads = [
+        apiClient.getNotifications({ after: boundary }).then((res) => {
+          if (ownsSocket() && isMountedRef.current) {
+            setNotifications((prev) => !ownsSocket() ? prev
+              : mergeRecoveryRecords(prev, res.notifications.map(mapBackendNotification), inboxAtStart));
+          }
+        }),
+        apiClient.listCommunities(undefined, { after: boundary }).then((res) => {
+          if (ownsSocket() && isMountedRef.current) {
+            const live = new Map(collectionsRef.current.communities.map((item) => [item.id, item]));
+            const roster = res.communities.map(mapBackendCommunity).map((item) => {
+              const before = rosterAtStart.get(item.id);
+              const current = live.get(item.id);
+              // Preserve a server-confirmed join that finished after this read started.
+              return current?.isJoined && !before?.isJoined ? { ...item, isJoined: true, membershipStatus: current.membershipStatus } : item;
+            });
+            reconcileCommunities(roster);
+          }
+        }),
+        readFeedHead(feed, generation, currentUserIdRef.current, { recoveryAfter: boundary }),
+        ...(activeCid ? [loadCommunityMessages(activeCid, boundary)] : []),
+      ];
+      await Promise.allSettled(reads);
+    }, (work) => {
+      const timer = window.setTimeout(work, 200 + Math.floor(Math.random() * 1400));
+      return () => window.clearTimeout(timer);
+    });
+    disposeRecoveryRef.current = () => {
+      connectionLive = false;
+      recovery.dispose();
     };
     hasSocketConnectedRef.current = false;
     realtimeClient.connect(token, {
@@ -1281,86 +1284,12 @@ function SessionApp({ initialNotice, resetView }: {
         }
       },
       onConnectChange: (connected) => {
-        if (!isMountedRef.current) return;
-        if (connected) {
-          setRealtimeError(null);
-          if (hasSocketConnectedRef.current && hasBackendAuth()) {
-            const reconnectEpoch = sessionEpoch.current;
-            const jitterMs = 200 + Math.floor(Math.random() * 1400);
-            scheduleSessionWork(() => {
-              if (!isMountedRef.current || reconnectEpoch !== sessionEpoch.current || !hasBackendAuth()) {
-                return;
-              }
-              // Silent state reconciliation after a WebSocket reconnect (jittered to avoid reconnect storms)
-              void apiClient
-                .getNotifications()
-                .then((res) => {
-                  if (isMountedRef.current && reconnectEpoch === sessionEpoch.current) {
-                    setNotifications(res.notifications.map(mapBackendNotification));
-                  }
-                })
-                .catch(() => undefined);
-              void apiClient
-                .listCommunities()
-                .then((res) => {
-                  if (isMountedRef.current && reconnectEpoch === sessionEpoch.current) {
-                    reconcileCommunities(res.communities.map(mapBackendCommunity));
-                  }
-                })
-                .catch(() => undefined);
-              const activeCid = activeChatIdRef.current;
-              if (activeCid) {
-                void loadCommunityMessages(activeCid).catch(() => undefined);
-              }
-              // Reconcile existing feed items (reactions/comments/edits) without reshuffling For You
-              const activeFeed = feedFilterRef.current;
-              void apiClient
-                .listPosts({ page: 1, limit: 20, filter: activeFeed })
-                .then((res) => {
-                  if (!isMountedRef.current || reconnectEpoch !== sessionEpoch.current) return;
-                  if (activeFeed === 'for_you') setHomeHighlights(res.highlights ?? []);
-                  const serverPosts = res.posts.map((p) =>
-                    mapBackendPost(p, currentUserIdRef.current)
-                  ).filter(canRetainPost);
-                  const byId = new Map(serverPosts.map((p) => [p.id, p]));
-                  const unseen: CommunityPost[] = [];
-                  setPosts((prev) => {
-                    const prevIds = new Set(prev.map((p) => p.id));
-                    serverPosts.forEach((sp) => {
-                      if (!prevIds.has(sp.id)) unseen.push(sp);
-                    });
-                    const updated = prev.map((existing) => {
-                      const fresh = byId.get(existing.id);
-                      if (!fresh) return existing;
-                      return {
-                        ...existing,
-                        title: fresh.title,
-                        content: fresh.content,
-                        likes: fresh.likes,
-                        reactions: fresh.reactions,
-                        myReaction: fresh.myReaction,
-                        likedByMe: fresh.likedByMe,
-                        comments: fresh.comments,
-                      };
-                    });
-                    if (activeFeed !== 'for_you' && unseen.length > 0) {
-                      return [...unseen, ...updated];
-                    }
-                    return updated;
-                  });
-                  if (activeFeed === 'for_you' && unseen.length > 0) {
-                    setPendingFeedPosts((prev) => {
-                      const existingIds = new Set(prev.map((p) => p.id));
-                      const fresh = unseen.filter((p) => !existingIds.has(p.id));
-                      return fresh.length > 0 ? [...fresh, ...prev] : prev;
-                    });
-                  }
-                })
-                .catch(() => undefined);
-            }, jitterMs);
-          }
-          hasSocketConnectedRef.current = true;
-        }
+        if (!isMountedRef.current || connected === connectedLast) return;
+        connectedLast = connected;
+        if (!connected) return;
+        setRealtimeError(null);
+        if (hasSocketConnectedRef.current) recovery.reconnect();
+        hasSocketConnectedRef.current = true;
       },
       onRoomDenied: invalidateCommunity,
       onServerDisconnect: verifySocketAuth,
@@ -1446,98 +1375,103 @@ function SessionApp({ initialNotice, resetView }: {
   });
 
   const loadMorePosts = useCallback(async () => {
-    if (!hasBackendAuth() || loadingMorePosts || !hasMorePosts) return;
-    const epoch = sessionEpoch.current;
-    const sequence = feedRequestSeqRef.current;
-    const ownsResult = () => epoch === sessionEpoch.current && sequence === feedRequestSeqRef.current;
-    const nextPage = postsPage + 1;
+    if (!hasBackendAuth()) return;
+    const generation = feedRequestSeqRef.current;
+    const ownsResult = ownFeedRequest(feedRequestSeqRef, generation);
+    if (!feedBoundaryRef.current.hasMore) return;
+    const request = claimFeedPage(pageReadRef, generation);
+    if (!request) return;
+    const feed = feedSelectionRef.current;
     setLoadingMorePosts(true);
     const done = loadingProgress.start();
+    let permission = roomAccess.current.revision();
     try {
-      const res = await apiClient.listPosts({
-        page: nextPage,
-        limit: 20,
-        filter: feedFilter,
-        tag: activeTagFilter ?? undefined,
-      });
-      if (!ownsResult()) return;
-      const mapped = res.posts.map((p) => mapBackendPost(p, user.id)).filter(canRetainPost);
-      setPosts((prev) => {
-        const existing = new Set(prev.map((p) => p.id));
-        const additions = mapped.filter((p) => !existing.has(p.id));
-        return [...prev, ...additions];
-      });
-      setPostsPage(nextPage);
-      setHasMorePosts(res.posts.length === 20);
+      const head = headReadRef.current;
+      if (head?.generation === generation) await head.promise.catch(() => {});
+      if (!ownsResult() || !request.isCurrent() || !feedBoundaryRef.current.hasMore) return;
+      const boundary = feedBoundaryRef.current;
+      permission = roomAccess.current.revision();
+      const nextPage = boundary.page + 1;
+      const baseline = new Map(renderedFeedRef.current.posts.map((post) => [post.id, post]));
+      const pendingAtStart = new Set(reactionIntents.keys());
+      const pendingCommentLikesAtStart = new Set(commentLikeIntents.keys());
+      const res = await apiClient.listPosts(feedReadArgs(feed, nextPage), { scope: String(generation) });
+      if (!ownsResult() || !request.isCurrent() || feedBoundaryRef.current !== boundary ||
+          roomAccess.current.revision() !== permission) return;
+      const wire = wireFeedPage(res.posts, res.highlights);
+      const next = feedBoundary(boundary, nextPage, wire.ids, wire.full);
+      const mapped = res.posts.map((post) => mapBackendPost(post, currentUserIdRef.current));
+      feedBoundaryRef.current = next;
+      setRenderedBoundary(next);
+      setHasMorePosts(next.hasMore);
+      const pendingReactions = new Set([...pendingAtStart, ...reactionIntents.keys()]);
+      setPosts((prev) => ownsResult()
+        ? reconcileFeedPosts(prev, mapped, baseline, next.confirmed, canRetainPost, {
+            chronological: feed.filter !== 'for_you', pendingReactions,
+            pendingCommentLikes: new Set([...pendingCommentLikesAtStart, ...commentLikeIntents.keys()]),
+          }) : prev);
     } catch (err) {
-      if (ownsResult()) showToast(err instanceof Error ? err.message : 'Failed to load more posts', 'warning');
+      if (roomAccess.current.revision() !== permission) return;
+      if (ownsResult() && err instanceof ApiError && denialStatus(err.status)) discardDeniedFeed(feed);
+      if (ownsResult() && !isCancelledRead(err)) {
+        showToast(err instanceof Error ? err.message : 'Failed to load more posts', 'warning');
+      }
     } finally {
       done();
-      if (epoch === sessionEpoch.current) setLoadingMorePosts(false);
+      if (request.release() && ownsResult()) setLoadingMorePosts(false);
     }
-  }, [activeTagFilter, feedFilter, hasMorePosts, loadingMorePosts, postsPage, user.id]);
+  }, [discardDeniedFeed]);
 
-  const handleFeedFilterChange = useCallback(
-    async (nextFilter: FeedFilter) => {
-      const prevFilter = feedFilterRef.current;
-      if (prevFilter !== nextFilter && !feedLoading) {
-        feedCacheRef.current[prevFilter] = {
-          posts,
-          page: postsPage,
-          hasMore: hasMorePosts,
-          tag: activeTagFilter,
-        };
-      }
-      setFeedFilter(nextFilter);
-      setPendingFeedPosts([]);
-      if (!hasBackendAuth()) return;
+  const selectFeed = useCallback(async (filter: FeedFilter, tag: string | null) => {
+    const feed = { filter, tag };
+    const key = feedKey(feed);
+    const previousKey = feedKey(feedSelectionRef.current);
+    const generation = feedRequestSeqRef.current;
+    const displayed = renderedFeedRef.current;
+    if (key === previousKey && headReadRef.current?.generation === generation &&
+        headReadRef.current.permission === roomAccess.current.revision()) return;
+    if (displayed.generation === generation && displayed.boundary.page) {
+      writeBounded(feedCacheRef.current, previousKey, {
+        posts: displayed.posts, boundary: displayed.boundary, highlights: displayed.homeHighlights,
+      }, 12);
+    }
+    feedSelectionRef.current = feed;
+    setFeedFilter(filter);
+    setActiveTagFilter(tag);
+    setPendingFeedPosts([]);
+    if (!hasBackendAuth()) return;
 
-      const reqSeq = ++feedRequestSeqRef.current;
-      const cached = feedCacheRef.current[nextFilter];
-      const hasValidCache = Boolean(cached && cached.tag === activeTagFilter);
-      if (hasValidCache && cached) {
-        setPosts(cached.posts);
-        setPostsPage(cached.page);
-        setHasMorePosts(cached.hasMore);
-        setFeedLoading(false);
-      } else {
-        setPosts([]);
-        setFeedLoading(true);
-      }
-
-      const done = loadingProgress.start();
-      try {
-        const res = await apiClient.listPosts({
-          page: 1,
-          limit: 20,
-          filter: nextFilter,
-          tag: activeTagFilter ?? undefined,
-        });
-        if (reqSeq !== feedRequestSeqRef.current) return;
-        if (nextFilter === 'for_you') setHomeHighlights(res.highlights ?? []);
-        const mapped = res.posts.map((p) => mapBackendPost(p, user.id)).filter(canRetainPost);
-        const nextHasMore = res.posts.length === 20;
-        setPosts(mapped);
-        setPostsPage(1);
-        setHasMorePosts(nextHasMore);
-        feedCacheRef.current[nextFilter] = {
-          posts: mapped,
-          page: 1,
-          hasMore: nextHasMore,
-          tag: activeTagFilter,
-        };
-      } catch (err) {
-        if (reqSeq !== feedRequestSeqRef.current) return;
+    const nextGeneration = ++feedRequestSeqRef.current;
+    invalidateFeedReads(generation);
+    const ownsResult = ownFeedRequest(feedRequestSeqRef, nextGeneration);
+    const cached = feedCacheRef.current.get(key);
+    const cachedPosts = cached?.posts.filter(canRetainPost) ?? [];
+    feedBoundaryRef.current = cached?.boundary ?? emptyFeedBoundary;
+    setRenderedBoundary(feedBoundaryRef.current);
+    pageReadRef.current = null;
+    setRenderedFeedGeneration(nextGeneration);
+    setLoadingMorePosts(false);
+    setBackendLoading(false);
+    setBackendError(null);
+    setPosts(cachedPosts);
+    setHomeHighlights(cached?.highlights ?? []);
+    setHasMorePosts(feedBoundaryRef.current.hasMore);
+    setFeedLoading(!cached);
+    const done = loadingProgress.start();
+    try {
+      await readFeedHead(feed, nextGeneration, currentUserIdRef.current, { cachedPosts });
+    } catch (err) {
+      if (ownsResult() && !isCancelledRead(err)) {
         showToast(err instanceof Error ? err.message : 'Failed to refresh feed', 'warning');
-      } finally {
-        if (reqSeq === feedRequestSeqRef.current) {
-          setFeedLoading(false);
-        }
-        done();
       }
-    },
-    [activeTagFilter, feedLoading, hasMorePosts, posts, postsPage, user.id]
-  );
+    } finally {
+      if (ownsResult()) setFeedLoading(false);
+      done();
+    }
+  }, [readFeedHead]);
+
+  const handleFeedFilterChange = useCallback((filter: FeedFilter) =>
+    selectFeed(filter, feedSelectionRef.current.tag), [selectFeed]);
 
   const handleFlushPendingPosts = useCallback(() => {
     setPendingFeedPosts((pending) => {
@@ -1551,41 +1485,8 @@ function SessionApp({ initialNotice, resetView }: {
     });
   }, []);
 
-  const handleTagFilterChange = useCallback(
-    async (nextTag: string | null) => {
-      const normalized = nextTag ? nextTag.replace(/^#/, '').trim() : null;
-      setActiveTagFilter(normalized);
-      feedCacheRef.current = {};
-      if (!hasBackendAuth()) return;
-      const reqSeq = ++feedRequestSeqRef.current;
-      setFeedLoading(true);
-      const done = loadingProgress.start();
-      try {
-        const res = await apiClient.listPosts({
-          page: 1,
-          limit: 20,
-          filter: feedFilter,
-          tag: normalized ?? undefined,
-        });
-        if (reqSeq !== feedRequestSeqRef.current) return;
-        if (feedFilter === 'for_you') setHomeHighlights(res.highlights ?? []);
-        const mapped = res.posts.map((p) => mapBackendPost(p, user.id)).filter(canRetainPost);
-        const nextHasMore = res.posts.length === 20;
-        setPosts(mapped);
-        setPostsPage(1);
-        setHasMorePosts(nextHasMore);
-      } catch (err) {
-        if (reqSeq !== feedRequestSeqRef.current) return;
-        showToast(err instanceof Error ? err.message : 'Failed to filter by hashtag', 'warning');
-      } finally {
-        if (reqSeq === feedRequestSeqRef.current) {
-          setFeedLoading(false);
-        }
-        done();
-      }
-    },
-    [feedFilter, user.id]
-  );
+  const handleTagFilterChange = useCallback((tag: string | null) =>
+    selectFeed(feedSelectionRef.current.filter, normalizeFeedTag(tag)), [selectFeed]);
 
   useEffect(() => {
     try { purgeLegacyUserStorage(window.localStorage); } catch { /* storage unavailable */ }
@@ -1662,7 +1563,7 @@ function SessionApp({ initialNotice, resetView }: {
         attempt === 0 &&
         parseSectionFromLocation() === 'home';
       const speculativePostsPromise = canSpeculateHomePosts
-        ? apiClient.listPosts({ page: 1, limit: 20, filter: 'for_you' })
+        ? apiClient.listPosts(feedReadArgs({ filter: 'for_you', tag: null }, 1), { scope: 'startup' })
         : undefined;
       speculativePostsPromise?.catch(() => undefined);
 
@@ -1873,10 +1774,12 @@ function SessionApp({ initialNotice, resetView }: {
 
   useEffect(() => {
     activeSectionRef.current = activeSection;
+    imageViewer.routeChanged();
   }, [activeSection]);
 
   useEffect(() => {
     const syncFromUrl = () => {
+      imageViewer.routeChanged();
       const wasPostDetail = activeSectionRef.current === 'post-detail';
       const wasViewingPublicProfile =
         activeSectionRef.current === 'profile' && Boolean(profileOriginRef.current);
@@ -1964,10 +1867,13 @@ function SessionApp({ initialNotice, resetView }: {
         setActiveSection('access-denied');
       }
     };
-    window.addEventListener('popstate', syncFromUrl);
+    const onPopState = () => {
+      if (!imageViewer.pop()) syncFromUrl();
+    };
+    window.addEventListener('popstate', onPopState);
     window.addEventListener('hashchange', syncFromUrl);
     return () => {
-      window.removeEventListener('popstate', syncFromUrl);
+      window.removeEventListener('popstate', onPopState);
       window.removeEventListener('hashchange', syncFromUrl);
     };
   }, [authSession.role, ensureSectionData]);
@@ -2003,65 +1909,61 @@ function SessionApp({ initialNotice, resetView }: {
   };
 
   const blockedIds = new Set(blockedAuthors.map((b) => b.id));
-  const visiblePosts = posts.filter(
-    (p) => canRetainPost(p) &&
-      (p.isAnonymous || !p.author || !blockedIds.has(p.author.id))
-  );
+  const projectBookmark = (post: CommunityPost) => {
+    post = replyDeletes.project(post);
+    const bookmarked = bookmarkedPosts.current.get(post.id);
+    return bookmarked === undefined || bookmarked === post.bookmarked ? post : { ...post, bookmarked };
+  };
+  const canShowPost = (post: CommunityPost) => canRetainPost(post) &&
+    (post.isAnonymous || !post.author || !blockedIds.has(post.author.id));
+  const visiblePosts = visibleMutationPosts(posts, hiddenPostIds, canShowPost).map(projectBookmark);
+  const savedCandidates = activeSection === 'saved' || activeSection === 'profile'
+    ? [...new Map([
+      ...visibleMutationPosts([...postFromProfile.current.values()], hiddenPostIds, canShowPost)
+        .map(projectBookmark).filter((post) => post.bookmarked),
+      ...visiblePosts,
+    ].map((post) => [post.id, post])).values()]
+    : visiblePosts;
 
   const enabledKeywordWords = keywords.filter((k) => k.isEnabled).map((k) => k.word);
 
-  // Post interactions
-  const handleToggleLike = (postId: string) => {
-    handleReactPost(postId, 'like');
-  };
+  const handleToggleLike = (postId: string) => handleReactPost(postId, 'like');
 
   const handleReactPost = (postId: string, reaction: ReactionType) => {
-    if (hasBackendAuth() && reactingPostIdsRef.current.has(postId)) return;
-    const prevPosts = posts;
-    setPosts((prev) =>
-      prev.map((p) => {
-        if (p.id !== postId) return p;
-        const prevReaction = p.myReaction;
-        const nextReactions = { ...(p.reactions ?? {}) };
-
-        if (prevReaction === reaction) {
-          nextReactions[reaction] = Math.max(0, (nextReactions[reaction] ?? 1) - 1);
-          return {
-            ...p,
-            myReaction: null,
-            likedByMe: false,
-            likes: Math.max(0, p.likes - 1),
-            reactions: nextReactions,
-          };
-        }
-
-        if (prevReaction) {
-          nextReactions[prevReaction] = Math.max(0, (nextReactions[prevReaction] ?? 1) - 1);
-        }
-        nextReactions[reaction] = (nextReactions[reaction] ?? 0) + 1;
-
-        return {
-          ...p,
-          myReaction: reaction,
-          likedByMe: true,
-          likes: prevReaction ? p.likes : p.likes + 1,
-          reactions: nextReactions,
-        };
-      })
-    );
-    if (hasBackendAuth()) {
-      reactingPostIdsRef.current.add(postId);
-      apiClient
-        .reactPost(postId, reaction)
-        .catch((err) => {
-          if (invalidated.current) return;
-          setPosts(prevPosts.filter(canRetainPost));
-          showToast(err instanceof Error ? err.message : 'Reaction failed', 'warning');
-        })
-        .finally(() => {
-          reactingPostIdsRef.current.delete(postId);
-        });
+    const post = getMutationPost(postId);
+    if (!post || deletingPosts.current.has(postId) || !canRetainPost(post)) return;
+    if (!hasBackendAuth()) {
+      updatePostInteraction(postId, (item) => withReaction(item, item.myReaction === reaction ? null : reaction));
+      return;
     }
+    const owns = capturePostMutation(post);
+    void reactionIntents.change(postId, (value) => value === reaction ? null : reaction, {
+      current: post.myReaction ?? null,
+      owns,
+      paint: (value) => updatePostInteraction(postId, (item) => withReaction(item, value)),
+      send: async (confirmed, desired) => {
+        const type = desired ?? confirmed;
+        if (!type) return null;
+        const result = await apiClient.reactPost(postId, type);
+        if (!owns()) return confirmed;
+        const reacted = result.reacted;
+        updatePostInteraction(postId, (item) => withReaction({
+          ...item, reactions: result.reactions, likes: result.likes,
+          myReaction: reacted, likedByMe: Boolean(reacted),
+        }, reactionIntents.desired(postId) ?? null));
+        return reacted;
+      },
+      reconcile: async () => {
+        const { post: raw } = await apiClient.getPost(postId, AbortSignal.timeout(3000));
+        const fresh = mapBackendPost(raw, user.id);
+        if (owns()) updatePostInteraction(postId, (item) => ({
+          ...item, likes: fresh.likes, reactions: fresh.reactions,
+          myReaction: fresh.myReaction, likedByMe: fresh.likedByMe,
+        }));
+        return fresh.myReaction ?? null;
+      },
+      failed: (error) => showToast(error instanceof Error ? error.message : 'Reaction failed', 'warning'),
+    });
   };
 
   const handleEditPost = (postId: string, nextTitle: string | undefined, nextContent: string) => {
@@ -2108,21 +2010,60 @@ function SessionApp({ initialNotice, resetView }: {
     );
   };
 
-  const handleDeletePost = (postId: string) => {
-    if (hasBackendAuth()) {
-      apiClient
-        .deletePost(postId)
-        .then(() => {
-          setPosts((prev) => prev.filter((p) => p.id !== postId));
-          showToast('Deleted', 'info');
-        })
-        .catch((err) => {
-          showToast(err instanceof Error ? err.message : 'Failed to delete post', 'warning');
-        });
+  const handleDeletePost = async (postId: string, supplied?: CommunityPost) => {
+    const post = getMutationPost(postId) ?? supplied;
+    if (!post || !canRetainPost(post) || deletingPosts.current.has(postId) ||
+        deletingPosts.current.size >= 64 || !window.confirm('Delete this post?')) return;
+    setRemovingPostIds((prev) => new Set(prev).add(postId));
+    scheduleSessionWork(() => setRemovingPostIds((prev) => new Set([...prev].filter((id) => id !== postId))), 220);
+    if (!hasBackendAuth()) {
+      invalidatePost(postId, post, true);
       return;
     }
-    setPosts((prev) => prev.filter((p) => p.id !== postId));
-    showToast('Deleted', 'info');
+
+    const op = locks.begin('delete:' + postId, capturePostMutation(post));
+    if (!op) return;
+    const feed = feedKey(feedSelectionRef.current);
+    const list = collectionsRef.current.posts;
+    const index = list.findIndex(({ id }) => id === postId);
+    const before = list[index - 1]?.id;
+    const after = list[index + 1]?.id;
+    deletingPosts.current.add(postId);
+    imageViewer.postDeletionPending(postId);
+    setHiddenPostIds(new Set(deletingPosts.current));
+
+    try {
+      const result = await deleteWithReconciliation(op.owns, () => apiClient.deletePost(postId), async () => {
+        const { post: raw } = await apiClient.getPost(postId, AbortSignal.timeout(3000));
+        return mapBackendPost(raw, user.id);
+      });
+      if (!op.owns()) return;
+      if (result.kind === 'deleted' || result.kind === 'unavailable') {
+        invalidatePost(postId, post, result.kind === 'deleted');
+      }
+      if (result.kind === 'restore') {
+        const restored = result.post ?? post;
+        if (!canRetainPost(restored)) {
+          invalidatePost(postId, restored);
+        } else {
+          if (index >= 0 && feed === feedKey(feedSelectionRef.current)) {
+            setPosts((prev) => retainAtPosition(prev, restored, index, before, after));
+          }
+          deletingPosts.current.delete(postId);
+          setHiddenPostIds(new Set(deletingPosts.current));
+        }
+      }
+      if (result.kind === 'unknown') {
+        unverifiedDeletes.current.add(postId);
+        setHiddenPostIds(new Set(deletingPosts.current));
+      }
+      if (result.kind === 'restore' || result.kind === 'unavailable' || result.kind === 'unknown') {
+        showToast(result.kind === 'unknown' ? 'Could not verify whether the post was deleted.' :
+          result.kind === 'unavailable' ? 'This post is no longer available.' : 'Could not delete the post.', 'warning');
+      }
+    } finally {
+      op.release();
+    }
   };
 
   const handleToggleArchivePost = (postId: string) => {
@@ -2193,7 +2134,7 @@ function SessionApp({ initialNotice, resetView }: {
 
     setPosts(patchPostsList);
     setPendingFeedPosts(patchPostsList);
-    Object.values(feedCacheRef.current).forEach((entry) => {
+    feedCacheRef.current.forEach((entry) => {
       if (entry) entry.posts = patchPostsList(entry.posts);
     });
 
@@ -2273,28 +2214,25 @@ function SessionApp({ initialNotice, resetView }: {
   };
 
   const handleToggleBookmark = (postId: string) => {
-    if (hasBackendAuth()) {
-      apiClient
-        .toggleBookmark(postId)
-        .then((res) => {
-          setPosts((prev) =>
-            prev.map((p) => (p.id === postId ? { ...p, bookmarked: res.bookmarked } : p))
-          );
-          showToast(res.bookmarked ? 'Saved' : 'Removed', 'info');
-        })
-        .catch((err) => {
-          showToast(err instanceof Error ? err.message : 'Bookmark update failed', 'warning');
-        });
+    const post = getMutationPost(postId);
+    if (!post || deletingPosts.current.has(postId) || !canRetainPost(post)) return;
+    const paint = (bookmarked: boolean) => {
+      writeBounded(bookmarkedPosts.current, postId, bookmarked, 512);
+      updatePostInteraction(postId, (item) => ({ ...item, bookmarked }));
+    };
+    const current = Boolean(projectBookmark(post).bookmarked);
+    if (!hasBackendAuth()) {
+      paint(!current);
       return;
     }
-    setPosts((prev) =>
-      prev.map((p) => {
-        if (p.id !== postId) return p;
-        const nextSaved = !p.bookmarked;
-        showToast(nextSaved ? 'Saved' : 'Removed', 'info');
-        return { ...p, bookmarked: nextSaved };
-      })
-    );
+    void bookmarkIntents.change(postId, (value) => !value, {
+      current,
+      owns: capturePostMutation(post),
+      paint,
+      send: async () => (await apiClient.toggleBookmark(postId)).bookmarked,
+      reconcile: async () => Boolean((await apiClient.getPost(postId, AbortSignal.timeout(3000))).post.bookmarked),
+      failed: (error) => showToast(error instanceof Error ? error.message : 'Bookmark update failed', 'warning'),
+    });
   };
 
   const handleSharePost = async (postId: string) => {
@@ -2348,294 +2286,126 @@ function SessionApp({ initialNotice, resetView }: {
     showToast('Voted');
   };
 
-  const handleAddComment = async (
-    postId: string,
-    content: string,
-    isAnonymous: boolean,
-    mediaIds?: string[],
-    attachments?: import('./types').MediaAttachmentItem[]
+  const submitComment = async (
+    postId: string, content: string, isAnonymous: boolean,
+    mediaIds?: string[], attachments?: import('./types').MediaAttachmentItem[],
+    parentId?: string, replyToAuthor?: string,
   ): Promise<boolean> => {
-    if (user.isSuspended) {
-      showToast('Account suspended from commenting.', 'warning');
+    const post = getMutationPost(postId);
+    if (!post || user.isSuspended || deletingPosts.current.has(postId) ||
+        !validPostReply(parentId, mediaIds, attachments)) return false;
+    const op = locks.begin(JSON.stringify(['comment', postId, parentId]), capturePostMutation(post));
+    if (!op) return false;
+    try {
+      const response = hasBackendAuth() ? await apiClient.addComment(postId, {
+        content, isAnonymous, parentId, mediaIds: mediaIds?.length ? mediaIds : undefined,
+      }) : undefined;
+      if (!op.owns()) return false;
+      const raw = response?.comment;
+      const rootParent = parentId
+        ? post.comments.find((comment) => comment.id === parentId || findComment(comment.replies ?? [], parentId))?.id ?? parentId
+        : undefined;
+      const held = response?.heldForReview ?? checkContentModeration(content, enabledKeywordWords).flagged;
+      const comment: PostComment = {
+        id: raw?.id ?? crypto.randomUUID(), isAnonymous, isOwnComment: true,
+        author: isAnonymous ? undefined : {
+          id: user.id, name: user.displayName, handle: user.handle, avatarColor: user.avatarColor,
+          avatarId: user.avatarId ?? null, initials: user.initials,
+          department: user.department, year: user.year, verified: true,
+        },
+        content: raw?.content ?? content, timestamp: 'Just now', likes: Number(raw?.likes ?? 0),
+        replyToAuthor, moderationStatus: held ? 'pending_review' : 'published', reportedBy: [],
+        attachments: raw?.attachments ?? attachments, replies: [],
+      };
+      updatePostInteraction(postId, (item) => ({
+        ...item, comments: insertConfirmedComment(item.comments, comment, raw?.parentId ?? rootParent),
+      }));
+      showToast(held ? 'Held for moderation review.' : parentId ? 'Reply posted' : 'Comment posted',
+        held ? 'warning' : 'success');
+      return true;
+    } catch (error) {
+      if (op.owns()) showToast(error instanceof Error ? error.message : 'Could not post reply', 'warning');
       return false;
+    } finally {
+      op.release();
     }
-    const modCheck = checkContentModeration(content, enabledKeywordWords);
-    const status: ModerationStatus = modCheck.flagged ? 'pending_review' : 'published';
-
-    const prevPosts = posts;
-    const tempId = `c-${Date.now()}`;
-    const newComment: PostComment = {
-      id: tempId,
-      isAnonymous,
-      isOwnComment: true,
-      realAuthorId: user.id,
-      ...(isAnonymous
-        ? {}
-        : {
-            author: {
-              id: user.id,
-              name: user.displayName,
-              handle: user.handle,
-              avatarColor: user.avatarColor,
-              avatarId: user.avatarId ?? null,
-              initials: user.initials,
-              department: user.department,
-              year: user.year,
-              verified: true,
-            },
-          }),
-      content,
-      timestamp: 'Just now',
-      likes: 0,
-      moderationStatus: status,
-      reportedBy: [],
-      attachments: attachments && attachments.length > 0 ? attachments : undefined,
-      replies: [],
-    };
-
-    setPosts((prev) =>
-      prev.map((p) =>
-        p.id === postId ? { ...p, comments: [...p.comments, newComment] } : p
-      )
-    );
-    if (hasBackendAuth()) {
-      try {
-        const res = await apiClient.addComment(postId, {
-          content,
-          isAnonymous,
-          mediaIds: mediaIds && mediaIds.length > 0 ? mediaIds : undefined,
-        });
-        const serverAttachments = Array.isArray(res.comment?.attachments)
-          ? res.comment.attachments
-          : undefined;
-        setPosts((prev) =>
-          prev.map((p) => {
-            if (p.id !== postId) return p;
-            const alreadySynced = p.comments.some((c) => c.id === res.comment.id);
-            const nextComments = alreadySynced
-              ? p.comments.filter((c) => c.id !== tempId)
-              : p.comments.map((c) =>
-                  c.id === tempId
-                    ? {
-                        ...c,
-                        id: res.comment.id,
-                        isOwnComment: true,
-                        attachments: serverAttachments ?? c.attachments,
-                        moderationStatus: (res.heldForReview
-                          ? 'pending_review'
-                          : 'published') as ModerationStatus,
-                      }
-                    : c
-                );
-            return { ...p, comments: nextComments };
-          })
-        );
-        showToast(
-          res.heldForReview
-            ? 'Comment held for moderation review.'
-            : isAnonymous
-              ? 'Anonymous comment added'
-              : 'Comment posted',
-          res.heldForReview ? 'warning' : 'success'
-        );
-        return true;
-      } catch (err) {
-        if (invalidated.current) return false;
-        setPosts(prevPosts.filter(canRetainPost));
-        showToast(err instanceof Error ? err.message : 'Comment failed', 'warning');
-        return false;
-      }
-    }
-    showToast(
-      modCheck.flagged
-        ? 'Comment held for moderation review.'
-        : isAnonymous
-          ? 'Anonymous comment added'
-          : 'Comment posted',
-      modCheck.flagged ? 'warning' : 'success'
-    );
-    return true;
   };
 
-  const handleAddReply = async (
-    postId: string,
-    parentCommentId: string,
-    content: string,
-    isAnonymous: boolean,
-    replyToAuthor?: string,
-    mediaIds?: string[],
-    attachments?: import('./types').MediaAttachmentItem[]
-  ): Promise<boolean> => {
-    if (user.isSuspended) {
-      showToast('Account suspended from replying.', 'warning');
-      return false;
-    }
-    const modCheck = checkContentModeration(content, enabledKeywordWords);
-    const status: ModerationStatus = modCheck.flagged ? 'pending_review' : 'published';
+  const handleAddComment = (postId: string, content: string, isAnonymous: boolean,
+    mediaIds?: string[], attachments?: import('./types').MediaAttachmentItem[]) =>
+    submitComment(postId, content, isAnonymous, mediaIds, attachments);
 
-    const prevPosts = posts;
-    const tempReplyId = `r-${Date.now()}`;
-    const newReply: PostComment = {
-      id: tempReplyId,
-      isAnonymous,
-      isOwnComment: true,
-      realAuthorId: user.id,
-      ...(isAnonymous
-        ? {}
-        : {
-            author: {
-              id: user.id,
-              name: user.displayName,
-              handle: user.handle,
-              avatarColor: user.avatarColor,
-              avatarId: user.avatarId ?? null,
-              initials: user.initials,
-              department: user.department,
-              year: user.year,
-              verified: true,
-            },
-          }),
-      replyToAuthor,
-      content,
-      timestamp: 'Just now',
-      likes: 0,
-      moderationStatus: status,
-      reportedBy: [],
-      attachments: attachments && attachments.length > 0 ? attachments : undefined,
-      replies: [],
-    };
-
-    setPosts((prev) =>
-      prev.map((p) =>
-        p.id === postId
-          ? {
-              ...p,
-              comments: insertNestedReply(p.comments, parentCommentId, newReply),
-            }
-          : p
-      )
-    );
-    if (hasBackendAuth()) {
-      try {
-        const res = await apiClient.addComment(postId, {
-          content,
-          isAnonymous,
-          parentId: parentCommentId,
-          mediaIds: mediaIds && mediaIds.length > 0 ? mediaIds : undefined,
-        });
-        const hasIdRecursive = (list: PostComment[], targetId: string): boolean =>
-          list.some(
-            (c) => c.id === targetId || (c.replies?.length ? hasIdRecursive(c.replies, targetId) : false)
-          );
-        const removeIdRecursive = (list: PostComment[], targetId: string): PostComment[] =>
-          list
-            .filter((c) => c.id !== targetId)
-            .map((c) =>
-              c.replies?.length ? { ...c, replies: removeIdRecursive(c.replies, targetId) } : c
-            );
-        const serverAttachments = Array.isArray(res.comment?.attachments)
-          ? res.comment.attachments
-          : undefined;
-        setPosts((prev) =>
-          prev.map((p) => {
-            if (p.id !== postId) return p;
-            const alreadySynced = p.comments.some((c) => c.id === res.comment.id);
-            const nextComments = alreadySynced
-              ? removeIdRecursive(p.comments, tempReplyId)
-              : replaceCommentIdRecursive(
-                  p.comments,
-                  tempReplyId,
-                  res.comment.id,
-                  (res.heldForReview
-                    ? 'pending_review'
-                    : 'published') as ModerationStatus,
-                  serverAttachments
-                );
-            return { ...p, comments: nextComments };
-          })
-        );
-        showToast(
-          res.heldForReview ? 'Reply held for moderation review.' : 'Reply posted',
-          res.heldForReview ? 'warning' : 'success'
-        );
-        return true;
-      } catch (err) {
-        if (invalidated.current) return false;
-        setPosts(prevPosts.filter(canRetainPost));
-        showToast(err instanceof Error ? err.message : 'Reply failed', 'warning');
-        return false;
-      }
-    }
-    showToast(
-      modCheck.flagged ? 'Reply held for moderation review.' : 'Reply posted',
-      modCheck.flagged ? 'warning' : 'success'
-    );
-    return true;
-  };
+  const handleAddReply = (postId: string, parentId: string, content: string, isAnonymous: boolean,
+    replyToAuthor?: string, mediaIds?: string[], attachments?: import('./types').MediaAttachmentItem[]) =>
+    submitComment(postId, content, isAnonymous, mediaIds, attachments, parentId, replyToAuthor);
 
   const handleDeleteComment = async (postId: string, commentId: string) => {
-    const prevPosts = posts;
-    const removeCommentRecursive = (list: PostComment[]): PostComment[] =>
-      list
-        .filter((c) => c.id !== commentId)
-        .map((c) =>
-          c.replies?.length ? { ...c, replies: removeCommentRecursive(c.replies) } : c
-        );
-    setPosts((prev) =>
-      prev.map((p) =>
-        p.id === postId ? { ...p, comments: removeCommentRecursive(p.comments || []) } : p
-      )
-    );
-    if (hasBackendAuth()) {
-      try {
-        await apiClient.deleteComment(postId, commentId);
-        showToast('Reply deleted', 'info');
-      } catch (err) {
-        if (invalidated.current) return false;
-        setPosts(prevPosts.filter(canRetainPost));
-        showToast(err instanceof Error ? err.message : 'Could not delete reply', 'warning');
-      }
-      return;
+    const post = getMutationPost(postId);
+    if (!post || deletingPosts.current.has(postId) || replyDeletes.has(postId, commentId) ||
+        !findComment(post.comments, commentId)) return;
+    const key = JSON.stringify([postId, commentId]);
+    const op = locks.begin('delete-reply:' + key, capturePostMutation(post));
+    if (!op) return;
+    replyDeletes.hide(postId, commentId);
+    imageViewer.revokedItem('commentId', commentId);
+    updatePostInteractionVersion((v) => v + 1);
+    try {
+      const result = await settleReplyDeletion(commentId, op.owns,
+        async () => { if (hasBackendAuth()) await apiClient.deleteComment(postId, commentId); },
+        async () => {
+          try {
+            const { post: fresh } = await apiClient.getPost(postId, AbortSignal.timeout(3000));
+            return mapBackendPost(fresh, user.id);
+          } catch (error) {
+            if (op.owns() && error instanceof ApiError && denialStatus(error.status)) invalidatePost(postId, post);
+            throw error;
+          }
+        },
+        () => replyDeletes.reveal(postId, commentId),
+        () => updatePostInteraction(postId, (item) => withoutReplies(item, new Set([commentId]))));
+      if (!result) return;
+      updatePostInteractionVersion((v) => v + 1);
+      if (result.kind === 'deleted') showToast('Reply deleted', 'info');
+      else if ('error' in result) showToast(result.error instanceof Error ? result.error.message : 'Could not delete reply', 'warning');
+    } finally {
+      op.release();
     }
-    showToast('Reply deleted', 'info');
   };
 
   const handleToggleCommentLike = (postId: string, commentId: string) => {
-    const prevPosts = posts;
-    setPosts((prev) =>
-      prev.map((p) =>
-        p.id === postId
-          ? {
-              ...p,
-              comments: toggleCommentLikeRecursive(p.comments, commentId),
-            }
-          : p
-      )
-    );
-    if (hasBackendAuth()) {
-      apiClient
-        .toggleCommentLike(postId, commentId)
-        .then((res) => {
-          setPosts((prev) =>
-            prev.map((p) =>
-              p.id === postId
-                ? {
-                    ...p,
-                    comments: toggleCommentLikeRecursive(p.comments, commentId, {
-                      liked: res.liked,
-                      likes: res.likes,
-                    }),
-                  }
-                : p
-            )
-          );
-        })
-        .catch((err) => {
-          if (invalidated.current) return;
-          setPosts(prevPosts.filter(canRetainPost));
-          showToast(err instanceof Error ? err.message : 'Comment like failed', 'warning');
-        });
+    const post = getMutationPost(postId);
+    const comment = post && findComment(post.comments, commentId);
+    if (!post || !comment || deletingPosts.current.has(postId) || !canRetainPost(post)) return;
+    const key = JSON.stringify([postId, commentId]);
+    const owns = capturePostMutation(post);
+    const paint = (liked: boolean, count?: number) => updatePostInteraction(postId, (item) => ({
+      ...item, comments: updateComment(item.comments, commentId, (current) => ({
+        ...current, likedByMe: liked,
+        likes: Math.max(0, count ?? current.likes + Number(liked) - Number(Boolean(current.likedByMe))),
+      })),
+    }));
+    if (!hasBackendAuth()) {
+      paint(!comment.likedByMe);
+      return;
     }
+    void commentLikeIntents.change(key, (value) => !value, {
+      current: Boolean(comment.likedByMe), owns, paint,
+      send: async () => {
+        const result = await apiClient.toggleCommentLike(postId, commentId);
+        const desired = commentLikeIntents.desired(key);
+        if (owns() && desired !== undefined) {
+          paint(desired, result.likes + Number(desired) - Number(result.liked));
+        }
+        return result.liked;
+      },
+      reconcile: async () => {
+        const { post: raw } = await apiClient.getPost(postId, AbortSignal.timeout(3000));
+        const fresh = findComment(mapBackendPost(raw, user.id).comments, commentId);
+        if (fresh && owns()) paint(Boolean(fresh.likedByMe), fresh.likes);
+        return Boolean(fresh?.likedByMe);
+      },
+      failed: (error) => showToast(error instanceof Error ? error.message : 'Comment like failed', 'warning'),
+    });
   };
 
   const handlePublishPost = async (newPost: CommunityPost): Promise<void> => {
@@ -2811,7 +2581,8 @@ function SessionApp({ initialNotice, resetView }: {
             'info'
           );
           if (res.joined) {
-            roomAccess.current.allow(communityId);
+            roomAccess.current.allow(communityId, true);
+            invalidateCommunityDetails(communityId);
             realtimeClient.joinCommunity(communityId);
             void loadCommunityMessages(communityId).catch(() => {});
           }
@@ -3250,7 +3021,40 @@ function SessionApp({ initialNotice, resetView }: {
     );
   }
 
-  const unreadNotifications = notifications.filter((n) => !n.read).length;
+  const inbox = projectInbox(notifications, pendingNotificationReads,
+    confirmedNotificationReads.current, clearedNotifications.current);
+  const unreadNotifications = inbox.filter((n) => !n.read).length;
+
+  const readNotifications = async (ids: string[], bulk: boolean) => {
+    if (!ids.length || locks.has('inbox:clear')) return;
+    const op = locks.begin(bulk ? 'inbox:bulk' : 'inbox:read:' + ids[0], () => !invalidated.current);
+    if (!op) return;
+    const pending = pendingNotificationReadsRef.current;
+    for (const id of ids) pending.set(id, (pending.get(id) ?? 0) + 1);
+    setPendingNotificationReads(new Set(pending.keys()));
+    try {
+      if (hasBackendAuth()) {
+        if (bulk) await apiClient.markAllNotificationsRead();
+        else await apiClient.markNotificationRead(ids[0]);
+      }
+      if (!op.owns()) return;
+      for (const id of ids) writeBounded(confirmedNotificationReads.current, id, true, 512);
+      const read = new Set(ids);
+      setNotifications((prev) => prev.map((item) => read.has(item.id) ? { ...item, read: true } : item));
+    } catch {
+      if (op.owns()) showToast(bulk ? 'Could not mark all notifications as read' : 'Could not mark notification as read', 'warning');
+    } finally {
+      if (op.owns()) {
+        for (const id of ids) {
+          const count = pending.get(id) ?? 0;
+          if (count > 1) pending.set(id, count - 1);
+          else pending.delete(id);
+        }
+        setPendingNotificationReads(new Set(pending.keys()));
+      }
+      op.release();
+    }
+  };
   const savedCount =
     posts.filter((p) => p.bookmarked).length + notes.filter((n) => n.saved).length;
 
@@ -3498,6 +3302,8 @@ function SessionApp({ initialNotice, resetView }: {
       savedCount={savedCount}
       searchQuery={searchQuery}
       onSearchChange={setSearchQuery}
+      onSearchSubmit={submitSearch}
+      onSearchOpenChange={setRemoteSearchOpen}
       isAuthenticated={hasBackendAuth()}
       isDemoMode={demoActive && !hasBackendAuth()}
       adminMode={adminMode}
@@ -3533,7 +3339,8 @@ function SessionApp({ initialNotice, resetView }: {
           onLoadMore={loadMorePosts}
           activeFilter={feedFilter}
           onFilterChange={handleFeedFilterChange}
-          pendingNewPostsCount={pendingFeedPosts.length}
+          pendingNewPostsCount={pendingFeedPosts.filter(({ id }) => !hiddenPostIds.has(id)).length}
+          removingPostIds={removingPostIds}
           onShowNewPosts={handleFlushPendingPosts}
           activeTag={activeTagFilter}
           onTagClick={(tag) => {
@@ -3651,6 +3458,7 @@ function SessionApp({ initialNotice, resetView }: {
             onReactPost={handleReactPost}
             onEditPost={handleEditPost}
             onDeletePost={handleDeletePost}
+            removingPostIds={removingPostIds}
             onToggleBookmark={handleToggleBookmark}
             onShare={handleSharePost}
             onVotePoll={handleVotePoll}
@@ -3671,171 +3479,90 @@ function SessionApp({ initialNotice, resetView }: {
             initialTab={subTabHint}
             doubts={doubts}
             notes={notes}
-            onAddDoubt={(d) => {
-              if (hasBackendAuth()) {
-                apiClient
-                  .createDoubt({
-                    subject: d.subject,
-                    department: d.department,
-                    semester: d.semester,
-                    category: d.category,
-                    title: d.title,
-                    details: d.details,
-                    isAnonymous: d.isAnonymous,
-                  })
-                  .then((res) => {
-                    const mapped = mapBackendDoubt(res.doubt);
-                    setDoubts((prev) => [{
-                      ...mapped,
-                      isAnonymous: d.isAnonymous,
-                      author: d.isAnonymous ? undefined : mapped.author ?? d.author,
-                      isOwnDoubt: true,
-                    }, ...prev]);
-                    showToast(d.isAnonymous ? 'Doubt posted anonymously!' : 'Doubt posted!');
-                  })
-                  .catch((err) => showToast(err instanceof Error ? err.message : 'Failed to post doubt', 'warning'));
-                return;
-              }
-              setDoubts((prev) => [d, ...prev]);
-              showToast(d.isAnonymous ? 'Doubt posted anonymously!' : 'Doubt posted!');
+            onAddDoubt={async (draft) => {
+              const outcome = await runOwnedSubmission(locks, 'doubt:create', async () =>
+                hasBackendAuth() ? apiClient.createDoubt({
+                  subject: draft.subject, department: draft.department, semester: draft.semester,
+                  category: draft.category, title: draft.title, details: draft.details,
+                  isAnonymous: draft.isAnonymous,
+                }) : undefined,
+              (error) => showToast(error instanceof Error ? error.message : 'Failed to post doubt', 'warning'),
+              () => !invalidated.current);
+              if (!outcome || invalidated.current) return;
+              const mapped = outcome.value ? mapBackendDoubt(outcome.value.doubt) : draft;
+              const confirmed = {
+                ...mapped, isOwnDoubt: true, isAnonymous: draft.isAnonymous,
+                author: draft.isAnonymous ? undefined : mapped.author ?? draft.author,
+                authorId: draft.isAnonymous ? undefined : mapped.authorId ?? draft.authorId,
+              };
+              setDoubts((prev) => insertConfirmed(prev, confirmed, true));
+              showToast(draft.isAnonymous ? 'Doubt posted anonymously!' : 'Doubt posted!');
+              return confirmed.id;
             }}
-            onAddDoubtAnswer={(doubtId, content, isAnonymous) => {
-              if (hasBackendAuth()) {
-                apiClient
-                  .addDoubtAnswer(doubtId, { content, isAnonymous })
-                  .then((res) => {
-                    const a = res.answer;
-                    setDoubts((prev) =>
-                      prev.map((d) =>
-                        d.id === doubtId
-                          ? {
-                              ...d,
-                              answers: [
-                                ...d.answers,
-                                {
-                                  id: a.id,
-                                  isAnonymous,
-                                  isOwnAnswer: true,
-                                  author: isAnonymous
-                                    ? undefined
-                                    : {
-                                        id: user.id,
-                                        name: user.displayName,
-                                        handle: user.handle,
-                                        avatarColor: user.avatarColor,
-                                        avatarId: user.avatarId ?? null,
-                                        initials: user.initials,
-                                        department: user.department,
-                                        year: user.year,
-                                        verified: true,
-                                      },
-                                  content: a.content,
-                                  timestamp: 'Just now',
-                                  upvotes: a.upvotes ?? 0,
-                                },
-                              ],
-                            }
-                          : d
-                      )
-                    );
-                  })
-                  .catch((err) => showToast(err instanceof Error ? err.message : 'Answer failed', 'warning'));
-                return;
-              }
-              setDoubts((prev) =>
-                prev.map((d) =>
-                  d.id === doubtId
-                    ? {
-                        ...d,
-                        answers: [
-                          ...d.answers,
-                          {
-                            id: `da-${Date.now()}`,
-                            isAnonymous,
-                            ...(isAnonymous
-                              ? {}
-                              : {
-                                  author: {
-                                    id: user.id,
-                                    name: user.displayName,
-                                    handle: user.handle,
-                                    avatarColor: user.avatarColor,
-                                    initials: user.initials,
-                                    department: user.department,
-                                    year: user.year,
-                                    verified: true,
-                                  },
-                                }),
-                            content,
-                            timestamp: 'Just now',
-                            upvotes: 1,
-                          },
-                        ],
-                      }
-                    : d
-                )
-              );
-            }}
-            onUpvoteAnswer={(doubtId, answerId) => {
-              const prevDoubts = doubts;
-              setDoubts((prev) =>
-                prev.map((d) =>
-                  d.id === doubtId
-                    ? {
-                        ...d,
-                        answers: d.answers.map((a) =>
-                          a.id === answerId
-                            ? {
-                                ...a,
-                                upvotedByMe: !a.upvotedByMe,
-                                upvotes: a.upvotedByMe ? a.upvotes - 1 : a.upvotes + 1,
-                              }
-                            : a
-                        ),
-                      }
-                    : d
-                )
-              );
-              if (hasBackendAuth()) {
-                apiClient.upvoteDoubtAnswer(doubtId, answerId).catch((err) => {
-                  setDoubts(prevDoubts);
-                  showToast(err instanceof Error ? err.message : 'Failed to upvote answer', 'warning');
-                });
+            onAddDoubtAnswer={async (doubtId, content, isAnonymous) => {
+              const op = locks.begin('doubt:answer:' + doubtId, () => !invalidated.current);
+              if (!op) return false;
+              try {
+                const response = hasBackendAuth() ? await apiClient.addDoubtAnswer(doubtId, { content, isAnonymous }) : undefined;
+                if (!op.owns()) return false;
+                const answer = {
+                  id: response?.answer.id ?? crypto.randomUUID(),
+                  isAnonymous, isOwnAnswer: true,
+                  author: isAnonymous ? undefined : {
+                    id: user.id, name: user.displayName, handle: user.handle,
+                    avatarColor: user.avatarColor, avatarId: user.avatarId ?? null,
+                    initials: user.initials, department: user.department, year: user.year, verified: true,
+                  },
+                  content: response?.answer.content ?? content,
+                  timestamp: 'Just now', upvotes: response?.answer.upvotes ?? 0,
+                };
+                setDoubts((prev) => prev.map((doubt) => doubt.id === doubtId
+                  ? { ...doubt, answers: insertConfirmed(doubt.answers, answer) } : doubt));
+                return true;
+              } catch (error) {
+                if (op.owns()) showToast(error instanceof Error ? error.message : 'Answer failed', 'warning');
+                return false;
+              } finally {
+                op.release();
               }
             }}
-          onMarkUsefulAnswer={(doubtId, answerId) => {
-            const prevDoubts = doubts;
-            setDoubts((prev) =>
-              prev.map((d) =>
-                d.id === doubtId
-                  ? {
-                      ...d,
-                      solved: true,
-                      answers: d.answers.map((a) => ({
-                        ...a,
-                        isAccepted: a.id === answerId ? !a.isAccepted : a.isAccepted,
-                      })),
-                    }
-                  : d
-              )
-            );
-            if (hasBackendAuth()) {
-              apiClient
-                .acceptDoubtAnswer(doubtId, answerId)
-                .then(() => {
-                  showToast('Marked as useful answer!');
-                })
-                .catch((err) => {
-                  setDoubts(prevDoubts);
-                  showToast(
-                    err instanceof Error ? err.message : 'Failed to mark answer as useful',
-                    'warning'
-                  );
-                });
-              return;
-            }
-            showToast('Marked as useful answer!');
-          }}
+            onUpvoteAnswer={async (doubtId, answerId) => {
+              const key = 'doubt:upvote:' + answerId;
+              const op = locks.begin(key, () => !invalidated.current);
+              if (!op) return;
+              try {
+                const response = hasBackendAuth() ? await apiClient.upvoteDoubtAnswer(doubtId, answerId) : undefined;
+                if (!op.owns()) return;
+                setDoubts((prev) => prev.map((doubt) => doubt.id !== doubtId ? doubt : {
+                  ...doubt, answers: doubt.answers.map((answer) => answer.id !== answerId ? answer : {
+                    ...answer, upvotedByMe: response ? true : !answer.upvotedByMe,
+                    upvotes: response?.answer.upvotes ?? Math.max(0, answer.upvotes + (answer.upvotedByMe ? -1 : 1)),
+                  }),
+                }));
+              } catch (error) {
+                if (op.owns()) showToast(error instanceof Error ? error.message : 'Failed to upvote answer', 'warning');
+              } finally {
+                op.release();
+              }
+            }}
+            onMarkUsefulAnswer={async (doubtId, answerId) => {
+              if (doubts.find((doubt) => doubt.id === doubtId)?.answers.some((answer) => answer.id === answerId && answer.isAccepted)) return;
+              const op = locks.begin('doubt:accept:' + doubtId, () => !invalidated.current);
+              if (!op) return;
+              try {
+                if (hasBackendAuth()) await apiClient.acceptDoubtAnswer(doubtId, answerId);
+                if (!op.owns()) return;
+                setDoubts((prev) => prev.map((doubt) => doubt.id !== doubtId ? doubt : {
+                  ...doubt, solved: true,
+                  answers: doubt.answers.map((answer) => answer.id === answerId ? { ...answer, isAccepted: true } : answer),
+                }));
+                showToast('Marked as useful answer!');
+              } catch (error) {
+                if (op.owns()) showToast(error instanceof Error ? error.message : 'Failed to mark answer as useful', 'warning');
+              } finally {
+                op.release();
+              }
+            }}
           onToggleDoubtSolved={(doubtId) => {
             if (hasBackendAuth()) {
               apiClient
@@ -3962,29 +3689,19 @@ function SessionApp({ initialNotice, resetView }: {
           isDemoMode={demoActive && !hasBackendAuth()}
           initialFocus={subTabHint}
           openMic={openMic}
-          onAddOpenMic={(entry) => {
-            if (hasBackendAuth()) {
-              apiClient
-                .createCreativeEntry({
-                  kind: entry.kind,
-                  title: entry.title,
-                  content: entry.content,
-                  imageUrl: entry.imageUrl,
-                  isAnonymous: entry.isAnonymous,
-                })
-                .then((res) => {
-                  setOpenMic((prev) => [mapBackendOpenMic(res.entry), ...prev]);
-                  showToast(
-                    res.heldForReview
-                      ? 'Submission held for moderation review.'
-                      : 'Shared to Creative Corner!'
-                  );
-                })
-                .catch((err) => showToast(err instanceof Error ? err.message : 'Creative submit failed', 'warning'));
-              return;
-            }
-            setOpenMic((prev) => [entry, ...prev]);
-            showToast('Shared to Creative Corner (demo mode)!');
+          onAddOpenMic={async (entry) => {
+            const outcome = await runOwnedSubmission(locks, 'creative:' + entry.kind, async () =>
+              hasBackendAuth() ? apiClient.createCreativeEntry({
+                kind: entry.kind, title: entry.title, content: entry.content, imageUrl: entry.imageUrl,
+                mediaIds: entry.mediaIds, isAnonymous: entry.isAnonymous,
+              }) : undefined,
+            (error) => showToast(error instanceof Error ? error.message : 'Creative submit failed', 'warning'),
+            () => !invalidated.current);
+            if (!outcome || invalidated.current) throw new Error('Creative submission was not confirmed.');
+            const result = outcome.value;
+            const confirmed = result ? mapBackendOpenMic(result.entry) : entry;
+            setOpenMic((prev) => insertConfirmed(prev, confirmed, true));
+            showToast(result?.heldForReview ? 'Submission held for moderation review.' : 'Shared to Creative Corner!');
           }}
           onToggleOpenMicLike={(entryId) => {
             const prevSnapshot = openMic;
@@ -4040,18 +3757,27 @@ function SessionApp({ initialNotice, resetView }: {
         <PostDetailPage
           postId={activePostId}
           key={activePostId}
+          removingPostIds={removingPostIds}
+          deletionPending={Boolean(activePostId && hiddenPostIds.has(activePostId))}
+          deletionUnverified={Boolean(activePostId && unverifiedDeletes.current.has(activePostId))}
           cachedPost={visiblePosts.find((p) => p.id === activePostId)}
           onPostDenied={invalidatePost}
           user={user}
           hasBackendAuth={hasBackendAuth()}
           onBack={handleBackFromPostDetail}
-          onSyncPost={(synced) => {
-            if (invalidated.current || !currentPostAccess().allows(synced.id)) return;
-            if (!roomAllowsPost(synced.communityId, synced.isSharedToCampus)) return;
+          onSyncPost={(synced, baseline) => {
+            if (invalidated.current || !canRetainPost(synced)) return;
+            if (unverifiedDeletes.current.delete(synced.id)) {
+              deletingPosts.current.delete(synced.id);
+              setHiddenPostIds(new Set(deletingPosts.current));
+            }
             setPosts((prev) => {
-              const exists = prev.some((p) => p.id === synced.id);
-              return exists
-                ? prev.map((p) => (p.id === synced.id ? synced : p))
+              if (!canRetainPost(synced)) return prev;
+              return prev.some((p) => p.id === synced.id)
+                ? reconcileFeedPosts(prev, [synced], new Map(baseline ? [[synced.id, baseline]] : []), [], canRetainPost, {
+                  keepOrder: true, pendingReactions: new Set(reactionIntents.keys()),
+                  pendingCommentLikes: new Set(commentLikeIntents.keys()),
+                })
                 : [synced, ...prev];
             });
           }}
@@ -4077,7 +3803,7 @@ function SessionApp({ initialNotice, resetView }: {
       {activeSection === 'saved' && (
         <SavedPage
           user={user}
-          posts={visiblePosts}
+          posts={savedCandidates}
           notes={notes}
           postsStatus={backendLoading || feedLoading ? 'loading' : backendError ? 'error' : 'ready'}
           notesStatus={hasBackendAuth() ? savedNotesStatus : 'ready'}
@@ -4116,7 +3842,19 @@ function SessionApp({ initialNotice, resetView }: {
           }}
           onClearViewingStudent={() => setViewingStudent(null)}
           posts={visiblePosts}
+          savedCandidates={savedCandidates}
           isBackendAuth={hasBackendAuth()}
+          hiddenPostIds={hiddenPostIds}
+          removingPostIds={removingPostIds}
+          projectPost={projectBookmark}
+          onProfilePost={(post) => writeBounded(postFromProfile.current, post.id, post, 256)}
+          resolveProfilePost={(post) => {
+            const local = postFromProfile.current.get(post.id);
+            return local ? {
+              ...post, likes: local.likes, myReaction: local.myReaction, reactions: local.reactions,
+              likedByMe: local.likedByMe, comments: local.comments,
+            } : post;
+          }}
           onUpdateProfile={(next) => persistProfileUpdate(next, 'Profile updated')}
           onToggleLike={handleToggleLike}
           onReactPost={handleReactPost}
@@ -4136,51 +3874,27 @@ function SessionApp({ initialNotice, resetView }: {
 
       {activeSection === 'notifications' && (
         <NotificationsPage
-          notifications={notifications}
+          notifications={inbox}
           onMarkRead={(id) => {
-            if (!notifications.some((item) => item.id === id && !item.read)) return;
-            const epoch = sessionEpoch.current;
-            setNotifications((prev) =>
-              prev.map((item) => item.id === id ? { ...item, read: true } : item)
-            );
-            if (hasBackendAuth()) {
-              void apiClient.markNotificationRead(id).catch(() => {
-                if (epoch !== sessionEpoch.current) return;
-                setNotifications((prev) =>
-                  prev.map((item) => item.id === id ? { ...item, read: false } : item)
-                );
-                showToast('Could not mark notification as read', 'warning');
-              });
-            }
+            if (inbox.some((item) => item.id === id && !item.read)) void readNotifications([id], false);
           }}
-          onMarkAllRead={async () => {
-            const epoch = sessionEpoch.current;
-            const unread = new Set(notifications.filter((item) => !item.read).map((item) => item.id));
-            if (!unread.size) return;
-            setNotifications((prev) =>
-              prev.map((item) => unread.has(item.id) ? { ...item, read: true } : item)
-            );
-            try {
-              if (hasBackendAuth()) await apiClient.markAllNotificationsRead();
-              if (epoch === sessionEpoch.current) showToast('All notifications marked as read', 'info');
-            } catch {
-              if (epoch !== sessionEpoch.current) return;
-              setNotifications((prev) =>
-                prev.map((item) => unread.has(item.id) ? { ...item, read: false } : item)
-              );
-              showToast('Could not mark all notifications as read', 'warning');
-            }
-          }}
+          onMarkAllRead={() => readNotifications(notifications
+            .filter((item) => !item.read && !clearedNotifications.current.has(item.id))
+            .map(({ id }) => id), true)}
           onClearAll={async () => {
-            const epoch = sessionEpoch.current;
-            const cleared = new Set(notifications.map((item) => item.id));
+            const op = locks.begin('inbox:clear', () => !invalidated.current);
+            if (!op) return;
+            const cleared = new Set(inbox.map((item) => item.id));
             try {
               if (hasBackendAuth()) await apiClient.clearNotifications();
-              if (epoch !== sessionEpoch.current) return;
+              if (!op.owns()) return;
+              for (const id of cleared) writeBounded(clearedNotifications.current, id, true, 512);
               setNotifications((prev) => prev.filter((item) => !cleared.has(item.id)));
               showToast('Notifications cleared', 'info');
             } catch {
-              if (epoch === sessionEpoch.current) showToast('Could not clear notifications', 'warning');
+              if (op.owns()) showToast('Could not clear notifications', 'warning');
+            } finally {
+              op.release();
             }
           }}
           onNavigate={(sec) => navigate(sec)}
@@ -4190,7 +3904,12 @@ function SessionApp({ initialNotice, resetView }: {
       {activeSection === 'search' && (
         <SearchPage
           query={searchQuery}
-          onQueryChange={setSearchQuery}
+          submission={searchSubmission}
+          remoteSearchOpen={remoteSearchOpen}
+          onQueryChange={(value) => {
+            setRemoteSearchOpen(true);
+            setSearchQuery(value);
+          }}
           recentSearches={recentSearches}
           onAddRecentSearch={(term) =>
             setRecentSearches((prev) =>

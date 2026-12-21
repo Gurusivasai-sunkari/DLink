@@ -1,3 +1,5 @@
+import { createInFlightReads, type ReadOptions } from './inFlightReads';
+import { currentRoomAccess, onRoomRevoked } from './resourceAccess';
 import { requireCurrentSession, sessionBoundary } from './sessionBoundary';
 import { createPrivateMediaCache } from './privateMediaCache';
 import { authStorage } from '../features/auth/mockAuth';
@@ -165,6 +167,24 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   return data as T;
 }
 
+const sharedReads = createInFlightReads<unknown>();
+
+export type SharedReadOptions = ReadOptions & { scope?: string };
+function sharedGet<T>(path: string, options: SharedReadOptions = {}): Promise<T> {
+  const key = JSON.stringify([path, options.scope ?? null, currentRoomAccess().revision()]);
+  // Each opted-in route owns its response type; keys include the full URI.
+  return sharedReads.read(key, (signal) => request<T>(path, { signal }), options) as Promise<T>;
+}
+
+export function invalidateCommunityDetails(id: string) {
+  sharedReads.invalidate('community-detail:' + id);
+}
+onRoomRevoked(invalidateCommunityDetails);
+
+export function invalidateFeedReads(generation: number) {
+  sharedReads.invalidate('feed:' + generation);
+}
+
 export const apiClient = {
   // Auth & Onboarding
   googleSignIn(idToken: string) {
@@ -250,8 +270,8 @@ export const apiClient = {
       { method: 'PATCH' }
     );
   },
-  getNotifications() {
-    return request<{ notifications: AppNotification[] }>('/api/users/notifications');
+  getNotifications(options?: SharedReadOptions) {
+    return sharedGet<{ notifications: AppNotification[] }>('/api/users/notifications', options);
   },
   markNotificationRead(notificationId: string) {
     return request<{ ok: boolean }>(`/api/users/notifications/${encodeURIComponent(notificationId)}/read`, {
@@ -303,7 +323,7 @@ export const apiClient = {
       }>;
     }>('/api/users/appeals/eligible');
   },
-  searchPublicStudents(q: string) {
+  searchPublicStudents(q: string, signal?: AbortSignal) {
     return request<{
       students: Array<{
         id: string;
@@ -313,14 +333,14 @@ export const apiClient = {
         year: string;
         avatarId?: string | null;
       }>;
-    }>(`/api/users/search?q=${encodeURIComponent(q)}`);
+    }>(`/api/users/search?q=${encodeURIComponent(q)}`, { signal });
   },
-  getPublicStudentProfile(userId: string, params?: { page?: number; limit?: number }) {
+  getPublicStudentProfile(userId: string, params?: { page?: number; limit?: number }, options?: SharedReadOptions) {
     const qs = new URLSearchParams();
     if (params?.page) qs.set('page', String(params.page));
     if (params?.limit) qs.set('limit', String(params.limit));
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return request<{
+    return sharedGet<{
       profile: {
         id: string;
         displayName: string;
@@ -334,11 +354,11 @@ export const apiClient = {
       page?: number;
       limit?: number;
       hasMore?: boolean;
-    }>(`/api/users/${encodeURIComponent(userId)}/public${suffix}`);
+    }>(`/api/users/${encodeURIComponent(userId)}/public${suffix}`, options);
   },
 
   // Posts, Comments, Reactions, Bookmarks & Reports
-  listPosts(params?: { page?: number; limit?: number; communityId?: string; filter?: string; category?: string; tag?: string }) {
+  listPosts(params?: { page?: number; limit?: number; communityId?: string; filter?: string; category?: string; tag?: string }, options?: SharedReadOptions) {
     const qs = new URLSearchParams();
     if (params?.page) qs.set('page', String(params.page));
     if (params?.limit) qs.set('limit', String(params.limit));
@@ -347,7 +367,7 @@ export const apiClient = {
     if (params?.category) qs.set('category', params.category);
     if (params?.tag) qs.set('tag', params.tag);
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return request<{ posts: any[]; highlights?: ForYouHighlight[]; page: number; limit: number }>(`/api/posts${suffix}`);
+    return sharedGet<{ posts: any[]; highlights?: ForYouHighlight[]; page: number; limit: number }>(`/api/posts${suffix}`, options?.scope ? { ...options, group: 'feed:' + options.scope } : options);
   },
   listOfficialHashtags() {
     return request<{ hashtags: Array<{ id: string; slug: string; displayName: string; isOfficial: boolean; status: 'ACTIVE' | 'INACTIVE' | 'ARCHIVED' }> }>(
@@ -403,7 +423,7 @@ export const apiClient = {
     );
   },
   reactPost(postId: string, type: ReactionType) {
-    return request<{ ok: boolean; activeType: string | null }>(`/api/posts/${encodeURIComponent(postId)}/react`, {
+    return request<{ reacted: ReactionType | null; reactions: Partial<Record<ReactionType, number>>; likes: number }>(`/api/posts/${encodeURIComponent(postId)}/react`, {
       method: 'POST',
       body: JSON.stringify({ type }),
     });
@@ -428,15 +448,19 @@ export const apiClient = {
   },
 
   // Communities & Chat
-  listCommunities(params?: { category?: string; joinedOnly?: boolean; includeInactive?: boolean }) {
+  listCommunities(params?: { category?: string; joinedOnly?: boolean; includeInactive?: boolean }, options?: SharedReadOptions) {
     const qs = new URLSearchParams();
     if (params?.category) qs.set('category', params.category);
     if (params?.joinedOnly) qs.set('joinedOnly', 'true');
     if (params?.includeInactive) qs.set('includeInactive', 'true');
-    return request<{ communities: Community[] }>(`/api/communities${qs.toString() ? `?${qs.toString()}` : ''}`);
+    return sharedGet<{ communities: Community[] }>(`/api/communities${qs.toString() ? `?${qs.toString()}` : ''}`, options);
   },
-  getCommunity(communityId: string) {
-    return request<{ community: Community }>(`/api/communities/${encodeURIComponent(communityId)}`);
+  getCommunity(communityId: string, options: SharedReadOptions = {}) {
+    return sharedGet<{ community: Community }>(`/api/communities/${encodeURIComponent(communityId)}`, {
+      ...options,
+      group: 'community-detail:' + communityId,
+      scope: JSON.stringify([options.scope, currentRoomAccess().version(communityId)]),
+    });
   },
   createCommunity(payload: {
     name: string;
@@ -533,8 +557,8 @@ export const apiClient = {
       { method: 'DELETE' }
     );
   },
-  listCommunityMessages(communityId: string) {
-    return request<{ messages: CommunityMessage[] }>(`/api/communities/${encodeURIComponent(communityId)}/messages`);
+  listCommunityMessages(communityId: string, signal?: AbortSignal) {
+    return request<{ messages: CommunityMessage[] }>(`/api/communities/${encodeURIComponent(communityId)}/messages`, { signal });
   },
   sendCommunityMessage(
     communityId: string,
@@ -597,7 +621,7 @@ export const apiClient = {
     });
   },
   upvoteDoubtAnswer(doubtId: string, answerId: string) {
-    return request<{ upvotes: number }>(`/api/study/doubts/${encodeURIComponent(doubtId)}/answers/${encodeURIComponent(answerId)}/upvote`, {
+    return request<{ answer: { id: string; upvotes: number } }>(`/api/study/doubts/${encodeURIComponent(doubtId)}/answers/${encodeURIComponent(answerId)}/upvote`, {
       method: 'POST',
     });
   },

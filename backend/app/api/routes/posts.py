@@ -1,3 +1,4 @@
+import logging
 from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import urlsplit
@@ -1652,8 +1653,15 @@ def delete_post(
         if aid not in cleanup_ids:
             cleanup_ids.append(aid)
     db.commit()
-    execute_media_cleanup(db, cleanup_ids)
-    emit_realtime_sync("post:deleted", {"id": post_id}, rooms=target_rooms)
+    log = logging.getLogger(__name__)
+    try:
+        execute_media_cleanup(db, cleanup_ids)
+    except Exception as exc:
+        log.warning("Post-commit media cleanup failed for post deletion (%s)", type(exc).__name__)
+    try:
+        emit_realtime_sync("post:deleted", {"id": post_id}, rooms=target_rooms)
+    except Exception as exc:
+        log.warning("Post-commit realtime emit failed for post deletion (%s)", type(exc).__name__)
     return {"ok": True}
 
 

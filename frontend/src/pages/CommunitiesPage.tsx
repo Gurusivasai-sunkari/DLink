@@ -1,3 +1,5 @@
+import { PostRemovalItem } from '../components/PostRemovalItem';
+import { isCancelledRead } from '../services/inFlightReads';
 import { revokeContentMedia } from '../services/contentRevocation';
 import { createLatestRequest, currentRoomAccess, onRoomRevoked } from '../services/resourceAccess';
 import { ApiError } from '../services/api';
@@ -98,6 +100,7 @@ interface CommunitiesPageProps {
   onToggleLike: (postId: string) => void;
   onReactPost: (postId: string, reaction: ReactionType) => void;
   onEditPost: (postId: string, nextTitle: string | undefined, nextContent: string) => void;
+  removingPostIds: ReadonlySet<string>;
   onDeletePost: (postId: string) => void;
   onToggleBookmark: (postId: string) => void;
   onShare: (postId: string) => void;
@@ -156,6 +159,7 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
   onReactPost,
   onEditPost,
   onDeletePost,
+  removingPostIds,
   onToggleBookmark,
   onShare,
   onVotePoll,
@@ -210,7 +214,7 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
   const savedScrollYRef = useRef<number>(0);
   const prevChatIdRef = useRef<string | null>(null);
   const loadedChatIdsRef = useRef<Set<string>>(new Set());
-  const inFlightChatIdsRef = useRef<Set<string>>(new Set());
+  const inFlightChatIdsRef = useRef(new Map<string, object>());
   const [detailTab, setDetailTab] = useState<DetailTab>('posts');
   const [detailData, setDetailData] = useState<Community | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
@@ -241,6 +245,9 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
     prevChatIdRef.current = activeChatId;
   }, [activeChatId]);
 
+  const visibleChatId = useRef(activeChatId);
+  visibleChatId.current = activeChatId;
+
   // Single authoritative loader for activeChatId (initial open, deep-link, or retry)
   const loadChatHistory = useCallback(
     (communityId: string) => {
@@ -249,7 +256,8 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
         return;
       }
       const ownsRoom = currentRoomAccess().capture(communityId);
-      inFlightChatIdsRef.current.add(communityId);
+      const attempt = {};
+      inFlightChatIdsRef.current.set(communityId, attempt);
       setChatLoadError(null);
       setLoadingChatId(communityId);
       Promise.resolve(onLoadCommunityMessages(communityId))
@@ -257,12 +265,13 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
           if (ownsRoom()) loadedChatIdsRef.current.add(communityId);
         })
         .catch((err) => {
-          if (!currentRoomAccess().allows(communityId)) return;
+          if (!ownsRoom() || isCancelledRead(err) || visibleChatId.current !== communityId) return;
           setChatLoadError(
             err instanceof Error ? err.message : 'Unable to load chat messages.'
           );
         })
         .finally(() => {
+          if (inFlightChatIdsRef.current.get(communityId) !== attempt) return;
           inFlightChatIdsRef.current.delete(communityId);
           setLoadingChatId((cur) => (cur === communityId ? null : cur));
         });
@@ -280,6 +289,8 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
   detailDataRef.current = detailData;
   useEffect(() => onRoomRevoked((id) => {
     loadedChatIdsRef.current.delete(id);
+    inFlightChatIdsRef.current.delete(id);
+    setLoadingChatId((current) => current === id ? null : current);
     const detail = detailDataRef.current;
     if (detail?.id === id) {
       const snapshot = detail as Community & { posts?: unknown[]; announcements?: unknown[] };
@@ -290,31 +301,39 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
     }
   }), [user.id]);
 
+  const [detailRetry, setDetailRetry] = useState(0);
+  const deniedDetail = useRef<{ id: string; version: number } | null>(null);
+  const detailPermissionVersion = activeCommunityId ? currentRoomAccess().version(activeCommunityId) : 0;
   const detailRequest = useRef(createLatestRequest());
   const currentDetailId = useRef(activeCommunityId);
   currentDetailId.current = activeCommunityId;
   useEffect(() => {
     if (!activeCommunityId || !isBackendConfigured() || !authStorage.getToken()) return;
+    if (deniedDetail.current?.id === activeCommunityId &&
+        deniedDetail.current.version === detailPermissionVersion) return;
     const ownsRequest = detailRequest.current.start();
-    const canCommit = currentRoomAccess().capture(activeCommunityId);
+    const access = currentRoomAccess();
+    const ownsPermission = access.captureVersion(activeCommunityId);
     const isCurrent = () => ownsRequest() && currentDetailId.current === activeCommunityId;
     setDetailError(null);
-    apiClient.getCommunity(activeCommunityId)
+    apiClient.getCommunity(activeCommunityId, { scope: user.role })
       .then((res) => {
-        if (isCurrent() && (canCommit() || res.community.visibility !== 'PRIVATE')) {
+        if (isCurrent() && ownsPermission() && (access.allows(activeCommunityId) || res.community.visibility !== 'PRIVATE')) {
           setDetailData(res.community);
         }
       })
       .catch((error: unknown) => {
-        if (!isCurrent()) return;
+        if (!isCurrent() || !ownsPermission() || isCancelledRead(error)) return;
         if (error instanceof ApiError && denialStatus(error.status)) {
           setDetailData(null);
           onCommunityDenied?.(activeCommunityId);
+          // Revocation updates the resource version. It is not a reason to retry a denial.
+          deniedDetail.current = { id: activeCommunityId, version: access.version(activeCommunityId) };
         }
         setDetailError(error instanceof Error ? error.message : 'Unable to load community details.');
       });
     return () => detailRequest.current.invalidate();
-  }, [activeCommunityId, onCommunityDenied]);
+  }, [activeCommunityId, detailPermissionVersion, detailRetry, onCommunityDenied, user.role]);
 
   const joinedCommunities = useMemo(
     () =>
@@ -335,16 +354,23 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
 
   const openCommunityDetail = useCallback(
     (comm: Community) => {
+      if (comm.id === activeCommunityId) {
+        if (detailError) {
+          deniedDetail.current = null;
+          setDetailRetry((current) => current + 1);
+        }
+        return;
+      }
       if (activeChatId) {
         setActiveChat(null);
       }
+      deniedDetail.current = null;
       setActiveCommunityId(comm.id);
       setDetailTab('posts');
       setDetailError(null);
       setDetailData(null);
-
     },
-    [activeChatId, setActiveChat]
+    [activeChatId, activeCommunityId, detailError, setActiveChat, setActiveCommunityId]
   );
 
   const openDedicatedChat = useCallback(
@@ -591,6 +617,7 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
               </span>
             </button>
 
+            <AnimatePresence initial={false} custom={removingPostIds}>
             {communityPosts.length === 0 ? (
               <div className="rounded-2xl border border-[#E7E3DC] bg-white p-8 text-center">
                 <p className="text-sm font-semibold text-[#20211F]">
@@ -602,8 +629,8 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
               </div>
             ) : (
               communityPosts.map((post) => (
+                <PostRemovalItem key={post.id} id={post.id} settling={removingPostIds.size > 0}>
                 <PostCard
-                  key={post.id}
                   post={post}
                   currentUserId={user.id}
                   currentUserDisplayName={user.displayName}
@@ -625,8 +652,10 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
                   onBlockAuthor={onBlockAuthor}
                   onAuthorClick={onAuthorClick}
                 />
+                </PostRemovalItem>
               ))
             )}
+            </AnimatePresence>
           </div>
         )}
 
