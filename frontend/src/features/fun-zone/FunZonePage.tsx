@@ -1,10 +1,12 @@
+import { readSessionCollection } from '../../services/sessionStoragePolicy';
+import { createFunPresentation, funZoneUnseen, isPresented, stableContentOrder } from '../../services/funZoneUnseen';
+import { useViewState } from '../../hooks/useNavigationState';
 import { captureThumbnail, imageViewer } from '../../components/media/imageViewerState';
 import { PrivateMediaImage } from '../../components/PrivateMediaImage';
 import type { MediaAttachmentItem } from '../../types';
 import { mergeRecoveryRecords } from '../../services/feedReconciliation';
 import { clearSubmittedDraft, createMutationLocks, insertConfirmed } from '../../services/mutationOwnership';
-import { readSessionCollection, writeSessionCollection } from '../../services/sessionStoragePolicy';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { motion } from 'framer-motion';
 import {
   ArrowRight,
@@ -41,6 +43,7 @@ import { compressImageToWebP, IMAGE_COMPRESS_PRESETS } from '../../utils/imageCo
 import {
   buildFunZoneMediaPayload,
   createInitialFunZoneMediaState,
+  createSessionMediaCleanup,
   FunZoneMediaController,
   type FunZoneMediaState,
   type FunZoneUploadPurpose,
@@ -49,52 +52,20 @@ import {
 type MemeTheme = 'obsidian' | 'indigo' | 'peach' | 'mint';
 type QotdQuickReaction = 'like' | 'fire' | 'laugh';
 
-const SEEN_STORAGE_KEY = 'dlink_funzone_seen_ids';
-
-function readSeenIds(): Set<string> {
-  try {
-    const parsed = readSessionCollection(SEEN_STORAGE_KEY);
-    return Array.isArray(parsed) ? new Set(parsed.map(String)) : new Set();
-  } catch {
-    return new Set();
-  }
-}
-
-function recordSeenIds(ids: string[]) {
-  if (ids.length === 0) return;
-  try {
-    const existing = readSeenIds();
-    for (const id of ids) existing.add(id);
-    // Keep bounded to last 300 IDs so storage stays lean
-    const bounded = Array.from(existing).slice(-300);
-    writeSessionCollection(SEEN_STORAGE_KEY, bounded);
-  } catch {
-    // Ignore storage quota errors
-  }
-}
-
-function shuffleArray<T>(arr: T[]): T[] {
-  const copy = [...arr];
-  for (let i = copy.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [copy[i], copy[j]] = [copy[j], copy[i]];
-  }
-  return copy;
-}
-
-function rotateUnseenFirst<T extends { id: string }>(
-  items: T[],
-  seenSnapshot: Set<string>
-): T[] {
-  const unseen = items.filter((item) => !seenSnapshot.has(item.id));
-  const seen = items.filter((item) => seenSnapshot.has(item.id));
-  return [...shuffleArray(unseen), ...seen];
+function useStableContent<T extends { id: string }>(items: T[]) {
+  const order = useRef<string[]>([]);
+  return useMemo(() => {
+    const next = stableContentOrder(order.current, items);
+    order.current = next.map((item) => item.id);
+    return next;
+  }, [items]);
 }
 
 interface FunZonePageProps {
   user: UserProfile;
   isDemoMode?: boolean;
   initialFocus?: string;
+  loadStatus?: 'loading' | 'ready' | 'error';
   openMic: OpenMicEntry[];
   onAddOpenMic: (entry: OpenMicEntry) => void | Promise<void>;
   onToggleOpenMicLike: (entryId: string) => void;
@@ -115,6 +86,7 @@ interface MemeItem {
   caption: string;
   imageUrl?: string;
   theme?: MemeTheme;
+  isOwn?: boolean;
   authorId?: string;
   authorName?: string;
   authorLabel: string;
@@ -137,6 +109,7 @@ interface CampusShotItem {
   location: string;
   caption: string;
   imageUrl: string;
+  isOwn?: boolean;
   authorId?: string;
   authorName?: string;
   authorLabel: string;
@@ -379,6 +352,7 @@ const SHOT_GRADIENTS = [
 
 const ImageWithFallback: React.FC<{
   src?: string;
+  contentKey?: string;
   attachments?: MediaAttachmentItem[];
   alt: string;
   locationLabel?: string;
@@ -386,6 +360,7 @@ const ImageWithFallback: React.FC<{
   className?: string;
 }> = ({
   src,
+  contentKey,
   attachments,
   alt,
   locationLabel,
@@ -422,7 +397,7 @@ const ImageWithFallback: React.FC<{
       preview, original: attachment?.originalUrl || preview,
       width: attachment?.width, height: attachment?.height,
       thumbnail: () => captureThumbnail(image),
-    }], 0, image, keyboard);
+    }], 0, image, keyboard, contentKey ? { postId: 'fun:' + contentKey } : undefined);
   };
 
   if (isPrivateMediaAccessPath(preview)) {
@@ -436,6 +411,7 @@ const ImageWithFallback: React.FC<{
       onError={() => setFailed(true)}
       className={className}
       loading="lazy"
+      decoding="async"
       role="button"
       aria-haspopup="dialog"
       tabIndex={0}
@@ -454,6 +430,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
   user,
   isDemoMode = false,
   initialFocus,
+  loadStatus = 'ready',
   openMic,
   onAddOpenMic,
   onToggleOpenMicLike,
@@ -464,11 +441,11 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
   const battleSectionRef = useRef<HTMLElement>(null);
   const qotdSectionRef = useRef<HTMLDivElement>(null);
 
-  // Snapshot seen IDs once on mount so current render stays stable while next refresh rotates unseen to top
-  const initialSeenRef = useRef<Set<string>>(readSeenIds());
+  const feedRef = useRef<HTMLDivElement>(null);
+  const unseenCounts = useSyncExternalStore(funZoneUnseen.subscribe, funZoneUnseen.counts);
 
   type FunZoneTab = 'all' | 'memes' | 'shots' | 'creativity' | 'qotd';
-  const [activeTab, setActiveTab] = useState<FunZoneTab>(
+  const [activeTab, setActiveTab] = useViewState<FunZoneTab>('fun-zone:tab',
     initialFocus === 'qotd' ? 'qotd' : 'all'
   );
   const [postMenuOpen, setPostMenuOpen] = useState(false);
@@ -584,6 +561,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
   const [micTitle, setMicTitle] = useState('');
   const [micContent, setMicContent] = useState('');
   const [micAnon, setMicAnon] = useState(user.defaultAnonymous);
+  const [funFeedReady, setFunFeedReady] = useState(() => !isBackendConfigured() || !authStorage.getToken());
   const [funZoneError, setFunZoneError] = useState<string | null>(null);
   const [qotdSubmitting, setQotdSubmitting] = useState(false);
   const [suggestQotdSubmitting, setSuggestQotdSubmitting] = useState(false);
@@ -615,10 +593,11 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
     const battleBaseline = new Map(battles.map((battle) => [battle.id, battle]));
     Promise.allSettled([
       apiClient.getQotd(),
-      apiClient.listMemes(),
+      Array.isArray(readSessionCollection('dlink_v1_memes')) ? Promise.resolve({ memes: readSessionCollection('dlink_v1_memes') as MemeItem[] }) : apiClient.listMemes(),
       apiClient.listBattles(),
     ]).then(([qRes, mRes, bRes]) => {
       if (cancelled) return;
+      setFunFeedReady(true);
       if (qRes.status === 'fulfilled' && activeQotd.current === startingQuestion) {
         const question = qRes.value.question?.id ?? null;
         const sameQuestion = startingQuestion === question;
@@ -645,7 +624,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
         }
       }
       if (mRes.status === 'fulfilled') {
-        setMemes((prev) => mergeRecoveryRecords(prev, mRes.value.memes, memeBaseline));
+        setMemes((prev) => mergeRecoveryRecords(prev, mRes.value.memes.filter((item) => !funZoneUnseen.isRemoved('meme:' + item.id)), memeBaseline));
       }
       if (bRes.status === 'fulfilled') {
         setBattles((prev) => mergeRecoveryRecords(prev, bRes.value.battles, battleBaseline));
@@ -809,6 +788,8 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
         likedByMe: e.likedByMe,
         fallbackGradient: SHOT_GRADIENTS[idx % SHOT_GRADIENTS.length],
         fromOpenMic: true,
+        isOwn: e.isOwn,
+        authorId: e.author?.id,
       }));
     return [...micPhotos, ...campusShots];
   }, [openMic, campusShots]);
@@ -818,29 +799,19 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
     [openMic]
   );
 
-  // No-Repeat Content Engine: rotate unseen shuffled items to top, seen items to bottom
-  const orderedMemes = useMemo(
-    () => rotateUnseenFirst(memes, initialSeenRef.current),
-    [memes]
-  );
-  const orderedShots = useMemo(
-    () => rotateUnseenFirst(rawShots, initialSeenRef.current),
-    [rawShots]
-  );
-  const orderedCreative = useMemo(
-    () => rotateUnseenFirst(rawCreative, initialSeenRef.current),
-    [rawCreative]
-  );
+  // Retain existing order when reactions, refreshes or arrivals replace objects.
+  const orderedMemes = useStableContent(memes);
+  const orderedShots = useStableContent(rawShots);
+  const orderedCreative = useStableContent(rawCreative);
 
-  // Record viewed IDs in localStorage (`dlink_funzone_seen_ids`) after mount/render
   useEffect(() => {
-    const idsToMark = [
-      ...orderedMemes.slice(0, 6).map((m) => m.id),
-      ...orderedShots.slice(0, 6).map((s) => s.id),
-      ...orderedCreative.slice(0, 6).map((c) => c.id),
-    ];
-    recordSeenIds(idsToMark);
-  }, [orderedMemes, orderedShots, orderedCreative]);
+    funZoneUnseen.publish('meme', memes.map((item) => ({ key: 'meme:' + item.id,
+      categories: ['memes'], own: item.isOwn || item.authorId === user.id })));
+    funZoneUnseen.publish('shot', campusShots.map((item) => ({ key: 'shot:' + item.id,
+      categories: ['shots'], own: item.isOwn || item.authorId === user.id })));
+    funZoneUnseen.publish('creative', openMic.map((item) => ({ key: 'creative:' + item.id,
+      categories: [item.kind === 'Photography' ? 'shots' : 'creativity'], own: item.isOwn || item.author?.id === user.id })));
+  }, [memes, campusShots, openMic, user.id]);
 
   const handleReactExtra = (
     itemId: string,
@@ -871,6 +842,8 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
   };
 
   const createMediaDeps = (useBackend: boolean) => ({
+    createPreviewUrl: useBackend ? (file: File) => URL.createObjectURL(file) : undefined,
+    revokePreviewUrl: useBackend ? (url: string) => URL.revokeObjectURL(url) : undefined,
     compressImage: (file: File, purpose: FunZoneUploadPurpose) =>
       compressImageToWebP(
         file,
@@ -896,7 +869,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
       }
       return apiClient.uploadFileDirectToR2(file, purpose, { signal: options.signal });
     },
-    deleteMedia: useBackend ? (id: string) => apiClient.deleteMedia(id) : undefined,
+    deleteMedia: useBackend ? createSessionMediaCleanup((id) => apiClient.deleteMedia(id)) : undefined,
   });
 
   const memeControllerRef = useRef<FunZoneMediaController | null>(null);
@@ -917,10 +890,13 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
   }
 
   useEffect(() => {
-    return () => {
-      memeControllerRef.current?.clear(false);
-      shotControllerRef.current?.clear(false);
-    };
+    memeControllerRef.current?.releasePreviewsExcept(memeMediaState.previewUrl);
+    shotControllerRef.current?.releasePreviewsExcept(shotMediaState.previewUrl);
+  }, [memeMediaState.previewUrl, shotMediaState.previewUrl]);
+
+  useEffect(() => () => {
+    memeControllerRef.current?.dispose();
+    shotControllerRef.current?.dispose();
   }, []);
 
   const [submissionLocks] = useState(createMutationLocks);
@@ -1207,7 +1183,9 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
             isAnonymous: memeAnon,
           });
           if (!op.owns()) return;
-          setMemes((prev) => insertConfirmed(prev, {
+          funZoneUnseen.own('meme:' + res.meme.id);
+          if (!res.heldForReview) setMemes((prev) => insertConfirmed(prev, {
+              isOwn: true,
               ...res.meme,
               ...(!memeAnon ? { authorId: user.id, authorName: user.displayName } : {}),
             }, true));
@@ -1540,6 +1518,33 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
     }
     return merged;
   }, [activeTab, orderedMemes, orderedShots, orderedCreative]);
+
+  useEffect(() => {
+    const root = feedRef.current;
+    if (!root || typeof IntersectionObserver === 'undefined') return;
+    const presentation = createFunPresentation(funZoneUnseen.acknowledge, funZoneUnseen.capture());
+    const owns = presentation.owns;
+    const observer = new IntersectionObserver((entries) => {
+      if (!owns() || document.querySelector('dialog[open], [aria-modal="true"]')) return;
+      const keys = entries.filter((entry) => isPresented(entry.isIntersecting,
+        entry.intersectionRect.height, entry.boundingClientRect.height, document.visibilityState !== 'hidden'))
+        .map((entry) => (entry.target as HTMLElement).dataset.funKey!).filter(Boolean);
+      presentation.acknowledge(keys);
+    }, { threshold: [0, .25, .5, 1] });
+    root.querySelectorAll('[data-fun-key]').forEach((node) => observer.observe(node));
+    const recheck = () => {
+      if (!owns() || document.visibilityState === 'hidden' || document.querySelector('dialog[open], [aria-modal="true"]')) return;
+      const keys = Array.from(root.querySelectorAll<HTMLElement>('[data-fun-key]')).filter((node) => {
+        const r = node.getBoundingClientRect();
+        return isPresented(r.bottom > 0 && r.top < window.innerHeight,
+          Math.min(r.bottom, window.innerHeight) - Math.max(r.top, 0), r.height, true);
+      }).map((node) => node.dataset.funKey!);
+      presentation.acknowledge(keys);
+    };
+    recheck();
+    document.addEventListener('visibilitychange', recheck);
+    return () => { presentation.dispose(); observer.disconnect(); document.removeEventListener('visibilitychange', recheck); };
+  }, [unifiedFeedItems, activeTab, memeModalOpen, shotModalOpen, micModalOpen]);
 
   return (
     <div className="space-y-4 pb-20 overflow-x-hidden text-[#111827]">
@@ -2164,16 +2169,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
 
       {/* 3. Category Filter Bar (Translucent Cover Track + Sliding Bubble + Unseen Badges) */}
       {(() => {
-        const unseenMemes = orderedMemes.filter(
-          (m) => !initialSeenRef.current.has(m.id)
-        ).length;
-        const unseenShots = orderedShots.filter(
-          (s) => !initialSeenRef.current.has(s.id)
-        ).length;
-        const unseenCreative = orderedCreative.filter(
-          (c) => !initialSeenRef.current.has(c.id)
-        ).length;
-        const unseenAll = unseenMemes + unseenShots + unseenCreative;
+        const { memes: unseenMemes, shots: unseenShots, creativity: unseenCreative, all: unseenAll } = unseenCounts;
 
         const formatUnseen = (count: number): string | null => {
           if (count <= 0) return null;
@@ -2281,10 +2277,10 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
       ) : (
         <section className="space-y-4">
           {/* Single-Column Full-Width Vertical Feed Cards (Classic Design) */}
-          <div className="space-y-4">
+          <div className="space-y-4" ref={feedRef}>
             {unifiedFeedItems.length === 0 ? (
               <div className="rounded-2xl border border-[#E2DFD7] bg-[#FDFCFA] p-8 text-center text-xs text-[#6B7280]">
-                No posts in this category yet. Tap + Post above to share the first one!
+                {!funFeedReady || loadStatus === 'loading' ? 'Loading Fun Zone...' : funZoneError || loadStatus === 'error' ? 'Unable to load this category. Please try again.' : 'No posts in this category yet. Tap + Post above to share the first one!'}
               </div>
             ) : (
               unifiedFeedItems.map((entry) => {
@@ -2297,11 +2293,14 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                   return (
                     <article
                       key={`meme-${meme.id}`}
+                      data-fun-key={'meme:' + meme.id}
+                      data-scroll-anchor={'meme:' + meme.id}
                       className="overflow-hidden rounded-2xl border border-[#EDE6DC] bg-white shadow-2xs"
                     >
                       {(meme.imageUrl || meme.attachments?.some((item) => item.kind === 'image')) && (
                         <div className="relative bg-slate-100">
                           <ImageWithFallback
+                            contentKey={'meme:' + meme.id}
                             src={meme.imageUrl}
                             attachments={meme.attachments}
                             alt={meme.tag}
@@ -2422,11 +2421,14 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
 
                   return (
                     <article
-                      key={`shot-${shot.id}`}
+                      key={`shot-${shot.fromOpenMic ? 'creative' : 'shot'}-${shot.id}`}
+                      data-fun-key={(shot.fromOpenMic ? 'creative:' : 'shot:') + shot.id}
+                      data-scroll-anchor={(shot.fromOpenMic ? 'creative:' : 'shot:') + shot.id}
                       className="overflow-hidden rounded-2xl border border-[#EDE6DC] bg-white shadow-2xs"
                     >
                       <div className="relative bg-slate-100">
                         <ImageWithFallback
+                          contentKey={(shot.fromOpenMic ? 'creative:' : 'shot:') + shot.id}
                           src={shot.imageUrl}
                           attachments={shot.attachments}
                           alt={shot.location}
@@ -2516,10 +2518,13 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                   return (
                     <article
                       key={`creative-${creative.id}`}
+                      data-fun-key={'creative:' + creative.id}
+                      data-scroll-anchor={'creative:' + creative.id}
                       className="overflow-hidden rounded-2xl border border-[#EDE6DC] bg-white shadow-2xs"
                     >
                       <div className="relative bg-slate-100">
                         <ImageWithFallback
+                          contentKey={'creative:' + creative.id}
                           src={creative.imageUrl}
                           attachments={creative.attachments}
                           alt={creative.title}
@@ -2597,6 +2602,8 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                 return (
                   <article
                     key={`creative-${creative.id}`}
+                      data-fun-key={'creative:' + creative.id}
+                      data-scroll-anchor={'creative:' + creative.id}
                     className="rounded-2xl border border-[#EAE2D6] border-l-4 border-l-amber-500 bg-[#FAF8F4] p-5 shadow-2xs"
                   >
                     <span className="inline-flex rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-amber-800">

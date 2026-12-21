@@ -406,6 +406,7 @@ export interface SeniorQuestion {
 
 export interface OpenMicEntry {
   id: string;
+  isOwn?: boolean;
   kind: 'Poetry' | 'Story' | 'Photography' | 'Artwork' | 'Creative Writing';
   title: string;
   content: string;

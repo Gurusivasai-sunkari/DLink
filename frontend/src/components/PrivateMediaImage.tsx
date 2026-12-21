@@ -1,4 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { mediaVisibility } from '../services/mediaVisibility';
+import { sessionBoundary } from '../services/sessionBoundary';
 import {
   invalidatePrivateMediaCache,
   isPrivateMediaAccessPath,
@@ -31,12 +33,25 @@ const PrivateMediaImageContent: React.FC<PrivateMediaImageProps> = ({
   const requestVersion = useRef(0);
   const denied = useRef(false);
   const isPrivate = Boolean(isPrivateMediaAccessPath(src));
+  const placeholder = useRef<HTMLDivElement>(null);
+  const [near, setNear] = useState(!isPrivate);
   const [resolvedUrl, setResolvedUrl] = useState<string>(isPrivate ? '' : src);
   const [loading, setLoading] = useState<boolean>(isPrivate);
   const [failed, setFailed] = useState<boolean>(false);
   const [retried, setRetried] = useState<boolean>(false);
 
   useEffect(() => {
+    if (!isPrivate || !placeholder.current) return;
+    const { signal } = sessionBoundary.capture();
+    let active = true;
+    const stop = mediaVisibility.observe(placeholder.current, () => { if (active && !signal.aborted) setNear(true); });
+    const dispose = () => { active = false; stop(); };
+    signal.addEventListener('abort', dispose, { once: true });
+    return () => { signal.removeEventListener('abort', dispose); dispose(); };
+  }, [isPrivate]);
+
+  useEffect(() => {
+    if (isPrivate && !near) return;
     const version = ++requestVersion.current;
     setRetried(false);
 
@@ -74,7 +89,7 @@ const PrivateMediaImageContent: React.FC<PrivateMediaImageProps> = ({
       stop();
       requestVersion.current += 1;
     };
-  }, [src, variant]);
+  }, [src, variant, isPrivate, near]);
 
   const handleImageError = () => {
     if (isPrivate && !retried && !denied.current) {
@@ -101,6 +116,7 @@ const PrivateMediaImageContent: React.FC<PrivateMediaImageProps> = ({
   if (loading) {
     return (
       <div
+        ref={placeholder}
         className={`min-h-[8rem] w-full animate-pulse rounded-xl border border-black/[0.07] dark:border-white/10 bg-[#F5F2EC] dark:bg-slate-800/60 ${className}`}
         style={style}
         aria-label="Loading attachment"
@@ -126,6 +142,7 @@ const PrivateMediaImageContent: React.FC<PrivateMediaImageProps> = ({
       className={className}
       style={style}
       loading="lazy"
+      decoding="async"
       onClick={onOpen ? (event) => {
         event.stopPropagation();
         onOpen(event.currentTarget, false);

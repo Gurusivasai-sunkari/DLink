@@ -1,10 +1,12 @@
+import { useViewState } from '../hooks/useNavigationState';
+import { retainProfilePages } from '../services/profilePagination';
 import { PostRemovalItem } from '../components/PostRemovalItem';
 import { AnimatePresence } from 'framer-motion';
 import { createLatestRequest, onRoomRevoked, roomAllowsPost } from '../services/resourceAccess';
 import { currentPostAccess, onPostRevoked, revokeContentMedia } from '../services/contentRevocation';
 import { createViewerCache, denialStatus } from '../services/sessionBoundary';
 import { ApiError } from '../services/api';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
   ArchiveRestore,
@@ -81,7 +83,7 @@ type ProfileTab = 'posts' | 'archived' | 'saved';
 
 const PUBLIC_PROFILE_CACHE_TTL_MS = 30_000;
 const publicProfileCache = createViewerCache<
-  { profile: PublicAuthor; posts: CommunityPost[]; hasMore: boolean; cachedAt: number }
+  { profile: PublicAuthor; posts: CommunityPost[]; hasMore: boolean; page?: number; cachedAt: number }
 >(48);
 
 function profileCacheKey(id: string, role: UserProfile['role']) {
@@ -159,7 +161,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
   onToggleCommentLike,
   onReportPost,
 }) => {
-  const [tab, setTab] = useState<ProfileTab>('posts');
+  const [tab, setTab] = useViewState<ProfileTab>('profile:' + (viewingStudent?.id ?? user.id) + ':tab', 'posts');
   const [editOpen, setEditOpen] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [setupOpen, setSetupOpen] = useState(false);
@@ -262,7 +264,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
     };
   }, [user.role]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     setLoadingMorePublic(false);
     setPublicDenied(false);
     if (isOwnProfile || !viewingStudent) {
@@ -287,18 +289,18 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
       setPublicProfile(cached.profile);
       setPublicPosts(cached.posts.filter((post) => currentPostAccess().allows(post.id) && roomAllowsPost(post.communityId, post.isSharedToCampus)));
       setPublicHasMore(cached.hasMore);
-      setPublicPage(1);
+      setPublicPage(cached.page ?? 1);
       setPublicError(null);
       setPublicLoading(false);
-      return;
+      return () => profileRequest.current.invalidate();
     }
     const ownsRequest = profileRequest.current.start();
     const isCurrent = () => ownsRequest() && visibleProfileId.current === viewingStudent.id;
-    setPublicProfile(viewingStudent);
-    setPublicPosts(null);
-    setPublicHasMore(false);
-    setPublicPage(1);
-    setPublicLoading(true);
+    setPublicProfile(cached?.profile ?? viewingStudent);
+    setPublicPosts(cached?.posts.filter((post) => currentPostAccess().allows(post.id) && roomAllowsPost(post.communityId, post.isSharedToCampus)) ?? null);
+    setPublicHasMore(cached?.hasMore ?? false);
+    setPublicPage(cached?.page ?? 1);
+    setPublicLoading(!cached);
     setPublicError(null);
     apiClient
       .getPublicStudentProfile(viewingStudent.id, { page: 1, limit: 10 }, { scope: user.role })
@@ -321,14 +323,15 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
           year: p.year || '',
         };
         const mappedPosts = (res.posts || []).map(mapBackendPost).filter((post) => currentPostAccess().allows(post.id) && roomAllowsPost(post.communityId, post.isSharedToCampus));
-        const hasMore = Boolean(res.hasMore);
+        const retained = cached && (cached.page ?? 1) > 1;
+        const nextPosts = retained ? [...mappedPosts, ...cached.posts.filter((post) => !mappedPosts.some((fresh) => fresh.id === post.id) && currentPostAccess().allows(post.id) && roomAllowsPost(post.communityId, post.isSharedToCampus))] : mappedPosts;
+        const hasMore = retained ? cached.hasMore : Boolean(res.hasMore);
         setPublicProfile(nextProfile);
-        setPublicPosts(mappedPosts);
+        setPublicPosts(nextPosts);
         setPublicHasMore(hasMore);
         publicProfileCache.set(key, {
           profile: nextProfile,
-          posts: mappedPosts,
-          hasMore,
+          ...retainProfilePages(nextPosts, cached?.page ?? 1, hasMore),
           cachedAt: Date.now(),
         });
       })
@@ -362,7 +365,10 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
         setPublicPosts((prev) => {
           const base = prev || [];
           const existingIds = new Set(base.map((p) => p.id));
-          return [...base, ...extra.filter((p) => !existingIds.has(p.id))];
+          const next = [...base, ...extra.filter((p) => !existingIds.has(p.id))];
+          const cached = publicProfileCache.get(key);
+          if (cached) publicProfileCache.set(key, { ...cached, ...retainProfilePages(next, nextPage, Boolean(res.hasMore)), cachedAt: Date.now() });
+          return next;
         });
         setPublicPage(nextPage);
         setPublicHasMore(Boolean(res.hasMore));
@@ -842,7 +848,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
       {tab === 'posts' && (
         <div className="space-y-3">
           <AnimatePresence initial={false} custom={removingPostIds}>
-          {loadingOwnData && ownBackendPosts === null ? (
+          {loadingOwnData && ownBackendPosts === null && activeProfilePosts.length === 0 ? (
             <div className="rounded-2xl border border-[#E2DFD7] bg-white p-6 text-center text-xs text-[#71717A]">
               Loading posts...
             </div>

@@ -1,3 +1,4 @@
+import { contentPhase } from '../services/navigationState';
 import { PostRemovalItem } from '../components/PostRemovalItem';
 import type { ForYouHighlight } from '../types';
 import React, { useMemo, useState } from 'react';
@@ -162,6 +163,7 @@ export const HomePage: React.FC<HomePageProps> = ({
     return [...filtered].sort((a, b) => b.createdAtMs - a.createdAtMs);
   }, [posts, isAdmin, feedFilter, activeTag]);
 
+  const phase = contentPhase(visiblePosts.length > 0, isLoading, Boolean(loadError));
   const prefersReducedMotion = useReducedMotion();
 
   return (
@@ -276,7 +278,7 @@ export const HomePage: React.FC<HomePageProps> = ({
       {/* Clean Campus Feed */}
       <div className="mx-2 sm:mx-0 space-y-2.5">
         <AnimatePresence initial={false} custom={removingPostIds}>
-        {loadError && visiblePosts.length === 0 ? (
+        {phase === 'error' ? (
           <div className="rounded-2xl border border-[#E2E8F0] bg-white p-8 text-center">
             <p className="text-sm font-semibold text-[#0F172A]">
               Could not load campus feed
@@ -294,7 +296,7 @@ export const HomePage: React.FC<HomePageProps> = ({
               </button>
             )}
           </div>
-        ) : isLoading && visiblePosts.length === 0 ? (
+        ) : phase === 'loading' ? (
           <div className="space-y-3.5" aria-label="Loading campus feed">
             {[1, 2].map((item) => (
               <div
@@ -316,7 +318,7 @@ export const HomePage: React.FC<HomePageProps> = ({
               </div>
             ))}
           </div>
-        ) : visiblePosts.length === 0 ? (
+        ) : phase === 'empty' ? (
           <div className="rounded-2xl border border-[#E2E8F0] bg-white p-8 text-center">
             <p className="text-sm font-semibold text-[#0F172A]">
               No posts in this feed view yet.

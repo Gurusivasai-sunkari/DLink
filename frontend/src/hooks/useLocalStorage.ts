@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { sessionBoundary } from '../services/sessionBoundary';
-import { accountStorageKey, readSessionCollection, writeSessionCollection } from '../services/sessionStoragePolicy';
+import { accountStorageKey, readSessionCollection, writeSessionCollection, subscribeSessionCollection } from '../services/sessionStoragePolicy';
 
 export function useLocalStorage<T>(key: string, initialValue: T) {
   const [owner] = useState(() => sessionBoundary.capture());
@@ -20,6 +20,13 @@ export function useLocalStorage<T>(key: string, initialValue: T) {
       return initialValue;
     }
   });
+
+  useEffect(() => {
+    if (persistentKey) return;
+    return subscribeSessionCollection(key, () => {
+      if (!owner.signal.aborted) setValue((readSessionCollection(key) as T | undefined) ?? initialValue);
+    });
+  }, [key, owner, persistentKey]);
 
   useEffect(() => {
     if (owner.signal.aborted) return;

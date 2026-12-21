@@ -1,4 +1,5 @@
 import { createMutationLocks, clearSubmittedDraft } from '../services/mutationOwnership';
+import { useCallbackProps } from '../hooks/useCallbackProps';
 import React, { useEffect, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
 import {
@@ -719,7 +720,7 @@ interface PostCardProps {
   romanticConfessionCard?: boolean;
 }
 
-export const PostCard: React.FC<PostCardProps> = ({
+const PostCardContent: React.FC<PostCardProps> = ({
   post,
   currentUserId,
   currentUserDisplayName,
@@ -920,6 +921,7 @@ export const PostCard: React.FC<PostCardProps> = ({
 
   return (
     <article
+      data-scroll-anchor={'post:' + post.id}
       onClick={
         cardCanOpenDetail
           ? (e) => {
@@ -1958,3 +1960,6 @@ export const PostCard: React.FC<PostCardProps> = ({
     </article>
   );
 };
+
+const MemoPostCard = React.memo(PostCardContent);
+export const PostCard: React.FC<PostCardProps> = (props) => <MemoPostCard {...useCallbackProps(props)} />;

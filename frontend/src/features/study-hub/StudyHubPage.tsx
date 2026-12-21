@@ -39,6 +39,7 @@ import { isBackendConfigured } from '../../services/api';
 import { authStorage } from '../../features/auth/mockAuth';
 import { sharePost, type SharePayload } from '../../utils/share';
 import { cn } from '../../utils/cn';
+import { useViewState } from '../../hooks/useNavigationState';
 
 type StudyTab = 'experiences' | 'doubts';
 type DoubtStatusFilter = 'All' | 'Unanswered' | 'Solved';
@@ -132,6 +133,7 @@ interface StudyHubPageProps {
   user: UserProfile;
   searchQuery?: string;
   initialTab?: string;
+  loadStatus?: 'loading' | 'ready' | 'error';
   doubts: StudyDoubt[];
   notes?: StudyNote[];
   onAddDoubt: (doubt: StudyDoubt) => Promise<string | undefined>;
@@ -157,6 +159,7 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
   user,
   searchQuery = '',
   initialTab,
+  loadStatus = 'ready',
   doubts,
   onAddDoubt,
   onAddDoubtAnswer,
@@ -167,7 +170,7 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
   onDeleteDoubtAnswer,
   onReportContent,
 }) => {
-  const [activeTab, setActiveTab] = useState<StudyTab>(
+  const [activeTab, setActiveTab] = useViewState<StudyTab>('study-hub:tab',
     initialTab === 'doubts' ? 'doubts' : 'experiences'
   );
 
@@ -185,7 +188,7 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
     : experiences.length > 0
       ? experiences
       : INITIAL_EXPERIENCES;
-  const [expFilter, setExpFilter] = useState<'All' | StudyExperienceCategory>('All');
+  const [expFilter, setExpFilter] = useViewState<'All' | StudyExperienceCategory>('study-hub:experience-filter', 'All');
   const [expModalOpen, setExpModalOpen] = useState(false);
   const [expCategory, setExpCategory] = useState<StudyExperienceCategory>('Exam Prep');
   const [experienceError, setExperienceError] = useState<string | null>(null);
@@ -195,8 +198,8 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
   const [expAnon, setExpAnon] = useState(user.defaultAnonymous);
 
   // 2. Doubt Hub state (status filter chips: All | Unanswered | Solved)
-  const [doubtStatus, setDoubtStatus] = useState<DoubtStatusFilter>('All');
-  const [expandedDoubtId, setExpandedDoubtId] = useState<string | null>(
+  const [doubtStatus, setDoubtStatus] = useViewState<DoubtStatusFilter>('study-hub:doubt-filter', 'All');
+  const [expandedDoubtId, setExpandedDoubtId] = useViewState<string | null>('study-hub:expanded',
     doubts[0]?.id ?? null
   );
   const [answerInputs, setAnswerInputs] = useState<Record<string, string>>({});
@@ -511,6 +514,7 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
                 return (
                   <article
                     key={exp.id}
+                    data-scroll-anchor={'experience:' + exp.id}
                     className="rounded-2xl border border-[#E7E3DC] bg-white p-4 sm:p-5 space-y-3"
                   >
                     <div className="flex items-start justify-between gap-2">
@@ -660,7 +664,7 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
           {filteredDoubts.length === 0 ? (
             <div className="rounded-2xl border border-[#E7E3DC] bg-white p-8 text-center">
               <p className="text-sm font-semibold text-[#20211F]">
-                No doubts match this filter.
+                {loadStatus === 'loading' ? 'Loading doubts...' : loadStatus === 'error' ? 'Unable to load doubts. Please try again.' : 'No doubts match this filter.'}
               </p>
               {doubtStatus !== 'All' && (
                 <button
@@ -689,6 +693,7 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
               return (
                 <article
                   key={doubt.id}
+                  data-scroll-anchor={'doubt:' + doubt.id}
                   className="rounded-2xl border border-[#E7E3DC] bg-white p-3.5 sm:p-5"
                 >
                   <div className="flex flex-wrap items-start justify-between gap-2">

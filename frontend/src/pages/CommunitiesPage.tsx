@@ -1,3 +1,4 @@
+import { useViewState } from '../hooks/useNavigationState';
 import { PostRemovalItem } from '../components/PostRemovalItem';
 import { isCancelledRead } from '../services/inFlightReads';
 import { revokeContentMedia } from '../services/contentRevocation';
@@ -193,8 +194,8 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
     },
     [onActiveSegmentChange]
   );
-  const [showExplore, setShowExplore] = useState(false);
-  const [exploreCategory, setExploreCategory] = useState<DirectoryFilter>('department');
+  const [showExplore, setShowExplore] = useViewState('communities:directory:explore', false);
+  const [exploreCategory, setExploreCategory] = useViewState<DirectoryFilter>('communities:directory:category', 'department');
 
   const [internalDetailId, setInternalDetailId] = useState<string | null>(null);
   const activeCommunityId =
@@ -215,7 +216,7 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
   const prevChatIdRef = useRef<string | null>(null);
   const loadedChatIdsRef = useRef<Set<string>>(new Set());
   const inFlightChatIdsRef = useRef(new Map<string, object>());
-  const [detailTab, setDetailTab] = useState<DetailTab>('posts');
+  const [detailTab, setDetailTab] = useViewState<DetailTab>('communities:' + (activeCommunityId ?? 'directory') + ':tab', 'posts');
   const [detailData, setDetailData] = useState<Community | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
 
@@ -236,13 +237,15 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
   );
 
   useEffect(() => {
+    let frame = 0;
     if (prevChatIdRef.current && !activeChatId) {
       const targetY = savedScrollYRef.current;
-      requestAnimationFrame(() => {
-        window.scrollTo({ top: targetY, behavior: 'auto' });
+      frame = requestAnimationFrame(() => {
+        if (!visibleChatId.current) window.scrollTo({ top: targetY, behavior: 'auto' });
       });
     }
     prevChatIdRef.current = activeChatId;
+    return () => cancelAnimationFrame(frame);
   }, [activeChatId]);
 
   const visibleChatId = useRef(activeChatId);
@@ -621,7 +624,7 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
             {communityPosts.length === 0 ? (
               <div className="rounded-2xl border border-[#E7E3DC] bg-white p-8 text-center">
                 <p className="text-sm font-semibold text-[#20211F]">
-                  No posts in {activeCommunity.name} yet.
+                  {isLoading ? 'Loading posts...' : loadError ? 'Unable to load posts.' : <>No posts in {activeCommunity.name} yet.</>}
                 </p>
                 <p className="mt-1 text-xs text-[#77766F]">
                   Start a discussion or open Chats to message members.
@@ -844,6 +847,7 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
     return (
       <button
         key={comm.id}
+        data-scroll-anchor={'community:' + comm.id}
         type="button"
         onClick={() => openCommunityDetail(comm)}
         className="flex w-full items-center justify-between gap-3 rounded-2xl border border-[#E7E3DC] bg-white px-4 py-3 text-left shadow-[0_1px_2px_rgba(15,23,42,0.03)] transition hover:border-slate-300 cursor-pointer"
@@ -866,6 +870,7 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
   const renderExploreCard = (comm: Community) => (
     <div
       key={comm.id}
+        data-scroll-anchor={'community:' + comm.id}
       onClick={() => openCommunityDetail(comm)}
       className="cursor-pointer rounded-2xl border border-[#E7E3DC] bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-slate-300 transition flex items-start justify-between gap-3.5"
     >

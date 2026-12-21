@@ -1,3 +1,5 @@
+import logging
+
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -35,6 +37,17 @@ from app.security.rbac import get_current_user
 from app.security.sanitize import clean_text, require_text
 
 router = APIRouter(prefix="/api/fun-zone", tags=["Fun Zone"])
+
+
+def _emit_published_content(kind: str, item: dict, user_id: str) -> None:
+    # Only called after commit. Do not turn an emission outage into a failed
+    # response for a durable write; reconnect recovery reads the authoritative list.
+    try:
+        emit_realtime_sync("fun_zone:content_owned", {"kind": kind, "id": item["id"]}, rooms=[f"user:{user_id}"])
+        emit_realtime_sync("fun_zone:content_created", {"kind": kind, "item": item}, rooms=["campus:global"])
+    except Exception:
+        logging.getLogger(__name__).warning("Fun Zone publication delivery unavailable")
+
 
 
 class QotdResponseRequest(BaseModel):
@@ -393,6 +406,7 @@ def list_memes(
         items.append(
             {
                 "id": m.id,
+                "isOwn": m.authorId == auth.user_id,
                 "tag": m.tag,
                 "caption": m.caption,
                 "imageUrl": m.imageUrl,
@@ -441,7 +455,7 @@ def create_meme(
         attach_media_assets(db, claimed_assets, target_type="campus_meme", target_id=meme.id)
     db.commit()
     db.refresh(meme)
-    return {
+    result = {
         "meme": {
             "id": meme.id,
             "tag": meme.tag,
@@ -457,6 +471,10 @@ def create_meme(
         },
         "heldForReview": decision.flagged,
     }
+    if meme.moderationStatus == ModerationStatus.PUBLISHED:
+        _emit_published_content("meme", result["meme"], auth.user_id)
+    return result
+
 
 
 @router.post("/memes/{meme_id}/react")
@@ -658,6 +676,7 @@ def list_creative_entries(
         "entries": [
             {
                 "id": e.id,
+                "isOwn": e.authorId == auth.user_id,
                 "kind": e.kind,
                 "title": e.title,
                 "content": e.content,
@@ -707,7 +726,7 @@ def create_creative_entry(
         attach_media_assets(db, claimed_assets, target_type="creative_entry", target_id=entry.id)
     db.commit()
     db.refresh(entry)
-    return {
+    result = {
         "entry": {
             "id": entry.id,
             "kind": entry.kind,
@@ -724,6 +743,10 @@ def create_creative_entry(
         },
         "heldForReview": decision.flagged,
     }
+    if entry.moderationStatus == ModerationStatus.PUBLISHED:
+        _emit_published_content("creative", result["entry"], auth.user_id)
+    return result
+
 
 
 @router.post("/creative/{entry_id}/like")

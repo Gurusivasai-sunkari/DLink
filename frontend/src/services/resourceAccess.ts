@@ -1,4 +1,5 @@
 import { sessionBoundary } from './sessionBoundary';
+import { navigationState } from './navigationState';
 
 export function createResourceAccess() {
   const revoked = new Set<string>();
@@ -67,6 +68,7 @@ export function currentRoomAccess() {
 }
 
 export function revokeRoom(id: string, keepCampusPosts = false) {
+  navigationState.revoke(id);
   const access = currentRoomAccess();
   const keep = keepCampusPosts && (access.allows(id) || campusVisibleRooms.has(id));
   access.deny(id);

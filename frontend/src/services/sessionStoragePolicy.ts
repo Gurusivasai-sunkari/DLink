@@ -21,6 +21,13 @@ export function purgeLegacyUserStorage(storage: Pick<Storage, 'removeItem'>) {
 }
 
 const collections = new Map<string, unknown>();
+const collectionListeners = new Map<string, Set<() => void>>();
+export function subscribeSessionCollection(key: string, listener: () => void) {
+  let listeners = collectionListeners.get(key);
+  if (!listeners) collectionListeners.set(key, listeners = new Set());
+  listeners.add(listener);
+  return () => { listeners.delete(listener); if (!listeners.size) collectionListeners.delete(key); };
+}
 let collectionsOwner: AbortSignal | undefined;
 
 function useOwner(signal: AbortSignal) {
@@ -41,7 +48,9 @@ export function readSessionCollection(key: string): unknown {
 export function writeSessionCollection(key: string, value: unknown, signal = sessionBoundary.capture().signal) {
   if (signal.aborted) return;
   useOwner(signal);
+  if (collections.get(key) === value) return;
   collections.set(key, value);
+  collectionListeners.get(key)?.forEach((listener) => listener());
 }
 
 export function accountStorageKey(kind: 'study-experiences' | 'saved-note-ids', viewer?: string) {

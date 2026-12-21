@@ -1,5 +1,5 @@
-import { readSessionCollection } from '../services/sessionStoragePolicy';
-import React, { createContext, useContext, useCallback, useEffect, useRef, useState } from 'react';
+import { funZoneUnseen } from '../services/funZoneUnseen';
+import React, { createContext, useContext, useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { motion, useReducedMotion } from 'framer-motion';
 import {
   Bell,
@@ -59,52 +59,6 @@ interface AppLayoutProps {
   children: React.ReactNode;
 }
 
-const DEFAULT_DEMO_FUNZONE_IDS = [
-  'meme-1',
-  'meme-2',
-  'meme-3',
-  'meme-4',
-  'shot-1',
-  'shot-2',
-  'shot-3',
-];
-
-function computeFunZoneUnseenCount(isDemoMode: boolean): number {
-  try {
-    const parsedSeen = readSessionCollection('dlink_funzone_seen_ids');
-    const seenSet = new Set<string>(
-      Array.isArray(parsedSeen) ? parsedSeen.map(String) : []
-    );
-
-    const readIds = (key: string): string[] | null => {
-      const parsed = readSessionCollection(key);
-      return Array.isArray(parsed)
-        ? parsed
-            .map((item) => (item && typeof item.id === 'string' ? item.id : null))
-            .filter((id): id is string => Boolean(id))
-        : null;
-    };
-
-    const memeIds = readIds('dlink_v1_memes');
-    const shotIds = readIds('dlink_v1_campus_shots');
-    const openMicIds = readIds('dlink_v1_open_mic') ?? [];
-
-    const allIds = new Set<string>([
-      ...(memeIds ?? (isDemoMode ? DEFAULT_DEMO_FUNZONE_IDS.slice(0, 4) : [])),
-      ...(shotIds ?? (isDemoMode ? DEFAULT_DEMO_FUNZONE_IDS.slice(4) : [])),
-      ...openMicIds,
-    ]);
-
-    let unseen = 0;
-    for (const id of allIds) {
-      if (!seenSet.has(id)) unseen += 1;
-    }
-    return unseen;
-  } catch {
-    return 0;
-  }
-}
-
 const ScrollNavVisibilityContext = createContext<boolean>(true);
 
 /** Reads the shared AppLayout scroll-aware navigation visibility without adding a second scroll listener. */
@@ -144,28 +98,15 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
   const [isDesktop, setIsDesktop] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 768 : false
   );
-  const [funZoneUnseen, setFunZoneUnseen] = useState(() =>
-    computeFunZoneUnseenCount(isDemoMode)
-  );
+  const funZoneCount = useSyncExternalStore(funZoneUnseen.subscribe, () => funZoneUnseen.counts().all);
   const isKeyboardOpen = useKeyboardOpen();
   const isNavVisible = useScrollNavVisibility(
     hideChrome || isKeyboardOpen,
     activeSection
   );
 
-  useEffect(() => {
-    const syncUnseen = () => setFunZoneUnseen(computeFunZoneUnseenCount(isDemoMode));
-    syncUnseen();
-    const timer = window.setTimeout(syncUnseen, 150);
-    window.addEventListener('storage', syncUnseen);
-    return () => {
-      window.clearTimeout(timer);
-      window.removeEventListener('storage', syncUnseen);
-    };
-  }, [activeSection, isDemoMode]);
-
   const funZoneBadgeText =
-    funZoneUnseen > 10 ? '10+' : funZoneUnseen >= 1 ? String(funZoneUnseen) : null;
+    funZoneCount > 10 ? '10+' : funZoneCount >= 1 ? String(funZoneCount) : null;
   const profileMenuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -515,7 +456,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
         </aside>
 
         {/* Central Feed / Workspace */}
-        <main className="min-w-0 flex-1 max-w-2xl mx-auto lg:mx-0">
+        <main data-navigation-surface className="min-w-0 flex-1 max-w-2xl mx-auto lg:mx-0">
           <ScrollNavVisibilityContext.Provider value={isNavVisible}>
             {children}
           </ScrollNavVisibilityContext.Provider>

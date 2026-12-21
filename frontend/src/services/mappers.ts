@@ -77,6 +77,7 @@ function mapComment(raw: any): PostComment {
 export function mapBackendOpenMic(raw: any): OpenMicEntry {
   return {
     id: raw.id,
+    isOwn: Boolean(raw.isOwn),
     kind: (raw.kind || 'Poetry') as OpenMicEntry['kind'],
     title: raw.title || '',
     content: raw.content || '',

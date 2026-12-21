@@ -1,9 +1,10 @@
-import React, { useState } from 'react';
+import React from 'react';
 import { Bookmark, FileText } from 'lucide-react';
 import type { CommunityPost, PublicAuthor, StudyNote, UserProfile } from '../types';
 import { PostCard } from '../components/PostCard';
 import { SavedEmpty } from './SavedEmpty';
 import { cn } from '../utils/cn';
+import { useViewState } from '../hooks/useNavigationState';
 
 interface SavedPageProps {
   user: UserProfile;
@@ -70,7 +71,7 @@ export const SavedPage: React.FC<SavedPageProps> = ({
   onToggleSaveNote,
   onDownloadNote,
 }) => {
-  const [tab, setTab] = useState<'posts' | 'notes'>('posts');
+  const [tab, setTab] = useViewState<'posts' | 'notes'>('saved:tab', 'posts');
   const savedPosts = posts.filter((p) => p.bookmarked);
   const savedNotes = notes.filter((n) => n.saved);
 
@@ -149,6 +150,7 @@ export const SavedPage: React.FC<SavedPageProps> = ({
           {savedNotes.map((note) => (
             <div
               key={note.id}
+              data-scroll-anchor={'note:' + note.id}
               className="rounded-2xl border border-[#E7E3DC] bg-white p-4 space-y-2.5"
             >
               <div className="flex items-center justify-between text-xs">

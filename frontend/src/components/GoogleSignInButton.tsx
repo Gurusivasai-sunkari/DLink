@@ -2,6 +2,10 @@ import React, { useEffect, useRef, useState } from 'react';
 
 interface GoogleSignInButtonProps {
   onCredential: (idToken: string) => Promise<void> | void;
+  size?: 'small' | 'medium' | 'large';
+  shape?: 'rectangular' | 'pill';
+  text?: 'signin_with' | 'signup_with' | 'continue_with';
+  width?: number;
 }
 
 const GOOGLE_CLIENT_ID = (import.meta.env.VITE_GOOGLE_CLIENT_ID || '')
@@ -13,6 +17,10 @@ let activeCredentialHandler: ((idToken: string) => Promise<void> | void) | null 
 
 export const GoogleSignInButton: React.FC<GoogleSignInButtonProps> = ({
   onCredential,
+  size = 'medium',
+  shape = 'rectangular',
+  text = 'signin_with',
+  width = 216,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const [statusError, setStatusError] = useState<string | null>(null);
@@ -63,9 +71,10 @@ export const GoogleSignInButton: React.FC<GoogleSignInButtonProps> = ({
         containerRef.current.innerHTML = '';
         gsi.renderButton(containerRef.current, {
           theme: 'outline',
-          size: 'medium',
-          width: 216,
-          text: 'signin_with',
+          size,
+          shape,
+          width,
+          text,
         });
       } catch {
         setStatusError('Unable to initialize Google Sign-In.');

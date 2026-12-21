@@ -1,3 +1,9 @@
+import { claimChatArrival, isUnreadChatArrival } from './services/communityUnread';
+import { useLocalStorage } from './hooks/useLocalStorage';
+import { listenFunZoneContent, loadFunZoneContent, publishFunMetadata } from './services/funZoneContent';
+import { funZoneUnseen } from './services/funZoneUnseen';
+import { useNavigationScroll } from './hooks/useNavigationState';
+import { navigationState } from './services/navigationState';
 import { FullscreenImageViewer } from './components/media/FullscreenImageViewer';
 import { imageViewer } from './components/media/imageViewerState';
 import { normalizeSearchQuery } from './services/remoteSearch';
@@ -8,7 +14,7 @@ import {
   type FeedBoundary,
 } from './services/feedReconciliation';
 import type { ForYouHighlight } from './types';
-import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   CURRENT_USER,
   INITIAL_AUDIT_LOGS as DEMO_AUDIT_LOGS,
@@ -47,7 +53,7 @@ import type {
 import { currentPostAccess, revokeContentMedia, revokePost, markPostDeleted } from './services/contentRevocation';
 import { currentRoomAccess, revokeRoom, roomAllowsPost } from './services/resourceAccess';
 import { denialStatus, scheduleSessionWork, sessionBoundary, writeBounded } from './services/sessionBoundary';
-import { purgeLegacyUserStorage, readSavedNoteIds, writeSavedNoteIds, writeSessionCollection } from './services/sessionStoragePolicy';
+import { purgeLegacyUserStorage, readSavedNoteIds, writeSavedNoteIds } from './services/sessionStoragePolicy';
 import { authStorage, isDemoModeEnabled, mockAuthService } from './features/auth/mockAuth';
 import {
   canAccessSection,
@@ -255,7 +261,6 @@ function SessionApp({ initialNotice, resetView }: {
   const [activePostId, setActivePostId] = useState<string | null>(() =>
     parsePostIdFromLocation()
   );
-  const feedScrollYRef = useRef<number>(0);
   const previousFeedSectionRef = useRef<NavSection>('home');
   const activeSectionRef = useRef<NavSection>('home');
   const [sessionRole, setSessionRole] = useState<UserRole>(() =>
@@ -318,7 +323,6 @@ function SessionApp({ initialNotice, resetView }: {
   });
   const profileOriginRef = useRef<{
     section: NavSection;
-    scrollY: number;
     postId: string | null;
     searchQuery: string;
   } | null>(null);
@@ -453,10 +457,9 @@ function SessionApp({ initialNotice, resetView }: {
   const [doubts, setDoubts] = useState<StudyDoubt[]>([]);
   useLayoutEffect(() => imageViewer.checkStudyAccess(doubts), [doubts]);
   const [notes, setNotes] = useState<StudyNote[]>([]);
-  const [openMic, setOpenMic] = useState<OpenMicEntry[]>([]);
-  useEffect(() => {
-    if (!invalidated.current) writeSessionCollection('dlink_v1_open_mic', openMic);
-  }, [openMic]);
+  const [openMic, setOpenMic] = useLocalStorage<OpenMicEntry[]>('dlink_v1_open_mic', []);
+  useEffect(() => { if (!invalidated.current) publishFunMetadata('creative', openMic); }, [openMic]);
+  useEffect(() => listenFunZoneContent(), [user.id]);
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const pendingNotificationReadsRef = useRef(new Map<string, number>());
   const [pendingNotificationReads, setPendingNotificationReads] = useState<ReadonlySet<string>>(() => new Set());
@@ -489,6 +492,9 @@ function SessionApp({ initialNotice, resetView }: {
   const [backendLoading, setBackendLoading] = useState(false);
   const [communitiesLoading, setCommunitiesLoading] = useState(false);
   const [backendError, setBackendError] = useState<string | null>(null);
+  const [funZoneStatus, setFunZoneStatus] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [studyStatus, setStudyStatus] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [notificationsStatus, setNotificationsStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const optimisticSeqRef = useRef(0);
   const [chatHistoryReads] = useState(() => createInFlightReads<void>());
   const sectionLoadStateRef = useRef<{
@@ -513,7 +519,7 @@ function SessionApp({ initialNotice, resetView }: {
   const [hiddenPostIds, setHiddenPostIds] = useState<ReadonlySet<string>>(() => new Set());
   const [removingPostIds, setRemovingPostIds] = useState<ReadonlySet<string>>(() => new Set());
   const postFromProfile = useRef(new Map<string, CommunityPost>());
-  const [, updatePostInteractionVersion] = useState(0);
+  const [postInteractionVersion, updatePostInteractionVersion] = useState(0);
 
   const updatePostInteraction = (id: string, patch: (post: CommunityPost) => CommunityPost) => {
     const apply = (list: CommunityPost[]) => {
@@ -627,13 +633,15 @@ function SessionApp({ initialNotice, resetView }: {
         const notesRequest = loadNotes();
         if (state.study === 'idle') {
           state.study = 'loading';
+          setStudyStatus('loading');
           try {
             const res = await apiClient.listDoubts();
             if (epoch !== sessionEpoch.current) return;
             setDoubts(res.doubts.map(mapBackendDoubt));
             state.study = 'loaded';
+            setStudyStatus('ready');
           } catch {
-            if (epoch === sessionEpoch.current) state.study = 'idle';
+            if (epoch === sessionEpoch.current) { state.study = 'idle'; setStudyStatus('error'); }
           }
         }
         await notesRequest;
@@ -642,14 +650,14 @@ function SessionApp({ initialNotice, resetView }: {
       if (section === 'fun-zone') {
         if (state.funZone === 'idle') {
           state.funZone = 'loading';
+          setFunZoneStatus('loading');
           try {
-            const baseline = new Map(collectionsRef.current.openMic.map((entry) => [entry.id, entry]));
-            const creativeRes = await apiClient.listCreativeEntries();
+            await loadFunZoneContent();
             if (epoch !== sessionEpoch.current) return;
-            setOpenMic((prev) => mergeRecoveryRecords(prev, creativeRes.entries.map(mapBackendOpenMic), baseline));
             state.funZone = 'loaded';
+            setFunZoneStatus('ready');
           } catch {
-            if (epoch === sessionEpoch.current) state.funZone = 'idle';
+            if (epoch === sessionEpoch.current) { state.funZone = 'idle'; setFunZoneStatus('error'); }
           }
         }
       }
@@ -943,14 +951,16 @@ function SessionApp({ initialNotice, resetView }: {
       try {
         const inboxAtStart = new Map(collectionsRef.current.notifications.map((item) => [item.id, item]));
         // Fetch notifications in parallel without blocking Home feed readiness.
+        setNotificationsStatus('loading');
         void apiClient
           .getNotifications()
           .then((notifRes) => {
             if (epoch !== sessionEpoch.current) return;
             setNotifications((prev) => epoch !== sessionEpoch.current ? prev :
               mergeRecoveryRecords(prev, notifRes.notifications.map(mapBackendNotification), inboxAtStart));
+            setNotificationsStatus('ready');
           })
-          .catch(() => undefined);
+          .catch(() => { if (epoch === sessionEpoch.current) setNotificationsStatus('error'); });
 
         if (activeSectionRef.current === 'saved') void ensureSectionData('saved', activeRole);
         await readFeedHead(feed, generation, currentUid, { preloaded: preloadedPostsPromise });
@@ -1212,6 +1222,7 @@ function SessionApp({ initialNotice, resetView }: {
           if (ownsSocket() && isMountedRef.current) {
             setNotifications((prev) => !ownsSocket() ? prev
               : mergeRecoveryRecords(prev, res.notifications.map(mapBackendNotification), inboxAtStart));
+            setNotificationsStatus('ready');
           }
         }),
         apiClient.listCommunities(undefined, { after: boundary }).then((res) => {
@@ -1228,6 +1239,7 @@ function SessionApp({ initialNotice, resetView }: {
         }),
         readFeedHead(feed, generation, currentUserIdRef.current, { recoveryAfter: boundary }),
         ...(activeCid ? [loadCommunityMessages(activeCid, boundary)] : []),
+        ...(sectionLoadStateRef.current.funZone === 'loaded' ? [loadFunZoneContent(boundary)] : []),
       ];
       await Promise.allSettled(reads);
     }, (work) => {
@@ -1242,12 +1254,7 @@ function SessionApp({ initialNotice, resetView }: {
     realtimeClient.connect(token, {
       onMessage: (payload) => {
         if (!isMountedRef.current || !ownsSocket() || !roomAccess.current.allows(payload.communityId)) return;
-        if (seenRealtimeIdsRef.current.has(payload.id)) return;
-        if (seenRealtimeIdsRef.current.size >= 1000) {
-          const oldest = seenRealtimeIdsRef.current.values().next().value;
-          if (oldest !== undefined) seenRealtimeIdsRef.current.delete(oldest);
-        }
-        seenRealtimeIdsRef.current.add(payload.id);
+        if (!claimChatArrival(payload.id, collectionsRef.current.communityMessages, seenRealtimeIdsRef.current)) return;
         setCommunityMessages((prev) => {
           if (prev.some((m) => m.id === payload.id)) return prev;
           const tempIdx = prev.findIndex(
@@ -1273,10 +1280,8 @@ function SessionApp({ initialNotice, resetView }: {
           const keepCount = Math.max(0, 300 - pendingOptimistic.length);
           return [...settled.slice(-keepCount), ...pendingOptimistic];
         });
-        if (
-          activeChatIdRef.current !== payload.communityId &&
-          payload.author?.id !== currentUserIdRef.current
-        ) {
+        if (isUnreadChatArrival(activeSectionRef.current, activeChatIdRef.current,
+          payload.communityId, payload.author?.id === currentUserIdRef.current)) {
           setUnreadByCommunity((prev) => ({
             ...prev,
             [payload.communityId]: (prev[payload.communityId] ?? 0) + 1,
@@ -1638,12 +1643,12 @@ function SessionApp({ initialNotice, resetView }: {
         loadingProgress.pulse(200);
       }
       activeSectionRef.current = targetSection;
+      if (targetSection === 'fun-zone' && subTab === 'qotd') navigationState.set('fun-zone:tab', 'qotd');
+      if (targetSection === 'study-hub' && (subTab === 'doubts' || subTab === 'experiences')) navigationState.set('study-hub:tab', subTab);
       setActiveSection(targetSection);
       void ensureSectionData(targetSection);
+      if (!hasBackendAuth() && !demoActive) window.scrollTo({ top: 0, behavior: 'smooth' });
       setSubTabHint(targetSection === 'access-denied' ? undefined : subTab);
-      if (targetSection !== prevSection && targetSection !== 'search') {
-        setSearchQuery('');
-      }
       if (targetSection !== 'profile') {
         setViewingStudent(null);
       }
@@ -1661,16 +1666,15 @@ function SessionApp({ initialNotice, resetView }: {
           window.history.pushState(null, '', targetPath);
         }
       }
-      window.scrollTo({ top: 0, behavior: 'smooth' });
     },
-    [activePostId]
+    [activePostId, demoActive]
   );
 
   const openPostDetail = useCallback(
     (postId: string) => {
       if (invalidated.current) return;
+      setSubTabHint(undefined);
       if (activeSectionRef.current !== 'post-detail') {
-        feedScrollYRef.current = window.scrollY;
         previousFeedSectionRef.current = activeSectionRef.current;
       }
       activeSectionRef.current = 'post-detail';
@@ -1680,7 +1684,6 @@ function SessionApp({ initialNotice, resetView }: {
       if (window.location.pathname !== targetPath) {
         window.history.pushState({ fromSection: previousFeedSectionRef.current }, '', targetPath);
       }
-      window.scrollTo({ top: 0, behavior: 'auto' });
     },
     []
   );
@@ -1692,28 +1695,22 @@ function SessionApp({ initialNotice, resetView }: {
       return;
     }
     const targetSection = previousFeedSectionRef.current || 'home';
-    const savedY = feedScrollYRef.current;
+
     activeSectionRef.current = targetSection;
     setActiveSection(targetSection);
     const targetPath = getPathForSection(targetSection);
     if (window.location.pathname !== targetPath) {
       window.history.replaceState(null, '', targetPath);
     }
-    requestAnimationFrame(() => {
-      requestAnimationFrame(() => {
-        if (invalidated.current) return;
-        window.scrollTo({ top: savedY, behavior: 'auto' });
-      });
-    });
   }, []);
 
   const openStudentProfile = useCallback(
     (student: PublicAuthor) => {
       if (invalidated.current) return;
+      setSubTabHint(undefined);
       if (activeSectionRef.current !== 'profile') {
         profileOriginRef.current = {
           section: activeSectionRef.current,
-          scrollY: window.scrollY,
           postId: activePostId,
           searchQuery,
         };
@@ -1732,19 +1729,22 @@ function SessionApp({ initialNotice, resetView }: {
           targetPath
         );
       }
-      window.scrollTo({ top: 0, behavior: 'auto' });
     },
     [activePostId, searchQuery]
   );
 
   const handleBackFromStudentProfile = useCallback(() => {
+    if (window.history.state?.viewingStudentId && window.history.state?.fromSection) {
+      window.history.back();
+      return;
+    }
     const origin = profileOriginRef.current;
     profileOriginRef.current = null;
     setViewingStudent(null);
 
     const targetSection: NavSection =
       origin?.section && origin.section !== 'profile' ? origin.section : 'home';
-    const savedY = origin?.scrollY ?? 0;
+
 
     if (targetSection === 'post-detail' && origin?.postId) {
       setActivePostId(origin.postId);
@@ -1761,15 +1761,9 @@ function SessionApp({ initialNotice, resetView }: {
         ? `/posts/${encodeURIComponent(origin.postId)}`
         : getPathForSection(targetSection);
     if (window.location.pathname !== targetPath) {
-      window.history.pushState(null, '', targetPath);
+      window.history.replaceState(null, '', targetPath);
     }
 
-    requestAnimationFrame(() => {
-      requestAnimationFrame(() => {
-        if (invalidated.current) return;
-        window.scrollTo({ top: savedY, behavior: 'auto' });
-      });
-    });
   }, []);
 
   useEffect(() => {
@@ -1780,7 +1774,6 @@ function SessionApp({ initialNotice, resetView }: {
   useEffect(() => {
     const syncFromUrl = () => {
       imageViewer.routeChanged();
-      const wasPostDetail = activeSectionRef.current === 'post-detail';
       const wasViewingPublicProfile =
         activeSectionRef.current === 'profile' && Boolean(profileOriginRef.current);
       const requested = parseSectionFromLocation();
@@ -1846,21 +1839,7 @@ function SessionApp({ initialNotice, resetView }: {
           if (origin?.section === 'search' && origin.searchQuery !== undefined) {
             setSearchQuery(origin.searchQuery);
           }
-          const savedY = origin?.scrollY ?? 0;
-          requestAnimationFrame(() => {
-            requestAnimationFrame(() => {
-              if (invalidated.current) return;
-              window.scrollTo({ top: savedY, behavior: 'auto' });
-            });
-          });
-        } else if (wasPostDetail && requested !== 'post-detail') {
-          const savedY = feedScrollYRef.current;
-          requestAnimationFrame(() => {
-            requestAnimationFrame(() => {
-              if (invalidated.current) return;
-              window.scrollTo({ top: savedY, behavior: 'auto' });
-            });
-          });
+
         }
       } else {
         activeSectionRef.current = 'access-denied';
@@ -1908,24 +1887,27 @@ function SessionApp({ initialNotice, resetView }: {
     setCreateOpen(true);
   };
 
-  const blockedIds = new Set(blockedAuthors.map((b) => b.id));
-  const projectBookmark = (post: CommunityPost) => {
+  const blockedIds = useMemo(() => new Set(blockedAuthors.map((b) => b.id)), [blockedAuthors]);
+  const projectBookmark = useCallback((post: CommunityPost) => {
     post = replyDeletes.project(post);
     const bookmarked = bookmarkedPosts.current.get(post.id);
     return bookmarked === undefined || bookmarked === post.bookmarked ? post : { ...post, bookmarked };
-  };
-  const canShowPost = (post: CommunityPost) => canRetainPost(post) &&
-    (post.isAnonymous || !post.author || !blockedIds.has(post.author.id));
-  const visiblePosts = visibleMutationPosts(posts, hiddenPostIds, canShowPost).map(projectBookmark);
-  const savedCandidates = activeSection === 'saved' || activeSection === 'profile'
+  }, [replyDeletes, postInteractionVersion, posts]);
+  const permissionRevision = currentRoomAccess().revision();
+  const postPermissionRevision = currentPostAccess().revision();
+  const canShowPost = useCallback((post: CommunityPost) => canRetainPost(post) &&
+    (post.isAnonymous || !post.author || !blockedIds.has(post.author.id)), [blockedIds, permissionRevision, postPermissionRevision]);
+  const visiblePosts = useMemo(() => visibleMutationPosts(posts, hiddenPostIds, canShowPost).map(projectBookmark),
+    [posts, hiddenPostIds, canShowPost, projectBookmark]);
+  const savedCandidates = useMemo(() => activeSection === 'saved' || activeSection === 'profile'
     ? [...new Map([
       ...visibleMutationPosts([...postFromProfile.current.values()], hiddenPostIds, canShowPost)
         .map(projectBookmark).filter((post) => post.bookmarked),
       ...visiblePosts,
     ].map((post) => [post.id, post])).values()]
-    : visiblePosts;
+    : visiblePosts, [activeSection, hiddenPostIds, canShowPost, projectBookmark, visiblePosts, postInteractionVersion]);
 
-  const enabledKeywordWords = keywords.filter((k) => k.isEnabled).map((k) => k.word);
+  const enabledKeywordWords = useMemo(() => keywords.filter((k) => k.isEnabled).map((k) => k.word), [keywords]);
 
   const handleToggleLike = (postId: string) => handleReactPost(postId, 'like');
 
@@ -2910,6 +2892,20 @@ function SessionApp({ initialNotice, resetView }: {
     endSession('home', import.meta.env.PROD ? 'Local data cleared. Signed out.' : 'Demo data reset to SRM AP defaults!');
   };
 
+  const scrollEnabled = !checkingSession && (hasBackendAuth() || demoActive) &&
+    !['terms', 'privacy', 'admin-login', 'not-found', 'access-denied'].includes(activeSection) &&
+    !(activeSection === 'communities' && activeCommunityChatId);
+  useNavigationScroll(scrollEnabled ? JSON.stringify([
+    activeSection,
+    activeSection === 'home' ? [feedFilter, activeTagFilter] : null,
+    activeSection === 'post-detail' ? activePostId : null,
+    activeSection === 'profile' ? viewingStudent?.id ?? user.id : null,
+    activeSection === 'communities' ? [communitiesSegment, activeCommunityDetailId] : null,
+    activeSection === 'search' ? normalizeSearchQuery(searchQuery) : null,
+  ]) : null, activeSection === 'profile' ? 'profile:' + (viewingStudent?.id ?? user.id) + ':'
+    : activeSection === 'communities' ? 'communities:' + (activeCommunityDetailId ?? 'directory') + ':'
+    : activeSection + ':', !backendLoading && !feedLoading && !communitiesLoading);
+
   if (checkingSession) {
     return (
       <div className="min-h-screen bg-[#F5F2EC]">
@@ -3477,6 +3473,7 @@ function SessionApp({ initialNotice, resetView }: {
             user={user}
             searchQuery={searchQuery}
             initialTab={subTabHint}
+            loadStatus={hasBackendAuth() ? studyStatus : 'ready'}
             doubts={doubts}
             notes={notes}
             onAddDoubt={async (draft) => {
@@ -3688,6 +3685,7 @@ function SessionApp({ initialNotice, resetView }: {
           user={user}
           isDemoMode={demoActive && !hasBackendAuth()}
           initialFocus={subTabHint}
+          loadStatus={hasBackendAuth() ? funZoneStatus : 'ready'}
           openMic={openMic}
           onAddOpenMic={async (entry) => {
             const outcome = await runOwnedSubmission(locks, 'creative:' + entry.kind, async () =>
@@ -3700,7 +3698,8 @@ function SessionApp({ initialNotice, resetView }: {
             if (!outcome || invalidated.current) throw new Error('Creative submission was not confirmed.');
             const result = outcome.value;
             const confirmed = result ? mapBackendOpenMic(result.entry) : entry;
-            setOpenMic((prev) => insertConfirmed(prev, confirmed, true));
+            funZoneUnseen.own('creative:' + confirmed.id);
+            if (!result?.heldForReview) setOpenMic((prev) => insertConfirmed(prev, { ...confirmed, isOwn: true }, true));
             showToast(result?.heldForReview ? 'Submission held for moderation review.' : 'Shared to Creative Corner!');
           }}
           onToggleOpenMicLike={(entryId) => {
@@ -3875,6 +3874,7 @@ function SessionApp({ initialNotice, resetView }: {
       {activeSection === 'notifications' && (
         <NotificationsPage
           notifications={inbox}
+          loadStatus={hasBackendAuth() ? notificationsStatus : 'ready'}
           onMarkRead={(id) => {
             if (inbox.some((item) => item.id === id && !item.read)) void readNotifications([id], false);
           }}

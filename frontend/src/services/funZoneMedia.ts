@@ -2,6 +2,11 @@ import { sessionBoundary } from './sessionBoundary';
 
 export type FunZoneUploadPurpose = 'campus_shot' | 'fun_zone';
 
+export function createSessionMediaCleanup(remove: (id: string) => Promise<unknown>) {
+  const { signal } = sessionBoundary.capture();
+  return (id: string): Promise<unknown> => signal.aborted ? Promise.resolve() : remove(id);
+}
+
 export interface FunZoneMediaState {
   externalUrl: string;
   previewUrl: string | null;
@@ -47,6 +52,8 @@ export function buildFunZoneMediaPayload(state: FunZoneMediaState): {
 export interface FunZoneUploadDeps {
   compressImage: (file: File, purpose: FunZoneUploadPurpose) => Promise<File>;
   readPreviewDataUrl: (file: File) => Promise<string>;
+  createPreviewUrl?: (file: File) => string;
+  revokePreviewUrl?: (url: string) => void;
   uploadToR2: (
     file: File,
     purpose: FunZoneUploadPurpose,
@@ -59,6 +66,8 @@ export class FunZoneMediaController {
   private state: FunZoneMediaState = createInitialFunZoneMediaState();
   private activeAbort: AbortController | null = null;
   private uploadGeneration = 0;
+  private ownedPreviews = new Set<string>();
+  private stopSession?: () => void;
   private readonly purpose: FunZoneUploadPurpose;
   private readonly deps: FunZoneUploadDeps;
   private readonly onChange: (next: FunZoneMediaState) => void;
@@ -75,6 +84,22 @@ export class FunZoneMediaController {
 
   getState(): FunZoneMediaState {
     return this.state;
+  }
+
+  // Called after the consumer commits its new preview, never while the old
+  // image is still the committed consumer. Unmount disposes all remaining URLs.
+  releasePreviewsExcept(current: string | null): void {
+    for (const url of this.ownedPreviews) if (url !== current) {
+      this.ownedPreviews.delete(url); this.deps.revokePreviewUrl?.(url);
+    }
+  }
+
+  dispose(): void {
+    this.uploadGeneration++;
+    this.activeAbort?.abort(); this.activeAbort = null;
+    this.stopSession?.(); this.stopSession = undefined;
+    this.releasePreviewsExcept(null);
+    this.state = createInitialFunZoneMediaState();
   }
 
   private emit(patch: Partial<FunZoneMediaState>): void {
@@ -128,6 +153,10 @@ export class FunZoneMediaController {
     this.cancelInFlight();
     const gen = ++this.uploadGeneration;
     const session = sessionBoundary.capture();
+    this.stopSession?.();
+    const dispose = () => this.dispose();
+    session.signal.addEventListener('abort', dispose, { once: true });
+    this.stopSession = () => session.signal.removeEventListener('abort', dispose);
     const controller = new AbortController();
     this.activeAbort = controller;
     const signal = AbortSignal.any([
@@ -162,8 +191,11 @@ export class FunZoneMediaController {
         return false;
       }
 
-      const preview = await this.deps.readPreviewDataUrl(processed);
+      const objectPreview = Boolean(this.deps.createPreviewUrl && this.deps.revokePreviewUrl);
+      const preview = objectPreview ? this.deps.createPreviewUrl!(processed) : await this.deps.readPreviewDataUrl(processed);
+      if (objectPreview) this.ownedPreviews.add(preview);
       if (signal.aborted || gen !== this.uploadGeneration || session.signal.aborted) {
+        if (objectPreview) { this.ownedPreviews.delete(preview); this.deps.revokePreviewUrl?.(preview); }
         return false;
       }
       this.emit({ previewUrl: preview, pendingFile: processed });

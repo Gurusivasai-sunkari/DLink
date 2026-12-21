@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { useCallbackProps } from '../../hooks/useCallbackProps';
 import { motion, useReducedMotion } from 'framer-motion';
 import { CornerDownLeft, FileText, Flag, MoreVertical, Trash2 } from 'lucide-react';
 import type { CommunityMessage } from '../../types';
@@ -291,4 +292,6 @@ const ChatMessageItemInner: React.FC<ChatMessageItemProps> = ({
   return content;
 };
 
-export const ChatMessageItem = React.memo(ChatMessageItemInner);
+const MemoChatMessage = React.memo(ChatMessageItemInner);
+export const ChatMessageItem = (props: ChatMessageItemProps) =>
+  <MemoChatMessage {...useCallbackProps(props)} />;

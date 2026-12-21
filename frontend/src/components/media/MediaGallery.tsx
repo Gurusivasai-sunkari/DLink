@@ -2,6 +2,7 @@ import React, { useRef } from 'react';
 import { PrivateMediaImage } from '../PrivateMediaImage';
 import { captureThumbnail, imageViewer, type ViewerSource } from './imageViewerState';
 import type { MediaAttachmentItem } from '../../types';
+import { galleryMedia } from '../../services/galleryMedia';
 
 interface MediaGalleryProps {
   attachments?: MediaAttachmentItem[];
@@ -38,18 +39,7 @@ export const MediaGallery: React.FC<MediaGalleryProps> = ({
     kind?: MediaAttachmentItem['kind'];
   }[] =
     attachments && attachments.length > 0
-      ? attachments
-          .filter((a) => a.kind !== 'document' && (a.url || a.originalUrl))
-          .slice(0, 4)
-          .map((a) => ({
-            id: a.mediaId || a.id,
-            url: a.url || a.originalUrl || '',
-            origUrl: a.originalUrl || a.url || '',
-            variant: 'feed' as const,
-            width: a.width,
-            height: a.height,
-            kind: a.kind,
-          }))
+      ? galleryMedia(attachments, compact || chatPreview)
       : (imageUrls || [])
           .filter(Boolean)
           .slice(0, 4)
@@ -148,7 +138,7 @@ export const MediaGallery: React.FC<MediaGalleryProps> = ({
                 <PrivateMediaImage
                   src={singleItem.url}
                   alt={`${altPrefix} 1`}
-                  variant="feed"
+                  variant={singleItem.variant}
                   onClick={(e) => e.stopPropagation()}
                   onOpen={openImage(singleItem)}
                   className={`block ${singleMaxHeightClass} w-auto max-w-full object-cover`}
@@ -166,7 +156,7 @@ export const MediaGallery: React.FC<MediaGalleryProps> = ({
                   <PrivateMediaImage
                     src={singleItem.url}
                     alt={`${altPrefix} 1`}
-                    variant="feed"
+                    variant={singleItem.variant}
                     className={`block ${singleMaxHeightClass} w-auto max-w-full object-cover`}
                   />
                 </button>

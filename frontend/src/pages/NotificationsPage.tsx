@@ -5,9 +5,11 @@ import { UserAvatar } from '../components/UserAvatar';
 import { getAvatarUrl } from '../constants/avatars';
 import { NotificationEmpty } from './NotificationEmpty';
 import { cn } from '../utils/cn';
+import { useViewState } from '../hooks/useNavigationState';
 
 interface NotificationsPageProps {
   notifications: AppNotification[];
+  loadStatus?: 'loading' | 'ready' | 'error';
   onMarkRead: (id: string) => void;
   onMarkAllRead: () => Promise<void>;
   onClearAll: () => Promise<void>;
@@ -38,9 +40,9 @@ function timeLabel(date: Date, now: Date) {
 }
 
 export function NotificationsPage({
-  notifications, onMarkRead, onMarkAllRead, onClearAll, onNavigate,
+  notifications, loadStatus = 'ready', onMarkRead, onMarkAllRead, onClearAll, onNavigate,
 }: NotificationsPageProps) {
-  const [category, setCategory] = useState('All');
+  const [category, setCategory] = useViewState('notifications:category', 'All');
   const [busy, setBusy] = useState(false);
   const [day, setDay] = useState(() => new Date().toDateString());
   const overflow = useRef<HTMLDetailsElement>(null);
@@ -148,7 +150,7 @@ export function NotificationsPage({
         </div>
 
       </div>
-      {!visible.length ? <NotificationEmpty category={category} /> : (
+      {!visible.length ? loadStatus !== 'ready' ? <p role="status" className="px-4 py-8 text-center text-sm text-[#55544E]">{loadStatus === 'loading' ? 'Loading notifications...' : 'Unable to load notifications. Please try again.'}</p> : <NotificationEmpty category={category} /> : (
         <div className="rounded-b-2xl border border-t-0 border-[#E7E3DC] bg-white">
           {groupNames.map(group => groups[group].length > 0 && (
             <section key={group} className="border-b border-[#E7E3DC] last:border-b-0">
@@ -178,7 +180,7 @@ export function NotificationsPage({
                     </span>
                   </>;
                   const layout = 'flex w-full items-start gap-2.5 px-3 py-3 text-left sm:px-5';
-                  return <li key={item.id} className={cn(
+                  return <li key={item.id} data-scroll-anchor={'notification:' + item.id} className={cn(
                     'transition-colors motion-reduce:transition-none', !item.read && 'bg-[#F5F2EC]/75'
                   )}>
                     {target || !item.read ? <button type="button"

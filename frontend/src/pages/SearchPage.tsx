@@ -1,3 +1,4 @@
+import { createViewerCache } from '../services/sessionBoundary';
 import { createRemoteSearch, normalizeSearchQuery } from '../services/remoteSearch';
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
@@ -19,6 +20,10 @@ import { apiClient, isBackendConfigured } from '../services/api';
 import { authStorage } from '../features/auth/mockAuth';
 import { UserAvatar } from '../components/UserAvatar';
 import { cn } from '../utils/cn';
+import { useViewState } from '../hooks/useNavigationState';
+
+type StudentSearchResult = { query: string; students: PublicAuthor[] };
+const studentSearchCache = createViewerCache<StudentSearchResult>(16);
 
 type SearchTab = 'all' | 'posts' | 'students' | 'groups' | 'doubts' | 'projects';
 
@@ -55,8 +60,9 @@ export const SearchPage: React.FC<SearchPageProps> = ({
   onNavigate,
   onViewStudent,
 }) => {
-  const [tab, setTab] = useState<SearchTab>('all');
-  const [remoteResult, setRemoteResult] = useState<{ query: string; students: PublicAuthor[] } | null>(null);
+  const [tab, setTab] = useViewState<SearchTab>('search:tab', 'all');
+  const [remoteResult, setRemoteResult] = useState<StudentSearchResult | null>(() => studentSearchCache.get(studentSearchCache.key(normalizeSearchQuery(query))) ?? null);
+  const [remoteError, setRemoteError] = useState<string | null>(null);
   type StudentResponse = Awaited<ReturnType<typeof apiClient.searchPublicStudents>>;
   const search = useRef<ReturnType<typeof createRemoteSearch<StudentResponse>> | null>(null);
   const lastSubmission = useRef<typeof submission>(null);
@@ -65,7 +71,9 @@ export const SearchPage: React.FC<SearchPageProps> = ({
 
   useLayoutEffect(() => {
     const request = createRemoteSearch(apiClient.searchPublicStudents, (term, result) => {
-      setRemoteResult({ query: term, students: (result?.students ?? []).map((student) => ({
+      if (!result) { setRemoteError(term); return; }
+      setRemoteError(null);
+      const next = { query: term, students: (result?.students ?? []).map((student) => ({
         id: student.id,
         name: student.displayName,
         handle: student.handle,
@@ -75,7 +83,9 @@ export const SearchPage: React.FC<SearchPageProps> = ({
         department: student.department || '',
         year: student.year || '',
         verified: true,
-      })) });
+      })) };
+      studentSearchCache.set(studentSearchCache.key(term), next);
+      setRemoteResult(next);
     });
     search.current = request;
     return () => {
@@ -97,7 +107,8 @@ export const SearchPage: React.FC<SearchPageProps> = ({
   }, [hasAuth, q, remoteSearchOpen, submission]);
 
   useEffect(() => {
-    setRemoteResult((previous) => previous?.query === q ? previous : null);
+    setRemoteResult((previous) => previous?.query === q ? previous : studentSearchCache.get(studentSearchCache.key(q)) ?? null);
+    setRemoteError(null);
   }, [q]);
 
   const backendStudents = hasAuth && remoteResult?.query === q ? remoteResult.students : null;
@@ -192,6 +203,7 @@ export const SearchPage: React.FC<SearchPageProps> = ({
 
   return (
     <div className="space-y-5">
+      {hasAuth && q && remoteResult?.query !== q && <p role="status" className="text-xs text-[#55544E]">{remoteError === q ? 'Unable to load search results. Please try again.' : 'Searching...'}</p>}
       <section className="rounded-2xl border border-[#E7E3DC] bg-white p-5 space-y-4">
         <div>
           <h1 className="font-display text-xl font-bold text-[#20211F]">
@@ -274,7 +286,7 @@ export const SearchPage: React.FC<SearchPageProps> = ({
         )}
       </section>
 
-      {q && totalMatches === 0 && (
+      {q && totalMatches === 0 && (!hasAuth || remoteResult?.query === q) && (
         <div className="rounded-2xl border border-[#E7E3DC] bg-white p-8 text-center">
           <p className="text-sm font-semibold text-[#20211F]">
             No campus matches found for “{query}”
@@ -299,6 +311,7 @@ export const SearchPage: React.FC<SearchPageProps> = ({
                     key={s.id}
                     type="button"
                     onClick={() => onViewStudent(s)}
+                  data-scroll-anchor={'student:' + s.id}
                     className="flex items-center gap-3 rounded-xl border border-[#EFEFF4] bg-[#F5F2EC] p-3 text-left hover:border-[#BAC9BE]"
                   >
                     <UserAvatar

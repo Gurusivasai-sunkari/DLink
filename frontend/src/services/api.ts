@@ -711,8 +711,8 @@ export const apiClient = {
       }
     );
   },
-  listMemes() {
-    return request<{ memes: any[] }>('/api/fun-zone/memes');
+  listMemes(options?: SharedReadOptions) {
+    return sharedGet<{ memes: any[] }>('/api/fun-zone/memes', options);
   },
   createMeme(payload: { tag?: string; caption: string; imageUrl?: string; mediaIds?: string[]; isAnonymous?: boolean }) {
     return request<{ meme: any; heldForReview: boolean }>('/api/fun-zone/memes', {
@@ -741,8 +741,8 @@ export const apiClient = {
       body: JSON.stringify({ side }),
     });
   },
-  listCreativeEntries() {
-    return request<{ entries: any[] }>('/api/fun-zone/creative');
+  listCreativeEntries(options?: SharedReadOptions) {
+    return sharedGet<{ entries: any[] }>('/api/fun-zone/creative', options);
   },
   createCreativeEntry(payload: {
     kind: OpenMicEntry['kind'];

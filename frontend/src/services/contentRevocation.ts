@@ -1,6 +1,7 @@
 import { isPrivateMediaAccessPath, revokePrivateMedia } from './api';
 import { createResourceAccess } from './resourceAccess';
 import { sessionBoundary } from './sessionBoundary';
+import { navigationState } from './navigationState';
 import type { MediaAttachmentItem, PostComment } from '../types';
 
 let accessOwner: AbortSignal | undefined;
@@ -19,6 +20,7 @@ export function currentPostAccess() {
 }
 
 export function revokePost(id: string) {
+  navigationState.revoke(id);
   currentPostAccess().deny(id);
   listeners.forEach((listener) => listener(id));
 }

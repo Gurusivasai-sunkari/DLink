@@ -42,46 +42,81 @@ export type CampusSignal = {
 
 const CAMPUS_SIGNALS: CampusSignal[] = [
   {
-    tag: "Confession",
-    tc: "confession",
-    signal: "Anonymous: Library 3rd floor AC hits different",
-    lab: "DLink · Anonymous",
-    line: "Posting safely without revealing name —",
-    rtag: "42 Relates",
-    rc: "resolved",
-    reply: "Best spot before mid-sems honestly",
-  },
-  {
-    tag: "Mess Issue",
-    tc: "issue",
-    signal: "Vedavati Mess: Dinner chapati ran out at 8:30 PM",
-    lab: "Hostel · Food & Mess",
-    line: "Flagging mess shortage to hostel channel —",
-    rtag: "Updated",
-    rc: "resolved",
-    reply: "Fresh batch is out now at counter 2!",
-  },
-  {
-    tag: "Study Help",
+    tag: "Study",
     tc: "resolved",
-    signal: "Need DSA tree traversal notes before tomorrow",
-    lab: "CSE · Doubt Hub",
-    line: "Sharing unit-3 handwritten PDF notes —",
-    rtag: "Solved",
+    signal: "DSA notes anyone?",
+    lab: "Study Hub",
+    line: "DSA notes anyone?",
+    rtag: "Shared",
     rc: "resolved",
-    reply: "Uploaded the PDF in Study Resources!",
+    reply: "Uploaded unit-3 PDF!",
   },
   {
-    tag: "Campus",
+    tag: "Walk",
     tc: "confession",
-    signal: "Anyone up for badminton near court 2?",
-    lab: "Communities · Sports",
-    line: "Count me in, reaching in 10 mins —",
+    signal: "Photo walk at five?",
+    lab: "Campus",
+    line: "Photo walk at five?",
     rtag: "Joined",
     rc: "resolved",
-    reply: "We have 4 players now, see you there!",
+    reply: "Meeting at Library Terrace!",
+  },
+  {
+    tag: "Mess",
+    tc: "issue",
+    signal: "Vedavati mess today?",
+    lab: "Hostel",
+    line: "Vedavati mess today?",
+    rtag: "Updated",
+    rc: "resolved",
+    reply: "Fresh batch at counter 2!",
+  },
+  {
+    tag: "Break",
+    tc: "confession",
+    signal: "Chai break?",
+    lab: "Campus",
+    line: "Chai break?",
+    rtag: "Joined",
+    rc: "resolved",
+    reply: "See you at the main gate!",
   },
 ];
+
+const V2_CLOTHING = ["#F5BBFC", "#FDCDDD", "#AEFBFE", "#82EDA7", "#FDC067"];
+const V2_SKIN = ["#F3C9A8", "#E0AC8B", "#C68B66", "#F7D9C4", "#AD724E"];
+const _RECOLOURED_SVG_CACHE = new Map<string, string>();
+
+async function getRecolouredPeepUrl(src: string, idx: number): Promise<string> {
+  const cloth = V2_CLOTHING[idx % V2_CLOTHING.length];
+  const skin = V2_SKIN[idx % V2_SKIN.length];
+  const key = `${src}|${cloth}|${skin}`;
+  const cached = _RECOLOURED_SVG_CACHE.get(key);
+  if (cached) return cached;
+  try {
+    const res = await fetch(src);
+    if (!res.ok) return src;
+    let svg = await res.text();
+    if (!svg.includes("<svg")) return src;
+    // Recolour outlines/black to deep teal #03594E and white fills to skin/clothing/cream
+    svg = svg
+      .replace(/#000000|#000(?![0-9a-fA-F])|rgb\(0,\s*0,\s*0\)/gi, "#03594E")
+      .replace(/fill="black"/gi, 'fill="#03594E"')
+      .replace(/stroke="black"/gi, 'stroke="#03594E"');
+    let whiteCount = 0;
+    svg = svg.replace(/fill="#(?:ffffff|fff)"|fill="white"/gi, () => {
+      whiteCount += 1;
+      if (whiteCount === 1) return `fill="${skin}"`;
+      if (whiteCount === 2) return `fill="${cloth}"`;
+      return 'fill="#FAF8F4"';
+    });
+    const blobUrl = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));
+    _RECOLOURED_SVG_CACHE.set(key, blobUrl);
+    return blobUrl;
+  } catch {
+    return src;
+  }
+}
 
 const CROWD_CSS = `
 .dl-crowd{--base:#0A0A0A;--lime:184,255,59;--lime-hex:#B8FF3B;--panel:rgba(22,22,25,0.92);--ink:#F4F4F6;--muted:#A1A1AA}
@@ -114,15 +149,29 @@ const CROWD_CSS = `
 .dl-crowd .tg.issue{color:#FCA5A5;background:rgba(239,68,68,0.18)}
 .dl-crowd .tg.resolved{color:#B8FF3B;background:rgba(184,255,59,0.16)}
 .dl-crowd .tg.confession{color:#C4B5FD;background:rgba(139,92,246,0.18)}
+.dl-crowd.dl-crowd-mint .bg-glow,.dl-crowd.dl-crowd-mint .bottom-fade{display:none}
+.dl-crowd.dl-crowd-mint .cbox{background:#FAF8F4;border:1px solid #03594E;box-shadow:-3px 3px 0 #03594E;color:#03594E;backdrop-filter:none;font-weight:700}
+.dl-crowd.dl-crowd-mint .cbox .lab{background:#AEFBFE;color:#03594E;border:1px solid #03594E}
+.dl-crowd.dl-crowd-mint .caret{background:#03594E}
+.dl-crowd.dl-crowd-mint .tbox{background:#FAF8F4;border:1px solid #03594E;box-shadow:-3px 3px 0 #03594E;color:#03594E;backdrop-filter:none;font-weight:700}
+.dl-crowd.dl-crowd-mint .tbox::after{background:#FAF8F4;border-right:1px solid #03594E;border-bottom:1px solid #03594E}
+.dl-crowd.dl-crowd-mint .tg.issue{color:#03594E;background:#FDCDDD;border:1px solid #03594E}
+.dl-crowd.dl-crowd-mint .tg.resolved{color:#03594E;background:#FFFF95;border:1px solid #03594E}
+.dl-crowd.dl-crowd-mint .tg.confession{color:#03594E;background:#AEFBFE;border:1px solid #03594E}
+.dl-crowd.dl-crowd-mint .ok{background:#FFFF95;box-shadow:0 0 0 2px #03594E}
 @media (prefers-reduced-motion:reduce){.dl-crowd *{animation:none!important;transition:none!important}}
 `;
 
 export function CampusCrowdCanvas({
   data = CAMPUS_SIGNALS,
   hubRef,
+  theme = "dark",
+  paused = false,
 }: {
   data?: CampusSignal[];
   hubRef?: RefObject<HTMLElement | null>;
+  theme?: "dark" | "dlink-mint";
+  paused?: boolean;
 }) {
   const ref = useRef<HTMLDivElement>(null);
 
@@ -130,7 +179,7 @@ export function CampusCrowdCanvas({
     const root = ref.current;
     if (!root) return;
     const $ = (s: string) => root.querySelector(s) as HTMLElement;
-    const frozen = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const frozen = paused || matchMedia("(prefers-reduced-motion: reduce)").matches;
     const A = frozen ? null : animate;
 
     let seed = (Math.random() * 1e9) | 0;
@@ -170,7 +219,7 @@ export function CampusCrowdCanvas({
     ro.observe(root);
     if (hubRef?.current) ro.observe(hubRef.current);
 
-    const AC = "184,255,59";
+    const AC = theme === "dlink-mint" ? "3,89,78" : "184,255,59";
     const COL = `rgb(${AC})`;
     const al = (o: number) => `rgba(${AC},${o})`;
     const getHubCenter = () => {
@@ -195,16 +244,31 @@ export function CampusCrowdCanvas({
     crowd.innerHTML = "";
 
     const fade = (p: any) =>
-      `invert(1) blur(${Math.max(0, (72 - p.t) * 0.035).toFixed(2)}px) opacity(${(0.28 + 0.52 * p.depth).toFixed(2)})`;
+      theme === "dlink-mint"
+        ? "opacity(1)"
+        : `invert(1) blur(${Math.max(0, (72 - p.t) * 0.035).toFixed(2)}px) opacity(${(0.28 + 0.52 * p.depth).toFixed(2)})`;
 
-    function place(p: any, anywhere: boolean) {
-      p.t = 28 + rnd() * 56;
+    const isMint = theme === "dlink-mint";
+    const count = isMint ? (W < 640 ? 5 : W < 1024 ? 8 : 14) : (W < 640 ? 22 : 36);
+    const mobileSingleLane = isMint && W < 640;
+
+    function place(p: any, anywhere: boolean, idx = 0) {
+      const lane = mobileSingleLane ? 1 : idx % 2;
+      p.t = isMint ? (lane === 0 ? 34 + (idx % 3) * 4 : 62 + (idx % 3) * 4) : 28 + rnd() * 56;
       p.depth = (p.t - 28) / 56;
-      p.w = 135 + (p.t - 28) * 2.3;
+      p.w = (isMint ? 132 : 135) + (p.t - 28) * (isMint ? 1.8 : 2.3);
       p.h = p.w * 1.35;
-      p.dir = rnd() < 0.5 ? 1 : -1;
-      p.speed = 95 / (14 + rnd() * 24);
-      p.x = anywhere ? -4 + rnd() * 108 : p.dir > 0 ? -10 : 110;
+      p.dir = isMint ? (lane === 0 ? -1 : 1) : rnd() < 0.5 ? 1 : -1;
+      // V2 speeds: ~18 px/s and ~27 px/s converted to percentage of width
+      const pxPerSec = lane === 0 ? 18 : 27;
+      p.speed = isMint ? (pxPerSec / Math.max(320, W)) * 100 : 95 / (14 + rnd() * 24);
+      p.x = anywhere
+        ? isMint
+          ? ((idx + 0.5) / count) * 96 + 2
+          : -4 + rnd() * 108
+        : p.dir > 0
+          ? -10
+          : 110;
       p.v = 1;
       p.state = "walk";
       p.reached = false;
@@ -214,16 +278,21 @@ export function CampusCrowdCanvas({
       p.px = (p.x / 100) * W;
       p.el.className = "pw";
       p.el.style.cssText = `top:${p.t.toFixed(2)}%;width:${p.w.toFixed(1)}px;height:${p.h.toFixed(1)}px;z-index:${p.t | 0}`;
-      p.img.src = PEEPS[(rnd() * PEEPS.length) | 0];
+      const rawSrc = PEEPS[(isMint ? idx : (rnd() * PEEPS.length) | 0) % PEEPS.length];
+      p.img.src = rawSrc;
+      if (isMint) {
+        void getRecolouredPeepUrl(rawSrc, idx).then((recoloured) => {
+          if (p.img && p.img.isConnected) p.img.src = recoloured;
+        });
+      }
       p.img.style.filter = fade(p);
       p.img.style.transform = `scaleX(${p.dir})`;
     }
 
-    const count = W < 640 ? 22 : 36;
     for (let i = 0; i < count; i++) {
       const el = document.createElement("div");
       el.innerHTML =
-        '<div class="pe"><div class="hp"><img alt="" draggable="false" decoding="async"><i class="ok"><svg viewBox="0 0 24 24"><path fill="none" stroke="#0A0A0A" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" d="M5 12.5l4.5 4.5L19 7.5"/></svg></i></div></div>';
+        '<div class="pe"><div class="hp"><img alt="" draggable="false" decoding="async"><i class="ok"><svg viewBox="0 0 24 24"><path fill="none" stroke="#03594E" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" d="M5 12.5l4.5 4.5L19 7.5"/></svg></i></div></div>';
       crowd.appendChild(el);
       const p = {
         el,
@@ -231,13 +300,14 @@ export function CampusCrowdCanvas({
         hp: el.firstChild!.firstChild as HTMLElement,
         img: el.querySelector("img")!,
       };
-      place(p, true);
+      place(p, true, i);
       P.push(p);
     }
 
     const head = (p: any) => [p.px, getTOP() + (getBH() * p.t) / 100 - p.h / 2 + p.h * 0.3 + p.bob];
 
-    const S: any[] = [0, 1, 2].map(() => {
+    const tipSlots = isMint ? (W < 640 ? [0] : [0, 1]) : [0, 1, 2];
+    const S: any[] = tipSlots.map(() => {
       const tip = document.createElement("div");
       tip.className = "tip";
       tip.innerHTML = '<div class="cen"><div class="tbox"></div></div>';
@@ -584,26 +654,37 @@ export function CampusCrowdCanvas({
     let raf = 0;
     let last = performance.now();
     let now = 0;
+    let isVisible = true;
     const loop = (ms: number) => {
       const dt = Math.min(0.25, Math.max(0, (ms - last) / 1000));
       last = ms;
-      now += dt;
-      tick(now, dt, true);
+      if (isVisible) {
+        now += dt;
+        tick(now, dt, true);
+      }
       raf = requestAnimationFrame(loop);
     };
+    const visObs = new IntersectionObserver(
+      ([entry]) => {
+        isVisible = entry.isIntersecting;
+      },
+      { threshold: 0.01 }
+    );
+    visObs.observe(root);
     if (!frozen) raf = requestAnimationFrame(loop);
 
     return () => {
       cancelAnimationFrame(raf);
+      visObs.disconnect();
       ro.disconnect();
       window.removeEventListener("pointermove", onMove);
       S.forEach((s) => s.tip.remove());
       crowd.innerHTML = "";
     };
-  }, [data, hubRef]);
+  }, [data, hubRef, theme, paused]);
 
   return (
-    <div ref={ref} className="dl-crowd" aria-hidden="true">
+    <div ref={ref} className={`dl-crowd ${theme === "dlink-mint" ? "dl-crowd-mint" : ""}`} aria-hidden="true">
       <style>{CROWD_CSS}</style>
       <div className="bg-glow" />
       <div className="text-vignette" />
