@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { AlertTriangle, ChevronLeft, ChevronRight, Search, ShieldAlert, Trash2 } from 'lucide-react';
+import { AlertTriangle, ChevronLeft, ChevronRight, Search, ShieldAlert, SlidersHorizontal, Trash2 } from 'lucide-react';
 import type { Community, ModerationReport } from '../types';
 import { apiClient, isBackendConfigured } from '../services/api';
 import { mapBackendReport } from '../services/mappers';
@@ -15,6 +15,7 @@ interface ReportModerationSectionProps {
   communities: Community[];
   fallbackReports: ModerationReport[];
   isSuperAdmin: boolean;
+  variant?: 'default' | 'governance';
   onReportUpdated?: () => void;
   onOverrideReport?: (reportId: string, status: 'REVIEWED' | 'RESOLVED' | 'DISMISSED', reason: string) => void;
 }
@@ -25,6 +26,7 @@ export const ReportModerationSection: React.FC<ReportModerationSectionProps> = (
   communities,
   fallbackReports,
   isSuperAdmin,
+  variant = 'default',
   onReportUpdated,
   onOverrideReport,
 }) => {
@@ -41,6 +43,7 @@ export const ReportModerationSection: React.FC<ReportModerationSectionProps> = (
   const [pinkSlipFilter, setPinkSlipFilter] = useState('ALL');
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
+  const [filtersOpen, setFiltersOpen] = useState(variant !== 'governance');
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -192,43 +195,72 @@ export const ReportModerationSection: React.FC<ReportModerationSectionProps> = (
     <div className="space-y-4">
       {isSuperAdmin && (
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => {
-              setStatusFilter('ACTIVE');
-              setPage(1);
-            }}
-            className={cn(
-              'rounded-xl px-3.5 py-2 text-xs font-semibold transition cursor-pointer',
-              statusFilter !== 'HISTORY' && statusFilter !== 'RESOLVED' && statusFilter !== 'DISMISSED'
-                ? 'bg-[#3F4E42] text-white'
-                : 'border border-[#E7E3DC] bg-white text-[#55544E] hover:bg-[#FAF9F6]'
-            )}
-          >
-            Pending Reports
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setStatusFilter('HISTORY');
-              setPage(1);
-            }}
-            className={cn(
-              'rounded-xl px-3.5 py-2 text-xs font-semibold transition cursor-pointer',
-              statusFilter === 'HISTORY' || statusFilter === 'RESOLVED' || statusFilter === 'DISMISSED'
-                ? 'bg-[#3F4E42] text-white'
-                : 'border border-[#E7E3DC] bg-white text-[#55544E] hover:bg-[#FAF9F6]'
-            )}
-          >
-            Resolved Reports
-          </button>
+          {variant === 'governance' ? (
+            <>
+              {[
+                { key: 'ACTIVE', label: 'Pending', match: statusFilter !== 'ESCALATED' && statusFilter !== 'HISTORY' && statusFilter !== 'RESOLVED' && statusFilter !== 'DISMISSED' },
+                { key: 'ESCALATED', label: 'Escalated', match: statusFilter === 'ESCALATED' },
+                { key: 'HISTORY', label: 'Resolved', match: statusFilter === 'HISTORY' || statusFilter === 'RESOLVED' || statusFilter === 'DISMISSED' },
+              ].map((t) => (
+                <button
+                  key={t.key}
+                  type="button"
+                  onClick={() => {
+                    setStatusFilter(t.key);
+                    setPage(1);
+                  }}
+                  className={cn(
+                    'rounded-full px-4 py-2 text-[13px] font-bold transition cursor-pointer',
+                    t.match
+                      ? 'sa-ink-btn'
+                      : 'border border-[#CFDBD6] bg-white text-[#103E38] hover:bg-[#E1FAEC]'
+                  )}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  setStatusFilter('ACTIVE');
+                  setPage(1);
+                }}
+                className={cn(
+                  'rounded-xl px-3.5 py-2 text-xs font-semibold transition cursor-pointer',
+                  statusFilter !== 'HISTORY' && statusFilter !== 'RESOLVED' && statusFilter !== 'DISMISSED'
+                    ? 'bg-[#3F4E42] text-white'
+                    : 'border border-[#E7E3DC] bg-white text-[#55544E] hover:bg-[#FAF9F6]'
+                )}
+              >
+                Pending Reports
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setStatusFilter('HISTORY');
+                  setPage(1);
+                }}
+                className={cn(
+                  'rounded-xl px-3.5 py-2 text-xs font-semibold transition cursor-pointer',
+                  statusFilter === 'HISTORY' || statusFilter === 'RESOLVED' || statusFilter === 'DISMISSED'
+                    ? 'bg-[#3F4E42] text-white'
+                    : 'border border-[#E7E3DC] bg-white text-[#55544E] hover:bg-[#FAF9F6]'
+                )}
+              >
+                Resolved Reports
+              </button>
+            </>
+          )}
         </div>
       )}
 
-      <div className="rounded-2xl border border-[#E7E3DC] bg-white p-4 space-y-3">
-        <div className="flex flex-col sm:flex-row gap-2.5">
-          <div className="relative flex-1">
-            <Search className="w-4 h-4 text-[#77766F] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+      <div className={variant === 'governance' ? 'sa-panel p-5 space-y-3' : 'rounded-2xl border border-[#E7E3DC] bg-white p-4 space-y-3'}>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="relative flex-1 min-w-[220px]">
+            <Search className="w-4 h-4 text-[#5B726E] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
               value={searchQuery}
@@ -236,35 +268,97 @@ export const ReportModerationSection: React.FC<ReportModerationSectionProps> = (
                 setSearchQuery(e.target.value);
                 setPage(1);
               }}
-              placeholder="Search by student name, reg no, report ID, or keywords..."
-              className="w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] pl-9 pr-3 py-2 text-xs text-[#20211F] placeholder:text-[#77766F] focus:outline-none focus:border-[#526457]"
+              placeholder="Search by student, registration number, report ID or keyword"
+              className={
+                variant === 'governance'
+                  ? 'w-full rounded-xl border border-[#CFDBD6] bg-white pl-10 pr-3 py-2.5 text-[14px] text-[#103E38] placeholder:text-[#5B726E] focus:outline-none focus:border-[#00564C]'
+                  : 'w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] pl-9 pr-3 py-2 text-xs text-[#20211F] placeholder:text-[#77766F] focus:outline-none focus:border-[#526457]'
+              }
             />
           </div>
-          <div className="flex gap-2">
-            <input
-              type="date"
-              value={dateFrom}
-              onChange={(e) => {
-                setDateFrom(e.target.value);
-                setPage(1);
-              }}
-              aria-label="Date from"
-              className="rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-2.5 py-2 text-xs text-[#20211F]"
-            />
-            <input
-              type="date"
-              value={dateTo}
-              onChange={(e) => {
-                setDateTo(e.target.value);
-                setPage(1);
-              }}
-              aria-label="Date to"
-              className="rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-2.5 py-2 text-xs text-[#20211F]"
-            />
-          </div>
+          {variant === 'governance' && (
+            <>
+              <button
+                type="button"
+                onClick={() => setFiltersOpen((v) => !v)}
+                aria-expanded={filtersOpen}
+                className="inline-flex items-center gap-2 rounded-xl border border-[#CFDBD6] bg-white px-4 py-2.5 text-[14px] font-bold text-[#103E38] hover:bg-[#E1FAEC] transition cursor-pointer"
+              >
+                <SlidersHorizontal className="h-4 w-4" />
+                Filters
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchQuery('');
+                  setStatusFilter('ACTIVE');
+                  setTypeFilter('ALL');
+                  setSeverityFilter('ALL');
+                  setCommunityFilter('ALL');
+                  setPinkSlipFilter('ALL');
+                  setDateFrom('');
+                  setDateTo('');
+                  setPage(1);
+                }}
+                className="px-2 py-2 text-[14px] font-bold text-[#00564C] hover:underline cursor-pointer"
+              >
+                Reset
+              </button>
+            </>
+          )}
+          {variant !== 'governance' && (
+            <div className="flex gap-2">
+              <input
+                type="date"
+                value={dateFrom}
+                onChange={(e) => {
+                  setDateFrom(e.target.value);
+                  setPage(1);
+                }}
+                aria-label="Date from"
+                className="rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-2.5 py-2 text-xs text-[#20211F]"
+              />
+              <input
+                type="date"
+                value={dateTo}
+                onChange={(e) => {
+                  setDateTo(e.target.value);
+                  setPage(1);
+                }}
+                aria-label="Date to"
+                className="rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-2.5 py-2 text-xs text-[#20211F]"
+              />
+            </div>
+          )}
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
+        {(variant !== 'governance' || filtersOpen) && (
+          <div className="space-y-2.5 pt-1">
+            {variant === 'governance' && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <input
+                  type="date"
+                  value={dateFrom}
+                  onChange={(e) => {
+                    setDateFrom(e.target.value);
+                    setPage(1);
+                  }}
+                  aria-label="Date from"
+                  className="rounded-xl border border-[#CFDBD6] bg-white px-3 py-2 text-[13px] text-[#103E38]"
+                />
+                <input
+                  type="date"
+                  value={dateTo}
+                  onChange={(e) => {
+                    setDateTo(e.target.value);
+                    setPage(1);
+                  }}
+                  aria-label="Date to"
+                  className="rounded-xl border border-[#CFDBD6] bg-white px-3 py-2 text-[13px] text-[#103E38]"
+                />
+              </div>
+            )}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
           <GlassSelect
             size="sm"
             value={statusFilter}
@@ -341,7 +435,9 @@ export const ReportModerationSection: React.FC<ReportModerationSectionProps> = (
               { value: 'NO_SLIPS', label: 'No Active Pink Slips' },
             ]}
           />
-        </div>
+            </div>
+          </div>
+        )}
       </div>
 
       {error && (

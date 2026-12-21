@@ -1,0 +1,193 @@
+/* Scoped strictly to Super Admin Governance Console (.sa-console).
+   Never leaks to LandingPage, Student App, AdminPage, or Auth pages. */
+
+.sa-console {
+  --sa-ink: #00564c;
+  --sa-mint: #83ebaa;
+  --sa-sun: #ffff9c;
+  --sa-rose: #ffd0df;
+  --sa-sky: #aff9fc;
+  --sa-lilac: #f1bbfc;
+  --sa-bg: #f8f8f2;
+  --sa-surface: #ffffff;
+  --sa-text: #103e38;
+  --sa-muted: #5b726e;
+  --sa-border: #d3ded8;
+  --sa-line: #dde4de;
+
+  background-color: var(--sa-bg);
+  color: var(--sa-text);
+  font-family: 'DM Sans', 'Plus Jakarta Sans', 'Inter', system-ui, -apple-system, sans-serif;
+}
+
+.sa-console .sa-header {
+  min-height: 68px;
+  background-color: var(--sa-bg);
+  color: var(--sa-ink);
+}
+
+.sa-console .sa-avatar-btn {
+  transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.sa-console .sa-avatar-btn:hover,
+.sa-console .sa-avatar-btn:focus-visible {
+  transform: scale(1.04);
+  box-shadow: 0 0 0 4px rgba(131, 235, 170, 0.55);
+  outline: none;
+}
+
+.sa-console .sa-profile-dropdown {
+  transform-origin: top right;
+  border-radius: 18px;
+  border: 1.4px solid var(--sa-ink);
+  background: #ffffff;
+  box-shadow: -3px 4px 0 var(--sa-ink);
+}
+
+.sa-console .sa-profile-dropdown-enter {
+  animation: saDropdownIn 200ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.sa-console .sa-profile-dropdown-exit {
+  animation: saDropdownOut 140ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  pointer-events: none;
+}
+
+@keyframes saDropdownIn {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes saDropdownOut {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.97);
+  }
+}
+
+.sa-console .sa-pill-btn {
+  border-radius: 9999px;
+  border: 1.4px solid var(--sa-ink);
+  background: #ffffff;
+  color: var(--sa-ink);
+  box-shadow: -2px 3px 0 var(--sa-ink);
+  transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 160ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.sa-console .sa-pill-btn:hover:not(:disabled) {
+  background: #e1faec;
+  transform: translateY(-1px);
+  box-shadow: -2px 4px 0 var(--sa-ink);
+}
+
+.sa-console .sa-pill-btn:active:not(:disabled) {
+  transform: translateY(1px);
+  box-shadow: -1px 2px 0 var(--sa-ink);
+}
+
+.sa-console .sa-primary-btn {
+  border-radius: 9999px;
+  border: 1.4px solid var(--sa-ink);
+  background: var(--sa-sun);
+  color: var(--sa-ink);
+  box-shadow: -2px 3px 0 var(--sa-ink);
+  transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 160ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.sa-console .sa-primary-btn:hover:not(:disabled) {
+  background: #ffff7d;
+  transform: translateY(-2px);
+  box-shadow: -3px 5px 0 var(--sa-ink);
+}
+
+.sa-console .sa-primary-btn:active:not(:disabled) {
+  transform: translateY(1px);
+  box-shadow: -1px 2px 0 var(--sa-ink);
+}
+
+.sa-console .sa-ink-btn {
+  border-radius: 9999px;
+  border: 1.4px solid var(--sa-ink);
+  background: var(--sa-ink);
+  color: #ffffff;
+  transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.sa-console .sa-ink-btn:hover:not(:disabled) {
+  background: #00443c;
+  transform: translateY(-1px);
+}
+
+.sa-console .sa-stat-card {
+  border: 1.3px solid var(--sa-ink);
+  border-radius: 19px;
+  box-shadow: -3px 4px 0 var(--sa-ink);
+  color: var(--sa-ink);
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.sa-console .sa-stat-card:hover {
+  transform: translateY(-2px);
+  box-shadow: -3px 5px 0 var(--sa-ink);
+}
+
+.sa-console .sa-panel {
+  background: var(--sa-surface);
+  border: 1px solid var(--sa-border);
+  border-radius: 20px;
+}
+
+.sa-console .sa-nav-btn {
+  transition: background-color 190ms cubic-bezier(0.22, 1, 0.36, 1),
+    color 190ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.sa-console .sa-nav-btn.sa-nav-active {
+  background-color: var(--sa-ink);
+  color: #ffffff;
+}
+
+.sa-console .sa-module-enter {
+  animation: saModuleIn 210ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes saModuleIn {
+  from {
+    opacity: 0.65;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sa-console .sa-pill-btn,
+  .sa-console .sa-primary-btn,
+  .sa-console .sa-ink-btn,
+  .sa-console .sa-stat-card,
+  .sa-console .sa-nav-btn,
+  .sa-console .sa-module-enter {
+    animation: none !important;
+    transition: none !important;
+  }
+}

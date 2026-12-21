@@ -18,6 +18,54 @@ interface PhoneFanSectionProps {
   reducedMotion?: boolean;
 }
 
+const LOGICAL_MOBILE_PHONE_WIDTH = 375;
+const LOGICAL_MOBILE_PHONE_HEIGHT = Math.round(LOGICAL_MOBILE_PHONE_WIDTH * (19 / 9));
+
+const ScaledMobilePhoneViewport: React.FC<{
+  active: boolean;
+  fallbackWidth: number;
+  children: React.ReactNode;
+}> = ({ active, fallbackWidth, children }) => {
+  const hostRef = useRef<HTMLDivElement>(null);
+  const [frameWidth, setFrameWidth] = useState(fallbackWidth);
+
+  useEffect(() => {
+    if (!active) return;
+    const el = hostRef.current;
+    if (!el) return;
+    const measure = () => {
+      const w = el.clientWidth;
+      if (w > 0) setFrameWidth(w);
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [active, fallbackWidth]);
+
+  if (!active) {
+    return <>{children}</>;
+  }
+
+  const scale = Math.max(0.2, frameWidth / LOGICAL_MOBILE_PHONE_WIDTH);
+
+  return (
+    <div ref={hostRef} className="relative h-full w-full overflow-hidden">
+      <div
+        style={{
+          width: LOGICAL_MOBILE_PHONE_WIDTH,
+          height: LOGICAL_MOBILE_PHONE_HEIGHT,
+          transform: `scale(${scale})`,
+          transformOrigin: 'top left',
+        }}
+      >
+        {children}
+      </div>
+    </div>
+  );
+};
+
 const PhoneStatusBar: React.FC = () => (
   <div className="relative flex items-center justify-between px-[8%] pt-[3.2%] pb-[2%] bg-[#FAF9F6] text-[#20211F] shrink-0">
     <span className="text-[7.5px] sm:text-[9px] font-extrabold tracking-tight leading-none">
@@ -374,13 +422,17 @@ export const PhoneFanSection: React.FC<PhoneFanSectionProps> = ({ reducedMotion 
 
   // Responsive horizontal spread targets:
   // Desktop 1920: Home ~34% (-16vw), Communities 50% (0), Fun Zone ~64% (+14vw)
-  // Mobile 390: Controlled overlap occupying ~90% of viewport width
+  // Mobile (<768): Optically centered 3-phone fan (37vw / 31vw / 28vw) with clear middle & right visibility
   const desktopSpreadScale = Math.min(1, Math.max(0.68, vw / 1920));
-  const homeSpreadX = isMobile ? -Math.round(vw * 0.245) : -Math.round(305 * desktopSpreadScale);
-  const funSpreadX = isMobile ? Math.round(vw * 0.26) : Math.round(275 * desktopSpreadScale);
+  const homeSpreadX = isMobile ? -Math.round(vw * 0.235) : -Math.round(305 * desktopSpreadScale);
+  const funSpreadX = isMobile ? Math.round(vw * 0.28) : Math.round(275 * desktopSpreadScale);
 
-  const homeInitialX = isMobile ? 22 : 68;
-  const funInitialX = isMobile ? -22 : -68;
+  const homeInitialX = isMobile ? 18 : 68;
+  const funInitialX = isMobile ? -18 : -68;
+
+  const homeMobileFallbackW = Math.min(156, Math.max(118, vw * 0.37));
+  const commMobileFallbackW = Math.min(132, Math.max(99, vw * 0.31));
+  const funMobileFallbackW = Math.min(118, Math.max(90, vw * 0.28));
 
   const homeX = useTransform(p, [0, 0.2, 0.55], reducedMotion ? [homeSpreadX, homeSpreadX, homeSpreadX] : [homeInitialX, homeInitialX * 0.7, homeSpreadX]);
   const homeRot = useTransform(p, [0, 0.55], reducedMotion ? [isMobile ? -4 : -5, isMobile ? -4 : -5] : [isMobile ? -2 : -5, isMobile ? -4 : -5]);
@@ -398,43 +450,49 @@ export const PhoneFanSection: React.FC<PhoneFanSectionProps> = ({ reducedMotion 
       id="explore"
       ref={sectionRef}
       aria-label="DLink app preview"
-      className="dl-anchor relative pt-4 sm:pt-8 pb-10 sm:pb-14 overflow-x-clip"
+      className="dl-anchor relative pt-3 md:pt-8 pb-0 md:pb-14 overflow-x-clip"
       style={{ backgroundColor: '#82EDA7' }}
     >
       {/* Rounded Lemon Panel bridging mint green hero and yellow campus section */}
       <motion.div
         aria-hidden="true"
         style={{ y: lemonPanelY }}
-        className="pointer-events-none absolute inset-x-[2vw] bottom-0 top-[46%] sm:top-[42%] rounded-t-[28px] sm:rounded-t-[76px] border-t-[1.5px] border-x-[1.5px] border-[#03594E] bg-[#FFFF95]"
+        className="pointer-events-none absolute inset-x-[2vw] bottom-0 top-[46%] md:top-[42%] rounded-t-[28px] md:rounded-t-[76px] border-t-[1.5px] border-x-[1.5px] border-[#03594E] bg-[#FFFF95]"
       />
 
       {/* Unified Scroll-Driven 3-Phone Deck (Desktop & Mobile — all 3 screenshots visible) */}
       <motion.div
         style={{ y: groupY }}
-        className="relative z-10 mx-auto flex w-full max-w-[1440px] items-center justify-center px-2 sm:px-6 pt-2 pb-4 min-h-[340px] sm:min-h-[540px] lg:min-h-[640px]"
+        className="relative z-10 mx-auto flex w-full max-w-[1440px] items-center justify-center px-2 md:px-6 pt-1 md:pt-2 pb-1 md:pb-4 min-h-[clamp(250px,74vw,320px)] md:min-h-[540px] lg:min-h-[640px]"
       >
-        {/* 1. Home Feed (Foreground dominant: 320-340px @1920, 145-160px @390, -5deg) */}
+        {/* 1. Home Feed (Foreground dominant: 320-340px @1920, 37vw @mobile, -5deg/-4deg) */}
         <motion.div
           style={{ x: homeX, rotate: homeRot }}
-          className="absolute z-30 w-[clamp(145px,39vw,164px)] md:w-[clamp(240px,17.5vw,334px)] aspect-[9/19] rounded-[20px] md:rounded-[34px] border-[1.5px] border-[#03594E] bg-[#FAF8F4] shadow-[-4px_5px_0_#03594E] md:shadow-[-6px_7px_0_#03594E] overflow-hidden will-change-transform"
+          className="absolute z-30 w-[clamp(118px,37vw,156px)] md:w-[clamp(240px,17.5vw,334px)] aspect-[9/19] rounded-[20px] md:rounded-[34px] border-[1.5px] border-[#03594E] bg-[#FAF8F4] shadow-[-4px_5px_0_#03594E] md:shadow-[-6px_7px_0_#03594E] overflow-hidden will-change-transform"
         >
-          <HomePhoneScreen />
+          <ScaledMobilePhoneViewport active={isMobile} fallbackWidth={homeMobileFallbackW}>
+            <HomePhoneScreen />
+          </ScaledMobilePhoneViewport>
         </motion.div>
 
-        {/* 2. Communities (Middle upright: ~0.80 scale / 250-270px @1920, 115-130px @390, 0deg) */}
+        {/* 2. Communities (Middle upright: ~0.80 scale / 250-270px @1920, 31vw @mobile, 0deg) */}
         <motion.div
           style={{ x: commX, y: commY }}
-          className="absolute z-20 w-[clamp(115px,31vw,132px)] md:w-[clamp(195px,13.6vw,262px)] aspect-[9/19] rounded-[18px] md:rounded-[28px] border-[1.5px] border-[#03594E] bg-[#FAF8F4] shadow-[-3px_4px_0_#03594E] md:shadow-[-5px_6px_0_#03594E] overflow-hidden will-change-transform"
+          className="absolute z-20 w-[clamp(99px,31vw,132px)] md:w-[clamp(195px,13.6vw,262px)] aspect-[9/19] rounded-[18px] md:rounded-[28px] border-[1.5px] border-[#03594E] bg-[#FAF8F4] shadow-[-3px_4px_0_#03594E] md:shadow-[-5px_6px_0_#03594E] overflow-hidden will-change-transform"
         >
-          <CommunitiesPhoneScreen />
+          <ScaledMobilePhoneViewport active={isMobile} fallbackWidth={commMobileFallbackW}>
+            <CommunitiesPhoneScreen />
+          </ScaledMobilePhoneViewport>
         </motion.div>
 
-        {/* 3. Fun Zone (Background right: ~0.68 scale / 215-235px @1920, 100-115px @390, +5deg) */}
+        {/* 3. Fun Zone (Background right: ~0.68 scale / 215-235px @1920, 28vw @mobile, +5deg/+4deg) */}
         <motion.div
           style={{ x: funX, rotate: funRot }}
-          className="absolute z-10 w-[clamp(100px,27vw,116px)] md:w-[clamp(170px,11.8vw,226px)] aspect-[9/19] rounded-[16px] md:rounded-[24px] border-[1.5px] border-[#03594E] bg-[#FAF8F4] shadow-[-3px_4px_0_#03594E] md:shadow-[-4px_5px_0_#03594E] overflow-hidden will-change-transform"
+          className="absolute z-10 w-[clamp(90px,28vw,118px)] md:w-[clamp(170px,11.8vw,226px)] aspect-[9/19] rounded-[16px] md:rounded-[24px] border-[1.5px] border-[#03594E] bg-[#FAF8F4] shadow-[-3px_4px_0_#03594E] md:shadow-[-4px_5px_0_#03594E] overflow-hidden will-change-transform"
         >
-          <FunZonePhoneScreen />
+          <ScaledMobilePhoneViewport active={isMobile} fallbackWidth={funMobileFallbackW}>
+            <FunZonePhoneScreen />
+          </ScaledMobilePhoneViewport>
         </motion.div>
       </motion.div>
     </section>

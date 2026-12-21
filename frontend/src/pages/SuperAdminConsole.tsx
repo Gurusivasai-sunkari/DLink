@@ -1,25 +1,23 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
-  BookX,
+  ArrowRight,
+  CheckCircle2,
   ClipboardList,
   FileWarning,
-  Hash,
-  LayoutDashboard,
-  LogOut,
-  Menu,
+  RefreshCw,
   Scale,
-  Settings,
   Shield,
   ShieldAlert,
   Sparkles,
   Trash2,
   Upload,
   UserCheck,
-  UserCog,
+  UserPlus,
   Users,
   X,
 } from 'lucide-react';
+import '../styles/superadmin-governance.css';
 import type {
   AuditLog,
   Community,
@@ -45,20 +43,24 @@ import { realtimeClient } from '../services/realtime';
 import GlassSelect from '../components/ui/GlassSelect';
 import LabelInput from '../components/ui/LabelInput';
 import { cn } from '../utils/cn';
-
-type ConsoleModule =
-  | 'overview'
-  | 'reports'
-  | 'communities'
-  | 'fun-zone'
-  | 'staff'
-  | 'dictionary'
-  | 'hashtags'
-  | 'pink-slips'
-  | 'appeals'
-  | 'name-requests'
-  | 'audit'
-  | 'settings';
+import { GovernanceHeader } from '../components/superadmin/GovernanceHeader';
+import { GovernanceSidebar, type ConsoleModule } from '../components/superadmin/GovernanceSidebar';
+import { MetricCard } from '../components/superadmin/MetricCard';
+import { StatusBadge } from '../components/superadmin/StatusBadge';
+import {
+  ActivityTimeline,
+  mapAuditLogToActivity,
+  type ActivityEntry,
+} from '../components/superadmin/ActivityTimeline';
+import {
+  EmptyState,
+  GovernancePanel,
+  LoadingSkeleton,
+  SectionHeader,
+  SettingsToggle,
+  formatLocalDateTime,
+  humanizeActionLabel,
+} from '../components/superadmin/GovernancePrimitives';
 
 interface SuperAdminConsoleProps {
   currentUser: UserProfile;
@@ -91,21 +93,6 @@ interface SuperAdminConsoleProps {
   onSignOut?: () => void;
 }
 
-const NAV_ITEMS: { id: ConsoleModule; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
-  { id: 'overview', label: 'Overview', icon: LayoutDashboard },
-  { id: 'reports', label: 'Reports & Escalations', icon: FileWarning },
-  { id: 'communities', label: 'Communities', icon: Users },
-  { id: 'fun-zone', label: 'Fun Zone Queue', icon: Sparkles },
-  { id: 'staff', label: 'Admin & Mod Management', icon: UserCog },
-  { id: 'dictionary', label: 'Restricted Dictionary', icon: BookX },
-  { id: 'hashtags', label: 'Official Hashtags', icon: Hash },
-  { id: 'pink-slips', label: 'Student Enforcement Records', icon: AlertTriangle },
-  { id: 'appeals', label: 'Appeals', icon: Scale },
-  { id: 'name-requests', label: 'Display Name Requests', icon: UserCheck },
-  { id: 'audit', label: 'Audit Logs', icon: ClipboardList },
-  { id: 'settings', label: 'Governance Settings', icon: Settings },
-];
-
 export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
   currentUser,
   students,
@@ -127,6 +114,10 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
 }) => {
   const [activeModule, setActiveModule] = useState<ConsoleModule>('overview');
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [openCreateCommSignal, setOpenCreateCommSignal] = useState(0);
+  const [assignModModalOpen, setAssignModModalOpen] = useState(false);
+  const [selectedActivity, setSelectedActivity] = useState<ActivityEntry | null>(null);
+  const [settingsDirty, setSettingsDirty] = useState(false);
 
   // Live governance data
   const [overview, setOverview] = useState<GovernanceOverview | null>(null);
@@ -543,6 +534,7 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
       setFeedback('Assigned community moderator.');
       setModAssignUserId('');
       setModAssignCommunityId('');
+      setAssignModModalOpen(false);
       void apiClient.listStaffAccounts().then((res) => setStaffAccounts(res.staff)).catch(() => undefined);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to assign community moderator.');
@@ -604,131 +596,80 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
     e.preventDefault();
     try {
       await apiClient.updateGovernanceSettings(govSettings);
+      setSettingsDirty(false);
       setFeedback('Governance settings saved.');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to save governance settings.');
     }
   };
 
+  const todayFormatted = new Date().toLocaleDateString(undefined, {
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+  });
+
+  const recentActivityItems: ActivityEntry[] = (
+    overview?.recentActions || auditLogs.slice(0, 6)
+  ).map((item) => ({
+    id: item.id,
+    action: item.action,
+    details: item.details,
+    adminName: item.adminName,
+    targetOwnerName: 'targetOwnerName' in item ? item.targetOwnerName : undefined,
+    targetId: 'targetId' in item ? item.targetId : undefined,
+    reporterName: 'reporterName' in item ? item.reporterName : undefined,
+    timestamp: 'createdAt' in item ? item.createdAt : item.timestamp,
+  }));
+
+  const pendingReportsCount =
+    overview?.pendingReports ?? reports.filter((r) => r.status === 'Pending').length;
+  const escalatedReportsCount =
+    overview?.escalatedReports ?? reports.filter((r) => r.status === 'Escalated').length;
+  const pendingAppealsCount =
+    overview?.pendingAppeals ?? appeals.filter((a) => a.status === 'Pending').length;
+  const resolvedReportsCount =
+    overview?.resolvedReports ?? reports.filter((r) => r.status === 'Resolved').length;
+  const activeAdminsCount =
+    overview?.activeAdmins ?? staffAccounts.filter((s) => s.role === 'ADMIN' && !s.isSuspended).length;
+  const activeModeratorsCount =
+    overview?.activeModerators ??
+    staffAccounts.filter((s) => ['MODERATOR', 'COMMUNITY_MODERATOR'].includes(s.role)).length;
+  const pendingNameReqCount =
+    overview?.pendingDisplayNameRequests ??
+    nameRequests.filter((n) => n.status === 'PENDING').length;
+  const activePinkSlipsCount =
+    overview?.activePinkSlips ?? pinkSlips.filter((p) => p.status === 'ACTIVE').length;
+
   return (
-    <div className="min-h-screen bg-[#F5F2EC] text-[#20211F] flex flex-col">
-      {/* Top Bar */}
-      <header className="sticky top-0 z-30 border-b border-slate-800 bg-[#20211F] text-white">
-        <div className="mx-auto flex h-14 max-w-7xl items-center justify-between px-4">
-          <div className="flex items-center gap-3">
-            <button
-              type="button"
-              onClick={() => setMobileNavOpen((v) => !v)}
-              className="lg:hidden flex h-9 w-9 items-center justify-center rounded-lg border border-slate-700 text-slate-200 hover:bg-slate-800"
-              aria-label="Toggle governance navigation"
-            >
-              {mobileNavOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
-            </button>
-            <div className="flex items-center gap-2">
-              <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#526457]">
-                <Shield className="h-4 w-4 text-white" />
-              </div>
-              <div>
-                <p className="font-display text-sm font-bold leading-tight">
-                  DLink Governance Console
-                </p>
-                <p className="text-[10px] text-slate-400">Super Admin Authority • SRM AP</p>
-              </div>
-            </div>
-          </div>
+    <div className="sa-console min-h-screen flex flex-col">
+      <GovernanceHeader
+        currentUser={currentUser}
+        activeModule={activeModule}
+        mobileNavOpen={mobileNavOpen}
+        onToggleMobileNav={() => setMobileNavOpen((v) => !v)}
+        onSignOut={onSignOut}
+      />
 
-          <div className="flex items-center gap-3">
-            <div className="hidden sm:block text-right">
-              <p className="text-xs font-semibold text-white">{currentUser.displayName}</p>
-              <p className="text-[10px] text-slate-400">{currentUser.registrationNumber || 'SUPER_ADMIN'}</p>
-            </div>
-            {onSignOut && (
-              <button
-                type="button"
-                onClick={onSignOut}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-200 hover:bg-slate-700 transition"
-              >
-                <LogOut className="h-3.5 w-3.5" />
-                Sign Out
-              </button>
-            )}
-          </div>
-        </div>
-      </header>
-
-      <div className="mx-auto flex w-full max-w-7xl flex-1 gap-6 px-4 py-6">
-        {/* Desktop Sidebar */}
-        <aside className="hidden lg:block w-64 shrink-0">
-          <nav className="sticky top-20 space-y-1 rounded-2xl border border-[#E7E3DC] bg-white p-2.5">
-            {NAV_ITEMS.map((item) => {
-              const Icon = item.icon;
-              const active = activeModule === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setActiveModule(item.id)}
-                  className={cn(
-                    'flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-xs font-semibold transition text-left',
-                    active
-                      ? 'bg-[#20211F] text-white'
-                      : 'text-[#55544E] hover:bg-[#F5F2EC] hover:text-[#20211F]'
-                  )}
-                >
-                  <Icon className="h-4 w-4 shrink-0" />
-                  <span className="truncate">{item.label}</span>
-                </button>
-              );
-            })}
-          </nav>
-        </aside>
-
-        {/* Mobile Drawer */}
-        {mobileNavOpen && (
-          <div className="fixed inset-0 z-40 lg:hidden bg-black/40" onClick={() => setMobileNavOpen(false)}>
-            <nav
-              className="h-full w-72 bg-white p-4 space-y-1 overflow-y-auto"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <p className="px-2 pb-2 text-[11px] font-bold uppercase tracking-wider text-[#77766F]">
-                Governance Modules
-              </p>
-              {NAV_ITEMS.map((item) => {
-                const Icon = item.icon;
-                const active = activeModule === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => {
-                      setActiveModule(item.id);
-                      setMobileNavOpen(false);
-                    }}
-                    className={cn(
-                      'flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-xs font-semibold transition text-left',
-                      active ? 'bg-[#20211F] text-white' : 'text-[#55544E] hover:bg-[#F5F2EC]'
-                    )}
-                  >
-                    <Icon className="h-4 w-4 shrink-0" />
-                    <span>{item.label}</span>
-                  </button>
-                );
-              })}
-            </nav>
-          </div>
-        )}
+      <div className="mx-auto grid w-full max-w-[1670px] flex-1 grid-cols-1 lg:grid-cols-[272px_minmax(0,1fr)] gap-6 lg:gap-8 px-4 md:px-[3%] py-6 md:py-8">
+        <GovernanceSidebar
+          activeModule={activeModule}
+          mobileOpen={mobileNavOpen}
+          onSelect={(id) => setActiveModule(id)}
+          onCloseMobile={() => setMobileNavOpen(false)}
+        />
 
         {/* Main Content Area */}
-        <main className="min-w-0 flex-1 space-y-5">
+        <main key={activeModule} className="sa-module-enter min-w-0 space-y-6">
           {feedback && (
             <div
               role="status"
               aria-live="polite"
-              className="flex items-center justify-between rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-medium text-emerald-900"
+              className="flex items-center justify-between rounded-2xl border border-[#83EBAA] bg-[#DDF8E7] px-4 py-3 text-[13px] font-semibold text-[#00564C]"
             >
               <span>{feedback}</span>
-              <button type="button" onClick={() => setFeedback(null)} className="text-emerald-700" aria-label="Dismiss notice">
-                <X className="h-3.5 w-3.5" />
+              <button type="button" onClick={() => setFeedback(null)} className="text-[#00564C] cursor-pointer" aria-label="Dismiss notice">
+                <X className="h-4 w-4" />
               </button>
             </div>
           )}
@@ -736,25 +677,25 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
             <div
               role="alert"
               aria-live="assertive"
-              className="flex items-center justify-between rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs font-medium text-rose-900"
+              className="flex items-center justify-between rounded-2xl border border-[#F4A6BE] bg-[#FFD0DF] px-4 py-3 text-[13px] font-semibold text-[#7D1D34]"
             >
               <span>{errorMsg}</span>
-              <button type="button" onClick={() => setErrorMsg(null)} className="text-rose-700" aria-label="Dismiss error">
-                <X className="h-3.5 w-3.5" />
+              <button type="button" onClick={() => setErrorMsg(null)} className="text-[#7D1D34] cursor-pointer" aria-label="Dismiss error">
+                <X className="h-4 w-4" />
               </button>
             </div>
           )}
           {governanceFailures.length > 0 && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-900">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#E5E56B] bg-[#FFFF9C]/70 px-4 py-3 text-[13px] text-[#00564C]">
               <div>
-                <span className="font-semibold">Some governance sections failed to load: </span>
+                <span className="font-bold">Some governance sections failed to load: </span>
                 <span>{governanceFailures.join(' • ')}</span>
               </div>
               <button
                 type="button"
                 disabled={governanceLoading}
                 onClick={() => void loadGovernanceData()}
-                className="rounded-lg border border-amber-300 bg-white px-3 py-1 font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-50"
+                className="sa-pill-btn px-3.5 py-1.5 text-[12px] font-bold disabled:opacity-50 cursor-pointer"
               >
                 {governanceLoading ? 'Retrying...' : 'Retry'}
               </button>
@@ -763,112 +704,157 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
 
           {/* 1. OVERVIEW */}
           {activeModule === 'overview' && (
-            <div className="space-y-5">
-              <div>
-                <h1 className="font-display text-lg font-bold text-[#20211F]">Governance Overview</h1>
-                <p className="text-xs text-[#77766F]">
-                  Live database metrics and recent platform governance activity.
-                </p>
-              </div>
-
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                {[
-                  {
-                    label: 'Pending Reports',
-                    value: overview?.pendingReports ?? reports.filter((r) => r.status === 'Pending').length,
-                    target: 'reports' as const,
-                  },
-                  {
-                    label: 'Escalated Reports',
-                    value: overview?.escalatedReports ?? reports.filter((r) => r.status === 'Escalated').length,
-                    target: 'reports' as const,
-                  },
-                  {
-                    label: 'Resolved Reports',
-                    value: overview?.resolvedReports ?? reports.filter((r) => r.status === 'Resolved').length,
-                    target: 'reports' as const,
-                  },
-                  {
-                    label: 'Active Admins',
-                    value: overview?.activeAdmins ?? staffAccounts.filter((s) => s.role === 'ADMIN' && !s.isSuspended).length,
-                    target: 'staff' as const,
-                  },
-                  {
-                    label: 'Active Moderators',
-                    value:
-                      overview?.activeModerators ??
-                      staffAccounts.filter((s) => ['MODERATOR', 'COMMUNITY_MODERATOR'].includes(s.role)).length,
-                    target: 'staff' as const,
-                  },
-                  {
-                    label: 'Name Requests',
-                    value: overview?.pendingDisplayNameRequests ?? nameRequests.filter((n) => n.status === 'PENDING').length,
-                    target: 'name-requests' as const,
-                  },
-                  {
-                    label: 'Active Pink Slips',
-                    value: overview?.activePinkSlips ?? pinkSlips.filter((p) => p.status === 'ACTIVE').length,
-                    target: 'pink-slips' as const,
-                  },
-                  {
-                    label: 'Pending Appeals',
-                    value: overview?.pendingAppeals ?? appeals.filter((a) => a.status === 'Pending').length,
-                    target: 'appeals' as const,
-                  },
-                ].map((card) => (
-                  <button
-                    key={card.label}
-                    type="button"
-                    onClick={() => setActiveModule(card.target)}
-                    className="rounded-2xl border border-[#E7E3DC] bg-white p-4 text-left hover:border-[#526457] transition"
-                  >
-                    <p className="text-[11px] font-medium text-[#77766F]">{card.label}</p>
-                    <p className="mt-1.5 font-display text-2xl font-bold text-[#20211F]">{card.value}</p>
-                  </button>
-                ))}
-              </div>
-
-              <section className="rounded-2xl border border-[#E7E3DC] bg-white p-5 space-y-3">
-                <div className="flex items-center justify-between">
-                  <h2 className="font-display text-sm font-bold text-[#20211F]">Recent Governance Actions</h2>
+            <div className="space-y-6">
+              <SectionHeader
+                title="Governance overview"
+                subtitle={`SRM AP • ${todayFormatted}`}
+                action={
                   <button
                     type="button"
-                    onClick={() => setActiveModule('audit')}
-                    className="text-xs font-semibold text-[#526457] hover:underline"
+                    onClick={() => setActiveModule('reports')}
+                    className="sa-primary-btn inline-flex items-center gap-1.5 px-5 py-2.5 text-[14px] font-bold cursor-pointer"
                   >
-                    View all logs
+                    <span>Review reports</span>
+                    <ArrowRight className="h-4 w-4" />
                   </button>
-                </div>
-                <div className="divide-y divide-[#EFECE6]">
-                  {(overview?.recentActions || auditLogs.slice(0, 6)).map((item) => (
-                    <div key={item.id} className="py-2.5 flex items-start justify-between gap-3 text-xs">
-                      <div>
-                        <span className="rounded bg-[#EDF1EE] px-2 py-0.5 font-mono text-[10px] font-bold text-[#526457]">
-                          {item.action}
-                        </span>
-                        <p className="mt-1 text-[#20211F]">{item.details}</p>
-                        <p className="text-[11px] text-[#77766F]">By {item.adminName || 'Admin'}</p>
-                      </div>
-                      <span className="text-[11px] text-[#77766F] shrink-0">
-                        {'createdAt' in item ? item.createdAt : item.timestamp}
-                      </span>
+                }
+              />
+
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                <MetricCard
+                  label="Pending reports"
+                  value={pendingReportsCount}
+                  tone="sun"
+                  icon={FileWarning}
+                  onClick={() => setActiveModule('reports')}
+                />
+                <MetricCard
+                  label="Escalated reports"
+                  value={escalatedReportsCount}
+                  tone="rose"
+                  icon={AlertTriangle}
+                  onClick={() => setActiveModule('reports')}
+                />
+                <MetricCard
+                  label="Pending appeals"
+                  value={pendingAppealsCount}
+                  tone="sky"
+                  icon={Scale}
+                  onClick={() => setActiveModule('appeals')}
+                />
+                <MetricCard
+                  label="Resolved reports"
+                  value={resolvedReportsCount}
+                  tone="mint"
+                  icon={CheckCircle2}
+                  onClick={() => setActiveModule('reports')}
+                />
+              </div>
+
+              <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1.85fr)_minmax(280px,1fr)] gap-5">
+                <GovernancePanel
+                  title="Recent activity"
+                  headerAction={
+                    <button
+                      type="button"
+                      onClick={() => setActiveModule('audit')}
+                      className="inline-flex items-center gap-1 text-[13px] font-bold text-[#00564C] hover:underline cursor-pointer"
+                    >
+                      <span>View logs</span>
+                      <ArrowRight className="h-3.5 w-3.5" />
+                    </button>
+                  }
+                >
+                  {governanceLoading && recentActivityItems.length === 0 ? (
+                    <LoadingSkeleton rows={4} />
+                  ) : recentActivityItems.length === 0 ? (
+                    <EmptyState
+                      icon={ClipboardList}
+                      title="No recent governance activity"
+                      description="Actions taken across moderation, roles, communities, and Fun Zone will appear here."
+                    />
+                  ) : (
+                    <ActivityTimeline
+                      items={recentActivityItems}
+                      onInspect={(entry) => setSelectedActivity(entry)}
+                    />
+                  )}
+                </GovernancePanel>
+
+                <div className="space-y-5">
+                  <GovernancePanel title="Campus access">
+                    <div className="divide-y divide-[#DDE4DE]">
+                      {[
+                        { label: 'Active admins', count: activeAdminsCount, icon: Shield, target: 'staff' as const },
+                        { label: 'Active moderators', count: activeModeratorsCount, icon: Users, target: 'staff' as const },
+                        { label: 'Name requests', count: pendingNameReqCount, icon: UserCheck, target: 'name-requests' as const },
+                        { label: 'Active pink slips', count: activePinkSlipsCount, icon: AlertTriangle, target: 'pink-slips' as const },
+                      ].map((row) => {
+                        const RowIcon = row.icon;
+                        return (
+                          <button
+                            key={row.label}
+                            type="button"
+                            onClick={() => setActiveModule(row.target)}
+                            className="flex w-full items-center gap-3 py-3 text-left text-[14px] font-semibold text-[#103E38] hover:text-[#00564C] transition cursor-pointer"
+                          >
+                            <RowIcon className="h-[18px] w-[18px] shrink-0 text-[#00564C]" />
+                            <span>{row.label}</span>
+                            <span className="ml-auto text-[18px] font-extrabold text-[#00564C]">
+                              {row.count}
+                            </span>
+                            <span className="text-[#5B726E] font-bold">›</span>
+                          </button>
+                        );
+                      })}
                     </div>
-                  ))}
+                  </GovernancePanel>
+
+                  <GovernancePanel title="Quick actions">
+                    <div className="flex flex-col items-start gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveModule('communities');
+                          setOpenCreateCommSignal((n) => n + 1);
+                        }}
+                        className="inline-flex items-center gap-1.5 text-[14px] font-bold text-[#00564C] hover:underline cursor-pointer"
+                      >
+                        <span>+ Create community</span>
+                        <ArrowRight className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setActiveModule('staff')}
+                        className="inline-flex items-center gap-1.5 text-[14px] font-bold text-[#00564C] hover:underline cursor-pointer"
+                      >
+                        <span>Manage roles</span>
+                        <ArrowRight className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setActiveModule('fun-zone')}
+                        className="inline-flex items-center gap-1.5 text-[14px] font-bold text-[#00564C] hover:underline cursor-pointer"
+                      >
+                        <span>Review Fun Zone</span>
+                        <ArrowRight className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </GovernancePanel>
                 </div>
-              </section>
+              </div>
             </div>
           )}
 
           {/* 2. REPORTS & ESCALATIONS */}
           {activeModule === 'reports' && (
-            <div className="space-y-4">
-              <div>
-                <h1 className="font-display text-lg font-bold text-[#20211F]">Reports & Escalations</h1>
-                <p className="text-xs text-[#77766F]">
-                  Unified moderation queue shared with Admin. Review reports, delete content, issue Pink Slips, or override decisions with audit trail.
-                </p>
-              </div>
+            <div className="space-y-5">
+              <SectionHeader
+                title="Reports & escalations"
+                subtitle="Review reported content and moderation decisions."
+              />
               <ReportModerationSection
+                variant="governance"
                 communities={communities}
                 fallbackReports={reports}
                 isSuperAdmin={true}
@@ -881,83 +867,72 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
             </div>
           )}
 
-          {/* FUN ZONE QUEUE (QOTD & CAMPUS BATTLES) */}
+          {/* 3. FUN ZONE QUEUE */}
           {activeModule === 'fun-zone' && (
             <div className="space-y-5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h1 className="font-display text-lg font-bold text-[#20211F]">Fun Zone Queue</h1>
-                  <p className="text-xs text-[#77766F]">
-                    Review student-submitted Questions of the Day and Campus Battles with dates, set them live, or remove them.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => void loadFunZoneQueue()}
-                  className="rounded-xl border border-[#E7E3DC] bg-white px-3.5 py-2 text-xs font-semibold text-[#20211F] hover:bg-[#F5F2EC]"
-                >
-                  {funZoneLoading ? 'Refreshing...' : 'Refresh Queue'}
-                </button>
-              </div>
+              <SectionHeader
+                title="Fun Zone queue"
+                subtitle="Review campus submissions and manage live activities."
+                action={
+                  <button
+                    type="button"
+                    onClick={() => void loadFunZoneQueue()}
+                    className="sa-pill-btn inline-flex items-center gap-2 px-4 py-2 text-[13px] font-bold cursor-pointer"
+                  >
+                    <RefreshCw className={cn('h-4 w-4', funZoneLoading && 'animate-spin')} />
+                    <span>{funZoneLoading ? 'Refreshing...' : 'Refresh queue'}</span>
+                  </button>
+                }
+              />
 
-              {/* Questions of the Day List */}
-              <section className="rounded-2xl border border-[#E7E3DC] bg-white p-5 space-y-3">
-                <div className="flex items-center justify-between">
-                  <h2 className="font-display text-sm font-bold text-[#20211F]">
-                    Questions of the Day ({funZoneQotds.length})
-                  </h2>
-                  <span className="text-[11px] text-[#77766F]">
-                    Only 1 QOTD is active at a time
+              <GovernancePanel
+                title="Question of the day"
+                headerAction={
+                  <span className="text-[12px] font-semibold text-[#5B726E]">
+                    One live question at a time
                   </span>
-                </div>
-
-                {funZoneQotds.length === 0 ? (
-                  <p className="rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] p-4 text-center text-xs text-[#77766F]">
-                    No QOTD submissions yet.
-                  </p>
+                }
+              >
+                {funZoneLoading && funZoneQotds.length === 0 ? (
+                  <LoadingSkeleton rows={2} />
+                ) : funZoneQotds.length === 0 ? (
+                  <EmptyState
+                    icon={Sparkles}
+                    title="No QOTD submissions"
+                    description="Student-submitted Questions of the Day will appear here."
+                  />
                 ) : (
-                  <div className="space-y-2.5">
+                  <div className="divide-y divide-[#DDE4DE]">
                     {funZoneQotds.map((q) => (
-                      <div
-                        key={q.id}
-                        className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E7E3DC] p-3.5"
-                      >
+                      <div key={q.id} className="flex flex-wrap items-center justify-between gap-3 py-3.5 first:pt-1 last:pb-1">
                         <div className="min-w-0 flex-1 space-y-1">
                           <div className="flex flex-wrap items-center gap-2">
-                            <span
-                              className={cn(
-                                'rounded-full px-2.5 py-0.5 text-[10px] font-bold',
-                                q.isActive
-                                  ? 'bg-[#EDF1EE] text-[#526457]'
-                                  : 'bg-amber-50 text-amber-800'
-                              )}
-                            >
-                              {q.isActive ? 'LIVE' : 'PENDING / ARCHIVED'}
-                            </span>
-                            <span className="rounded bg-[#F5F2EC] px-2 py-0.5 font-mono text-[11px] font-semibold text-[#55544E]">
-                              {formatQueueDate(q.createdAt)}
-                            </span>
-                            <span className="text-[11px] text-[#77766F]">
-                              {q.responseCount} {q.responseCount === 1 ? 'response' : 'responses'}
+                            <StatusBadge
+                              label={q.isActive ? 'Live' : 'Pending / archived'}
+                              tone={q.isActive ? 'mint' : 'sun'}
+                            />
+                            <span className="text-[12px] text-[#5B726E]">
+                              {formatQueueDate(q.createdAt)} • {q.responseCount} {q.responseCount === 1 ? 'response' : 'responses'}
                             </span>
                           </div>
-                          <p className="text-xs font-semibold text-[#20211F]">{q.prompt}</p>
+                          <p className="text-[14px] font-bold text-[#103E38]">{q.prompt}</p>
                         </div>
-
                         <div className="flex items-center gap-2 shrink-0">
                           {!q.isActive && (
                             <button
                               type="button"
+                              disabled={busyIds.has(q.id)}
                               onClick={() => void handleActivateQotd(q.id)}
-                              className="rounded-lg bg-[#526457] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#425246]"
+                              className="sa-ink-btn px-3.5 py-2 text-[12px] font-bold cursor-pointer disabled:opacity-50"
                             >
-                              Approve & Set Live
+                              Approve &amp; set live
                             </button>
                           )}
                           <button
                             type="button"
+                            disabled={busyIds.has(q.id)}
                             onClick={() => void handleDeleteQotd(q.id)}
-                            className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100"
+                            className="rounded-xl border border-[#CFDBD6] bg-white px-3.5 py-2 text-[12px] font-bold text-[#A83746] hover:bg-[#FFD0DF]/40 transition cursor-pointer disabled:opacity-50"
                           >
                             Delete
                           </button>
@@ -966,69 +941,65 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
                     ))}
                   </div>
                 )}
-              </section>
+              </GovernancePanel>
 
-              {/* Campus Battles List */}
-              <section className="rounded-2xl border border-[#E7E3DC] bg-white p-5 space-y-3">
-                <div className="flex items-center justify-between">
-                  <h2 className="font-display text-sm font-bold text-[#20211F]">
-                    Campus Battles — This or That ({funZoneBattles.length})
-                  </h2>
-                  <span className="text-[11px] text-[#77766F]">
-                    All submitted & active battles with dates
-                  </span>
-                </div>
-
-                {funZoneBattles.length === 0 ? (
-                  <p className="rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] p-4 text-center text-xs text-[#77766F]">
-                    No Campus Battle submissions yet.
-                  </p>
+              <GovernancePanel
+                title="Campus battles"
+                headerAction={
+                  <StatusBadge
+                    label={`${funZoneBattles.filter((b) => b.isActive).length} live`}
+                    tone="mint"
+                  />
+                }
+              >
+                {funZoneLoading && funZoneBattles.length === 0 ? (
+                  <LoadingSkeleton rows={2} />
+                ) : funZoneBattles.length === 0 ? (
+                  <EmptyState
+                    icon={Sparkles}
+                    title="No Campus Battle submissions"
+                    description="Submitted and active This-or-That campus battles will appear here."
+                  />
                 ) : (
-                  <div className="space-y-2.5">
+                  <div className="divide-y divide-[#DDE4DE]">
                     {funZoneBattles.map((b) => (
-                      <div
-                        key={b.id}
-                        className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E7E3DC] p-3.5"
-                      >
-                        <div className="min-w-0 flex-1 space-y-1">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span
-                              className={cn(
-                                'rounded-full px-2.5 py-0.5 text-[10px] font-bold',
-                                b.isActive
-                                  ? 'bg-[#EDF1EE] text-[#526457]'
-                                  : 'bg-amber-50 text-amber-800'
-                              )}
-                            >
-                              {b.isActive ? 'LIVE' : 'PENDING'}
-                            </span>
-                            <span className="rounded bg-[#F5F2EC] px-2 py-0.5 font-mono text-[11px] font-semibold text-[#55544E]">
-                              {formatQueueDate(b.createdAt)}
-                            </span>
-                            <span className="text-[11px] text-[#77766F]">
-                              {b.totalVotes} total votes ({b.leftVotes} vs {b.rightVotes})
-                            </span>
+                      <div key={b.id} className="flex flex-wrap items-center justify-between gap-3 py-3.5 first:pt-1 last:pb-1">
+                        <div className="flex items-start gap-3 min-w-0 flex-1">
+                          <div
+                            style={{ backgroundColor: b.isActive ? '#FFFF9C' : '#F1BBFC' }}
+                            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-[#00564C]"
+                          >
+                            <Sparkles className="h-[18px] w-[18px]" />
                           </div>
-                          <p className="text-[11px] text-[#77766F]">{b.title}</p>
-                          <p className="text-xs font-bold text-[#20211F]">
-                            {b.leftLabel} <span className="text-[#77766F] font-normal">vs</span> {b.rightLabel}
-                          </p>
+                          <div className="min-w-0 flex-1 space-y-0.5">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <StatusBadge label={b.isActive ? 'Live' : 'Pending'} tone={b.isActive ? 'mint' : 'sun'} />
+                              <span className="text-[12px] text-[#5B726E]">
+                                {formatQueueDate(b.createdAt)} • {b.totalVotes} votes ({b.leftVotes} vs {b.rightVotes})
+                              </span>
+                            </div>
+                            <p className="text-[14px] font-bold text-[#103E38]">
+                              {b.leftLabel} <span className="font-normal text-[#5B726E]">vs</span> {b.rightLabel}
+                            </p>
+                            <p className="text-[12px] text-[#5B726E]">{b.title}</p>
+                          </div>
                         </div>
-
                         <div className="flex items-center gap-2 shrink-0">
                           {!b.isActive && (
                             <button
                               type="button"
+                              disabled={busyIds.has(b.id)}
                               onClick={() => void handleActivateBattle(b.id)}
-                              className="rounded-lg bg-[#526457] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#425246]"
+                              className="sa-ink-btn px-3.5 py-2 text-[12px] font-bold cursor-pointer disabled:opacity-50"
                             >
-                              Approve & Set Live
+                              Approve &amp; set live
                             </button>
                           )}
                           <button
                             type="button"
+                            disabled={busyIds.has(b.id)}
                             onClick={() => void handleDeleteBattle(b.id)}
-                            className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100"
+                            className="rounded-xl border border-[#CFDBD6] bg-white px-3.5 py-2 text-[12px] font-bold text-[#A83746] hover:bg-[#FFD0DF]/40 transition cursor-pointer disabled:opacity-50"
                           >
                             Delete
                           </button>
@@ -1037,20 +1008,20 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
                     ))}
                   </div>
                 )}
-              </section>
+              </GovernancePanel>
             </div>
           )}
 
-          {/* 2B. COMMUNITIES MANAGEMENT */}
+          {/* 4. COMMUNITIES MANAGEMENT */}
           {activeModule === 'communities' && (
             <div className="space-y-5">
-              <div>
-                <h1 className="font-display text-lg font-bold text-[#20211F]">Communities Management</h1>
-                <p className="text-xs text-[#77766F]">
-                  Create, configure visual identities, edit, activate, or archive official SRM AP communities.
-                </p>
-              </div>
+              <SectionHeader
+                title="Communities"
+                subtitle="Manage official campus groups and membership."
+              />
               <CommunityManagerSection
+                variant="governance"
+                openCreateSignal={openCreateCommSignal}
                 communities={communities}
                 students={students}
                 onCommunitiesChanged={onCommunitiesChanged}
@@ -1058,192 +1029,151 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
             </div>
           )}
 
-          {/* 3. ADMIN & MODERATOR MANAGEMENT */}
+          {/* 5. ADMIN & MODERATOR MANAGEMENT */}
           {activeModule === 'staff' && (
             <div className="space-y-5">
-              <div>
-                <h1 className="font-display text-lg font-bold text-[#20211F]">Admin & Moderator Management</h1>
-                <p className="text-xs text-[#77766F]">
-                  Only Super Admin can grant or revoke Admin access, assign Moderators, and provision Admin Portal credentials.
-                </p>
-              </div>
+              <SectionHeader
+                title="Admins & moderators"
+                subtitle="Review access and scope community roles."
+                action={
+                  <button
+                    type="button"
+                    onClick={() => setAssignModModalOpen(true)}
+                    className="sa-primary-btn inline-flex items-center gap-1.5 px-4 py-2.5 text-[14px] font-bold cursor-pointer"
+                  >
+                    <UserPlus className="h-4 w-4" />
+                    <span>Assign moderator</span>
+                  </button>
+                }
+              />
 
-              {/* Current Staff */}
-              <section className="rounded-2xl border border-[#E7E3DC] bg-white p-5 space-y-3">
-                <h2 className="font-display text-sm font-bold text-[#20211F]">
-                  Active Admins & Moderators ({staffAccounts.length})
-                </h2>
-                <div className="space-y-2">
-                  {staffAccounts.map((st) => (
-                    <div
-                      key={st.id}
-                      className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E7E3DC] p-3"
-                    >
-                      <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="text-xs font-bold text-[#20211F]">{st.displayName}</span>
-                          <span className="rounded-full bg-[#EDF1EE] px-2 py-0.5 text-[10px] font-bold text-[#526457]">
-                            {st.role}
-                          </span>
-                          {st.isSuspended && (
-                            <span className="rounded-full bg-rose-50 px-2 py-0.5 text-[10px] font-bold text-rose-700">
-                              Suspended
-                            </span>
-                          )}
+              <GovernancePanel title={`Active team (${staffAccounts.length})`}>
+                {governanceLoading && staffAccounts.length === 0 ? (
+                  <LoadingSkeleton rows={3} />
+                ) : staffAccounts.length === 0 ? (
+                  <EmptyState icon={Shield} title="No staff accounts found" />
+                ) : (
+                  <div className="divide-y divide-[#DDE4DE]">
+                    {staffAccounts.map((st) => (
+                      <div key={st.id} className="flex flex-wrap items-center justify-between gap-3 py-3.5 first:pt-1 last:pb-1">
+                        <div className="flex items-start gap-3 min-w-0 flex-1">
+                          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#83EBAA] text-[#00564C]">
+                            <Shield className="h-[18px] w-[18px]" />
+                          </div>
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-[14px] font-bold text-[#103E38]">{st.displayName}</span>
+                              <StatusBadge
+                                label={st.role}
+                                tone={st.role === 'SUPER_ADMIN' ? 'lilac' : st.role === 'ADMIN' ? 'mint' : 'sky'}
+                              />
+                              {st.isSuspended && <StatusBadge label="Suspended" tone="rose" />}
+                            </div>
+                            <p className="text-[13px] text-[#5B726E]">
+                              {st.registrationNumber || 'No Reg No'} • {st.department} • Portal access:{' '}
+                              {st.hasPortalPassword ? 'Provisioned' : 'Not set'}
+                            </p>
+                            {st.assignedCommunities.length > 0 && (
+                              <p className="text-[12px] font-semibold text-[#00564C] mt-0.5">
+                                Assigned communities: {st.assignedCommunities.map((c) => c.communityName).join(', ')}
+                              </p>
+                            )}
+                          </div>
                         </div>
-                        <p className="text-[11px] text-[#77766F]">
-                          {st.registrationNumber || 'No Reg No'} • {st.department} • Portal Password:{' '}
-                          {st.hasPortalPassword ? 'Provisioned' : 'Not set'}
-                        </p>
-                        {st.assignedCommunities.length > 0 && (
-                          <p className="text-[11px] text-[#526457] mt-0.5">
-                            Assigned communities:{' '}
-                            {st.assignedCommunities.map((c) => c.communityName).join(', ')}
-                          </p>
+                        {st.role !== 'SUPER_ADMIN' && (
+                          <div className="flex flex-wrap gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setRoleModalUser({
+                                  id: st.id,
+                                  displayName: st.displayName,
+                                  role: st.role.toLowerCase() as UserRole,
+                                  registrationNumber: st.registrationNumber,
+                                });
+                                setNextRoleChoice(st.role === 'ADMIN' ? 'student' : 'admin');
+                              }}
+                              className="rounded-xl border border-[#CFDBD6] bg-white px-3.5 py-2 text-[13px] font-bold text-[#103E38] hover:bg-[#E1FAEC] transition cursor-pointer"
+                            >
+                              Manage role
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setSuspendTarget({
+                                  id: st.id,
+                                  displayName: st.displayName,
+                                  isSuspended: st.isSuspended,
+                                })
+                              }
+                              className="rounded-xl border border-[#F4A6BE] bg-[#FFD0DF]/60 px-3.5 py-2 text-[13px] font-bold text-[#7D1D34] hover:bg-[#FFD0DF] transition cursor-pointer"
+                            >
+                              {st.isSuspended ? 'Restore' : 'Suspend'}
+                            </button>
+                          </div>
                         )}
                       </div>
-                      {st.role !== 'SUPER_ADMIN' && (
-                        <div className="flex gap-2">
+                    ))}
+                  </div>
+                )}
+              </GovernancePanel>
+
+              <GovernancePanel title="User directory">
+                <div className="mb-3">
+                  <LabelInput
+                    size="sm"
+                    label="Search users"
+                    value={studentSearch}
+                    onChange={setStudentSearch}
+                  />
+                </div>
+                {filteredStudents.length === 0 ? (
+                  <EmptyState icon={Users} title="No matching users" description="Try another name, handle, or registration number." />
+                ) : (
+                  <div className="divide-y divide-[#DDE4DE] max-h-96 overflow-y-auto">
+                    {filteredStudents.slice(0, 30).map((stu) => (
+                      <div key={stu.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
+                        <div className="min-w-0">
+                          <p className="text-[14px] font-bold text-[#103E38] truncate">{stu.displayName}</p>
+                          <p className="text-[13px] text-[#5B726E] truncate">
+                            {stu.registrationNumber || stu.handle} • {stu.role}
+                          </p>
+                        </div>
+                        {stu.role !== 'super_admin' && (
                           <button
                             type="button"
                             onClick={() => {
                               setRoleModalUser({
-                                id: st.id,
-                                displayName: st.displayName,
-                                role: st.role.toLowerCase() as UserRole,
-                                registrationNumber: st.registrationNumber,
+                                id: stu.id,
+                                displayName: stu.displayName,
+                                role: stu.role,
+                                registrationNumber: stu.registrationNumber,
                               });
-                              setNextRoleChoice(st.role === 'ADMIN' ? 'student' : 'admin');
+                              setNextRoleChoice(stu.role === 'student' ? 'admin' : 'student');
                             }}
-                            className="rounded-lg border border-[#E7E3DC] bg-[#F5F2EC] px-3 py-1.5 text-xs font-semibold text-[#20211F]"
+                            className="rounded-xl border border-[#CFDBD6] bg-white px-3.5 py-2 text-[13px] font-bold text-[#103E38] hover:bg-[#E1FAEC] transition cursor-pointer"
                           >
-                            Change Role
+                            Manage role
                           </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setSuspendTarget({
-                                id: st.id,
-                                displayName: st.displayName,
-                                isSuspended: st.isSuspended,
-                              })
-                            }
-                            className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700"
-                          >
-                            {st.isSuspended ? 'Restore' : 'Suspend'}
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              </section>
-
-              {/* Assign Community Moderator */}
-              <section className="rounded-2xl border border-[#E7E3DC] bg-white p-5 space-y-3">
-                <h2 className="font-display text-sm font-bold text-[#20211F]">
-                  Assign Community Moderator Scope
-                </h2>
-                <form onSubmit={handleAssignCommunityMod} className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                  <GlassSelect
-                    size="md"
-                    className="w-full"
-                    placeholder="Select user..."
-                    value={modAssignUserId}
-                    onValueChange={setModAssignUserId}
-                    options={[
-                      { value: '', label: 'Select user...' },
-                      ...students.map((s) => ({
-                        value: s.id,
-                        label: `${s.displayName} (${s.role})`,
-                      })),
-                    ]}
-                  />
-                  <GlassSelect
-                    size="md"
-                    className="w-full"
-                    placeholder="Select community..."
-                    value={modAssignCommunityId}
-                    onValueChange={setModAssignCommunityId}
-                    options={[
-                      { value: '', label: 'Select community...' },
-                      ...communities.map((c) => ({
-                        value: c.id,
-                        label: c.name,
-                      })),
-                    ]}
-                  />
-                  <button
-                    type="submit"
-                    className="rounded-xl bg-[#20211F] px-4 py-2 text-xs font-semibold text-white hover:bg-black"
-                  >
-                    Assign Community Moderator
-                  </button>
-                </form>
-              </section>
-
-              {/* Promote Student */}
-              <section className="rounded-2xl border border-[#E7E3DC] bg-white p-5 space-y-3">
-                <h2 className="font-display text-sm font-bold text-[#20211F]">
-                  Promote or Manage User Role
-                </h2>
-                <LabelInput
-                  size="sm"
-                  label="Search Users"
-                  value={studentSearch}
-                  onChange={setStudentSearch}
-                />
-                <div className="max-h-72 overflow-y-auto space-y-2">
-                  {filteredStudents.slice(0, 30).map((stu) => (
-                    <div
-                      key={stu.id}
-                      className="flex items-center justify-between gap-3 rounded-xl border border-[#E7E3DC] px-3.5 py-2.5"
-                    >
-                      <div className="min-w-0">
-                        <p className="text-xs font-bold text-[#20211F] truncate">{stu.displayName}</p>
-                        <p className="text-[11px] text-[#77766F] truncate">
-                          {stu.registrationNumber || stu.handle} • {stu.role}
-                        </p>
+                        )}
                       </div>
-                      {stu.role !== 'super_admin' && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setRoleModalUser({
-                              id: stu.id,
-                              displayName: stu.displayName,
-                              role: stu.role,
-                              registrationNumber: stu.registrationNumber,
-                            });
-                            setNextRoleChoice(stu.role === 'student' ? 'admin' : 'student');
-                          }}
-                          className="rounded-lg bg-[#526457] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#425246]"
-                        >
-                          Assign Role
-                        </button>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              </section>
+                    ))}
+                  </div>
+                )}
+              </GovernancePanel>
             </div>
           )}
 
-          {/* 4. RESTRICTED DICTIONARY */}
+          {/* 6. RESTRICTED DICTIONARY */}
           {activeModule === 'dictionary' && (
-            <div className="space-y-4">
-              <div>
-                <h1 className="font-display text-lg font-bold text-[#20211F]">Optional Custom Moderation Rules</h1>
-                <p className="text-xs text-[#77766F]">
-                  Optional administrator-defined keyword signals for human review. Empty by default — moderation is human-led through reports and never auto-suspends.
-                </p>
-              </div>
-
-              <div className="rounded-2xl border border-[#E7E3DC] bg-white p-4 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-xs font-bold text-[#20211F]">Add Entry ({keywords.length} total)</span>
-                  <label className="cursor-pointer inline-flex items-center gap-1.5 rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3 py-1.5 text-xs font-semibold text-[#526457]">
-                    <Upload className="h-3.5 w-3.5" /> Import CSV
+            <div className="space-y-5">
+              <SectionHeader
+                title="Restricted dictionary"
+                subtitle="Optional keyword signals that hold content for human review. Never auto-suspends."
+                action={
+                  <label className="inline-flex items-center gap-2 rounded-xl border border-[#CFDBD6] bg-white px-4 py-2 text-[13px] font-bold text-[#103E38] hover:bg-[#E1FAEC] transition cursor-pointer">
+                    <Upload className="h-4 w-4 text-[#00564C]" />
+                    <span>Import CSV</span>
                     <input
                       type="file"
                       accept=".csv,.txt"
@@ -1260,8 +1190,13 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
                       className="hidden"
                     />
                   </label>
-                </div>
+                }
+              />
 
+              <GovernancePanel
+                title={`Add keyword (${keywords.length} total)`}
+                subtitle="Configure language, classification, and moderation category."
+              >
                 <form
                   onSubmit={(e) => {
                     e.preventDefault();
@@ -1269,7 +1204,7 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
                     onAddKeyword(newWord.trim(), newSeverity, newCategory, newLanguage, newClassification);
                     setNewWord('');
                   }}
-                  className="grid grid-cols-1 sm:grid-cols-6 gap-2"
+                  className="grid grid-cols-1 sm:grid-cols-6 gap-2.5"
                 >
                   <LabelInput
                     size="sm"
@@ -1321,107 +1256,124 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
                   />
                   <button
                     type="submit"
-                    className="rounded-xl bg-[#20211F] px-3.5 py-2 text-xs font-semibold text-white"
+                    className="sa-primary-btn px-4 py-2 text-[13px] font-bold cursor-pointer"
                   >
-                    Add
+                    Add rule
                   </button>
                 </form>
 
-                <div className="rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] p-3 space-y-1.5">
-                  <p className="text-[11px] font-semibold text-[#20211F]">Test Aho-Corasick Signal</p>
+                <div className="mt-4 rounded-xl border border-[#D3DED8] bg-[#F8F8F2] p-3.5 space-y-2">
+                  <p className="text-[12px] font-bold uppercase tracking-wider text-[#5B726E]">Test Aho-Corasick signal</p>
                   <LabelInput
                     size="sm"
                     label="Test Sample"
                     value={testInput}
                     onChange={setTestInput}
-                    background="#F5F2EC"
+                    background="#FFFFFF"
                   />
                   {testResult && (
-                    <p className={cn('text-[11px] font-semibold', testResult.flagged ? 'text-amber-700' : 'text-emerald-700')}>
-                      {testResult.flagged
-                        ? `Held for human review — matched: ${testResult.matchedWords.join(', ')}`
-                        : 'Clean — no dictionary match'}
-                    </p>
+                    <div className="pt-1">
+                      <StatusBadge
+                        label={
+                          testResult.flagged
+                            ? `Held for human review — matched: ${testResult.matchedWords.join(', ')}`
+                            : 'Clean — no dictionary match'
+                        }
+                        tone={testResult.flagged ? 'sun' : 'mint'}
+                      />
+                    </div>
                   )}
                 </div>
-              </div>
+              </GovernancePanel>
 
-              <LabelInput
-                size="sm"
-                label="Search Custom Rules"
-                value={kwSearch}
-                onChange={setKwSearch}
-                background="#F3F1EC"
-              />
-
-              <div className="space-y-1.5">
-                {filteredKeywords.length === 0 ? (
-                  <div className="rounded-xl border border-[#E7E3DC] bg-white p-6 text-center text-xs text-[#77766F]">
-                    No custom moderation rules configured.
+              <GovernancePanel
+                title={`Configured rules (${filteredKeywords.length})`}
+                headerAction={
+                  <div className="w-full sm:w-64">
+                    <LabelInput
+                      size="sm"
+                      label="Search Custom Rules"
+                      value={kwSearch}
+                      onChange={setKwSearch}
+                      background="#FFFFFF"
+                    />
                   </div>
+                }
+              >
+                {filteredKeywords.length === 0 ? (
+                  <EmptyState
+                    icon={Shield}
+                    title="No custom moderation rules"
+                    description="Add a keyword above or import a CSV file to hold matching content for human review."
+                  />
                 ) : (
-                  filteredKeywords.slice(0, 120).map((kw) => (
-                    <div
-                      key={kw.id}
-                      className="flex items-center justify-between gap-3 rounded-xl border border-[#E7E3DC] bg-white px-3.5 py-2"
-                    >
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="font-mono text-xs font-bold">{kw.word}</span>
-                        <span className="rounded bg-[#F5F2EC] px-2 py-0.5 text-[10px]">{kw.category}</span>
-                        <span className="rounded bg-amber-50 px-2 py-0.5 text-[10px] font-semibold uppercase text-amber-800">
-                          {kw.severity}
-                        </span>
+                  <div className="divide-y divide-[#DDE4DE]">
+                    {filteredKeywords.slice(0, 120).map((kw) => (
+                      <div key={kw.id} className="flex flex-wrap items-center justify-between gap-3 py-3 first:pt-1 last:pb-1">
+                        <div className="flex flex-wrap items-center gap-2 min-w-0">
+                          <span className="font-mono text-[13px] font-bold text-[#103E38]">{kw.word}</span>
+                          <StatusBadge label={kw.category} tone="neutral" />
+                          <StatusBadge
+                            label={kw.severity}
+                            tone={kw.severity === 'high' ? 'rose' : kw.severity === 'low' ? 'sky' : 'sun'}
+                          />
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => onToggleKeyword(kw.id)}
+                            className={cn(
+                              'rounded-lg border px-3 py-1 text-[12px] font-bold transition cursor-pointer',
+                              kw.isEnabled
+                                ? 'border-[#54BC7F] bg-[#83EBAA]/60 text-[#00564C]'
+                                : 'border-[#CFDBD6] bg-[#F4F7F5] text-[#5B726E]'
+                            )}
+                          >
+                            {kw.isEnabled ? 'Active' : 'Disabled'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onRemoveKeyword(kw.id)}
+                            className="rounded-lg border border-transparent p-1.5 text-[#5B726E] hover:border-[#F4A6BE] hover:bg-[#FFD0DF]/50 hover:text-[#7D1D34] transition cursor-pointer"
+                            aria-label="Delete keyword"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        </div>
                       </div>
-                      <div className="flex items-center gap-2 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => onToggleKeyword(kw.id)}
-                          className={cn(
-                            'rounded-lg px-2.5 py-1 text-[11px] font-semibold cursor-pointer',
-                            kw.isEnabled ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500'
-                          )}
-                        >
-                          {kw.isEnabled ? 'Active' : 'Disabled'}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onRemoveKeyword(kw.id)}
-                          className="p-1 text-[#77766F] hover:text-rose-600 cursor-pointer"
-                          aria-label="Delete keyword"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-                    </div>
-                  ))
+                    ))}
+                  </div>
                 )}
-              </div>
+              </GovernancePanel>
 
               {dictionaryLogs.length > 0 && (
-                <section className="rounded-2xl border border-[#E7E3DC] bg-white p-4 space-y-2">
-                  <h3 className="text-xs font-bold text-[#20211F]">Dictionary Change History</h3>
-                  {dictionaryLogs.slice(0, 10).map((log) => (
-                    <div key={log.id} className="text-[11px] text-[#55544E] flex justify-between gap-2">
-                      <span>{log.details} ({log.adminName || 'Super Admin'})</span>
-                      <span className="text-[#77766F] shrink-0">{log.timestamp}</span>
-                    </div>
-                  ))}
-                </section>
+                <GovernancePanel title="Dictionary change history">
+                  <div className="divide-y divide-[#DDE4DE]">
+                    {dictionaryLogs.slice(0, 10).map((log) => (
+                      <div key={log.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-[13px]">
+                        <span className="text-[#103E38]">
+                          {log.details} <span className="text-[#5B726E]">({log.adminName || 'Super Admin'})</span>
+                        </span>
+                        <span className="text-[12px] font-medium text-[#5B726E] shrink-0">
+                          {formatLocalDateTime(log.timestamp)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </GovernancePanel>
               )}
             </div>
           )}
 
-          {/* 4B. OFFICIAL HASHTAGS MANAGEMENT */}
+          {/* 7. OFFICIAL HASHTAGS MANAGEMENT */}
           {activeModule === 'hashtags' && (
             <div className="space-y-5">
-              <div>
-                <h1 className="font-display text-lg font-bold text-[#20211F]">Official Campus Hashtags</h1>
-                <p className="text-xs text-[#77766F]">
-                  Create, rename, activate, deactivate, or archive official hashtags. Active official hashtags appear as suggestions in the post composer.
-                </p>
-              </div>
+              <SectionHeader
+                title="Official hashtags"
+                subtitle="Create, rename, activate, or archive official campus hashtags shown in post suggestions."
+              />
 
-              <section className="rounded-2xl border border-[#E7E3DC] bg-white p-4">
+              <GovernancePanel title="Create official hashtag">
                 <form
                   onSubmit={async (e) => {
                     e.preventDefault();
@@ -1444,7 +1396,7 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
                       setCreatingHashtag(false);
                     }
                   }}
-                  className="flex flex-wrap items-center gap-2"
+                  className="flex flex-wrap items-center gap-2.5"
                 >
                   <input
                     type="text"
@@ -1452,388 +1404,521 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
                     value={newHashtagName}
                     onChange={(e) => setNewHashtagName(e.target.value)}
                     placeholder="e.g. Placements or CampusLife"
-                    className="flex-1 min-w-[200px] rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3.5 py-2 text-xs text-[#20211F] focus:border-[#20211F] focus:bg-white focus:outline-none"
+                    className="flex-1 min-w-[220px] rounded-xl border border-[#CFDBD6] bg-[#F8F8F2] px-3.5 py-2.5 text-[14px] text-[#103E38] focus:border-[#00564C] focus:bg-white focus:outline-none"
                     required
                   />
                   <button
                     type="submit"
                     disabled={creatingHashtag}
-                    className="rounded-xl bg-[#20211F] px-4 py-2 text-xs font-semibold text-white hover:bg-[#333532] disabled:opacity-50"
+                    className="sa-primary-btn px-4 py-2.5 text-[14px] font-bold disabled:opacity-50 cursor-pointer"
                   >
-                    {creatingHashtag ? 'Creating...' : 'Create Official Hashtag'}
+                    {creatingHashtag ? 'Creating...' : 'Create hashtag'}
                   </button>
                 </form>
-              </section>
+              </GovernancePanel>
 
-              <section className="rounded-2xl border border-[#E7E3DC] bg-white p-4 space-y-2.5">
+              <GovernancePanel title={`Registered hashtags (${hashtagsList.length})`}>
                 {hashtagsList.length === 0 ? (
-                  <p className="py-6 text-center text-xs text-[#77766F]">
-                    No hashtags recorded yet.
-                  </p>
+                  <EmptyState
+                    icon={Shield}
+                    title="No hashtags recorded yet"
+                    description="Create an official hashtag above to feature it in the post composer."
+                  />
                 ) : (
-                  hashtagsList.map((tag) => {
-                    const isEditing = editingHashtagId === tag.id;
-                    return (
-                      <div
-                        key={tag.id}
-                        className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E7E3DC] bg-[#F5F2EC]/50 px-3.5 py-2.5 text-xs"
-                      >
-                        <div className="min-w-0 flex-1 space-y-0.5">
-                          {isEditing ? (
-                            <form
-                              onSubmit={async (e) => {
-                                e.preventDefault();
-                                const cleaned = editingHashtagName.trim().replace(/^#/, '');
-                                if (!cleaned) return;
-                                try {
-                                  const res = await apiClient.updateOfficialHashtag(tag.id, {
-                                    displayName: cleaned,
-                                  });
-                                  setHashtagsList((prev) =>
-                                    prev.map((h) => (h.id === tag.id ? res.hashtag : h))
-                                  );
-                                  setEditingHashtagId(null);
-                                  setFeedback(`Updated hashtag to #${res.hashtag.displayName}.`);
-                                } catch (err) {
-                                  setErrorMsg(
-                                    err instanceof Error ? err.message : 'Failed to rename hashtag.'
-                                  );
-                                }
-                              }}
-                              className="flex items-center gap-2"
-                            >
-                              <input
-                                type="text"
-                                maxLength={60}
-                                value={editingHashtagName}
-                                onChange={(e) => setEditingHashtagName(e.target.value)}
-                                className="rounded-lg border border-[#E7E3DC] bg-white px-2.5 py-1 text-xs"
-                                required
-                              />
-                              <button
-                                type="submit"
-                                className="rounded-lg bg-[#20211F] px-2.5 py-1 text-[11px] font-semibold text-white"
+                  <div className="divide-y divide-[#DDE4DE]">
+                    {hashtagsList.map((tag) => {
+                      const isEditing = editingHashtagId === tag.id;
+                      return (
+                        <div key={tag.id} className="flex flex-wrap items-center justify-between gap-3 py-3 first:pt-1 last:pb-1">
+                          <div className="min-w-0 flex-1">
+                            {isEditing ? (
+                              <form
+                                onSubmit={async (e) => {
+                                  e.preventDefault();
+                                  const cleaned = editingHashtagName.trim().replace(/^#/, '');
+                                  if (!cleaned) return;
+                                  try {
+                                    const res = await apiClient.updateOfficialHashtag(tag.id, {
+                                      displayName: cleaned,
+                                    });
+                                    setHashtagsList((prev) =>
+                                      prev.map((h) => (h.id === tag.id ? res.hashtag : h))
+                                    );
+                                    setEditingHashtagId(null);
+                                    setFeedback(`Updated hashtag to #${res.hashtag.displayName}.`);
+                                  } catch (err) {
+                                    setErrorMsg(
+                                      err instanceof Error ? err.message : 'Failed to rename hashtag.'
+                                    );
+                                  }
+                                }}
+                                className="flex flex-wrap items-center gap-2"
                               >
-                                Save
-                              </button>
+                                <input
+                                  type="text"
+                                  maxLength={60}
+                                  value={editingHashtagName}
+                                  onChange={(e) => setEditingHashtagName(e.target.value)}
+                                  className="rounded-xl border border-[#CFDBD6] bg-white px-3 py-1.5 text-[14px] text-[#103E38] focus:border-[#00564C] focus:outline-none"
+                                  required
+                                />
+                                <button
+                                  type="submit"
+                                  className="sa-primary-btn px-3 py-1.5 text-[12px] font-bold cursor-pointer"
+                                >
+                                  Save
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingHashtagId(null)}
+                                  className="rounded-xl border border-[#CFDBD6] bg-white px-3 py-1.5 text-[12px] font-bold text-[#103E38] cursor-pointer"
+                                >
+                                  Cancel
+                                </button>
+                              </form>
+                            ) : (
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="text-[14px] font-bold text-[#103E38]">#{tag.displayName}</span>
+                                <span className="text-[12px] text-[#5B726E]">slug: {tag.slug}</span>
+                                <StatusBadge label={tag.isOfficial ? 'Official' : 'Custom'} tone={tag.isOfficial ? 'lilac' : 'neutral'} />
+                                <StatusBadge
+                                  label={tag.status}
+                                  tone={tag.status === 'ACTIVE' ? 'mint' : tag.status === 'INACTIVE' ? 'sun' : 'neutral'}
+                                />
+                                <span className="text-[12px] font-semibold text-[#5B726E]">{tag.usageCount ?? 0} posts</span>
+                              </div>
+                            )}
+                          </div>
+
+                          {!isEditing && (
+                            <div className="flex flex-wrap items-center gap-1.5">
                               <button
                                 type="button"
-                                onClick={() => setEditingHashtagId(null)}
-                                className="rounded-lg border border-[#E7E3DC] bg-white px-2.5 py-1 text-[11px]"
+                                onClick={() => {
+                                  setEditingHashtagId(tag.id);
+                                  setEditingHashtagName(tag.displayName);
+                                }}
+                                className="rounded-xl border border-[#CFDBD6] bg-white px-3 py-1.5 text-[12px] font-bold text-[#103E38] hover:bg-[#E1FAEC] transition cursor-pointer"
                               >
-                                Cancel
+                                Edit Name
                               </button>
-                            </form>
-                          ) : (
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="font-bold text-[#20211F]">#{tag.displayName}</span>
-                              <span className="text-[11px] text-[#77766F]">slug: {tag.slug}</span>
-                              <span
-                                className={cn(
-                                  'rounded-full px-2 py-0.5 text-[10px] font-semibold',
-                                  tag.isOfficial
-                                    ? 'bg-[#EEF2FF] text-[#4338CA]'
-                                    : 'bg-slate-100 text-slate-600'
-                                )}
-                              >
-                                {tag.isOfficial ? 'Official' : 'Custom'}
-                              </span>
-                              <span
-                                className={cn(
-                                  'rounded-full px-2 py-0.5 text-[10px] font-semibold',
-                                  tag.status === 'ACTIVE'
-                                    ? 'bg-emerald-50 text-emerald-700'
-                                    : tag.status === 'INACTIVE'
-                                      ? 'bg-amber-50 text-amber-700'
-                                      : 'bg-slate-100 text-slate-600'
-                                )}
-                              >
-                                {tag.status}
-                              </span>
-                              <span className="text-[11px] text-[#55544E]">
-                                {tag.usageCount ?? 0} posts
-                              </span>
+                              {tag.status !== 'ACTIVE' && (
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    try {
+                                      const res = await apiClient.updateOfficialHashtag(tag.id, {
+                                        status: 'ACTIVE',
+                                      });
+                                      setHashtagsList((prev) =>
+                                        prev.map((h) => (h.id === tag.id ? res.hashtag : h))
+                                      );
+                                      setFeedback(`Activated #${res.hashtag.displayName}.`);
+                                    } catch (err) {
+                                      setErrorMsg(
+                                        err instanceof Error ? err.message : 'Failed to activate hashtag.'
+                                      );
+                                    }
+                                  }}
+                                  className="rounded-xl border border-[#54BC7F] bg-[#83EBAA] px-3 py-1.5 text-[12px] font-bold text-[#00564C] hover:brightness-95 transition cursor-pointer"
+                                >
+                                  Activate
+                                </button>
+                              )}
+                              {tag.status === 'ACTIVE' && (
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    try {
+                                      const res = await apiClient.updateOfficialHashtag(tag.id, {
+                                        status: 'INACTIVE',
+                                      });
+                                      setHashtagsList((prev) =>
+                                        prev.map((h) => (h.id === tag.id ? res.hashtag : h))
+                                      );
+                                      setFeedback(`Deactivated #${res.hashtag.displayName}.`);
+                                    } catch (err) {
+                                      setErrorMsg(
+                                        err instanceof Error ? err.message : 'Failed to deactivate hashtag.'
+                                      );
+                                    }
+                                  }}
+                                  className="rounded-xl border border-[#E5D352] bg-[#FFFF9C] px-3 py-1.5 text-[12px] font-bold text-[#5C4900] hover:brightness-95 transition cursor-pointer"
+                                >
+                                  Deactivate
+                                </button>
+                              )}
+                              {tag.status !== 'ARCHIVED' && (
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    try {
+                                      const res = await apiClient.updateOfficialHashtag(tag.id, {
+                                        status: 'ARCHIVED',
+                                      });
+                                      setHashtagsList((prev) =>
+                                        prev.map((h) => (h.id === tag.id ? res.hashtag : h))
+                                      );
+                                      setFeedback(`Archived #${res.hashtag.displayName}.`);
+                                    } catch (err) {
+                                      setErrorMsg(
+                                        err instanceof Error ? err.message : 'Failed to archive hashtag.'
+                                      );
+                                    }
+                                  }}
+                                  className="rounded-xl border border-[#CFDBD6] bg-[#F4F7F5] px-3 py-1.5 text-[12px] font-bold text-[#5B726E] hover:bg-white transition cursor-pointer"
+                                >
+                                  Archive
+                                </button>
+                              )}
                             </div>
                           )}
                         </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </GovernancePanel>
+            </div>
+          )}
 
-                        {!isEditing && (
-                          <div className="flex flex-wrap items-center gap-1.5">
+          {/* 8. STUDENT ENFORCEMENT RECORDS */}
+          {activeModule === 'pink-slips' && (
+            <div className="space-y-5">
+              <SectionHeader
+                title="Enforcement records"
+                subtitle="Warnings, pink slips, restrictions, and account suspensions."
+              />
+              <StudentEnforcementSection
+                onSuspendTarget={setSuspendTarget}
+                onReverseSlip={setReverseSlipTarget}
+              />
+            </div>
+          )}
+
+          {/* 9. APPEALS */}
+          {activeModule === 'appeals' && (
+            <div className="space-y-5">
+              <SectionHeader
+                title="Appeals"
+                subtitle="Review student suspension appeals and restore eligible accounts."
+              />
+              <GovernancePanel title={`Submitted appeals (${appeals.length})`}>
+                {appeals.length === 0 ? (
+                  <EmptyState
+                    icon={ShieldAlert}
+                    title="No appeals submitted"
+                    description="Student suspension appeals will appear here for Super Admin review."
+                  />
+                ) : (
+                  <div className="divide-y divide-[#DDE4DE]">
+                    {appeals.map((ap) => (
+                      <div key={ap.id} className="py-3.5 first:pt-1 last:pb-1 space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[14px] font-bold text-[#103E38]">{ap.userName}</span>
+                          <div className="flex items-center gap-2">
+                            <span className="text-[12px] text-[#5B726E]">{formatLocalDateTime(ap.createdAt)}</span>
+                            <StatusBadge
+                              label={ap.status}
+                              tone={ap.status === 'Pending' ? 'sun' : ap.status === 'Approved' ? 'mint' : 'rose'}
+                            />
+                          </div>
+                        </div>
+                        <p className="text-[13px] text-[#5B726E] leading-relaxed">{ap.reason}</p>
+                        {ap.status === 'Pending' && (
+                          <div className="flex flex-wrap gap-2 pt-1">
                             <button
                               type="button"
-                              onClick={() => {
-                                setEditingHashtagId(tag.id);
-                                setEditingHashtagName(tag.displayName);
-                              }}
-                              className="rounded-lg border border-[#E7E3DC] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#20211F] hover:bg-slate-50"
+                              onClick={() => onResolveAppeal(ap.id, 'Approved')}
+                              className="sa-primary-btn px-3.5 py-2 text-[13px] font-bold cursor-pointer"
                             >
-                              Edit Name
+                              Approve & Restore
                             </button>
-                            {tag.status !== 'ACTIVE' && (
-                              <button
-                                type="button"
-                                onClick={async () => {
-                                  try {
-                                    const res = await apiClient.updateOfficialHashtag(tag.id, {
-                                      status: 'ACTIVE',
-                                    });
-                                    setHashtagsList((prev) =>
-                                      prev.map((h) => (h.id === tag.id ? res.hashtag : h))
-                                    );
-                                    setFeedback(`Activated #${res.hashtag.displayName}.`);
-                                  } catch (err) {
-                                    setErrorMsg(
-                                      err instanceof Error ? err.message : 'Failed to activate hashtag.'
-                                    );
-                                  }
-                                }}
-                                className="rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-700"
-                              >
-                                Activate
-                              </button>
-                            )}
-                            {tag.status === 'ACTIVE' && (
-                              <button
-                                type="button"
-                                onClick={async () => {
-                                  try {
-                                    const res = await apiClient.updateOfficialHashtag(tag.id, {
-                                      status: 'INACTIVE',
-                                    });
-                                    setHashtagsList((prev) =>
-                                      prev.map((h) => (h.id === tag.id ? res.hashtag : h))
-                                    );
-                                    setFeedback(`Deactivated #${res.hashtag.displayName}.`);
-                                  } catch (err) {
-                                    setErrorMsg(
-                                      err instanceof Error ? err.message : 'Failed to deactivate hashtag.'
-                                    );
-                                  }
-                                }}
-                                className="rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-800 hover:bg-amber-100"
-                              >
-                                Deactivate
-                              </button>
-                            )}
-                            {tag.status !== 'ARCHIVED' && (
-                              <button
-                                type="button"
-                                onClick={async () => {
-                                  try {
-                                    const res = await apiClient.updateOfficialHashtag(tag.id, {
-                                      status: 'ARCHIVED',
-                                    });
-                                    setHashtagsList((prev) =>
-                                      prev.map((h) => (h.id === tag.id ? res.hashtag : h))
-                                    );
-                                    setFeedback(`Archived #${res.hashtag.displayName}.`);
-                                  } catch (err) {
-                                    setErrorMsg(
-                                      err instanceof Error ? err.message : 'Failed to archive hashtag.'
-                                    );
-                                  }
-                                }}
-                                className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-50"
-                              >
-                                Archive
-                              </button>
-                            )}
+                            <button
+                              type="button"
+                              onClick={() => onResolveAppeal(ap.id, 'Rejected')}
+                              className="rounded-xl border border-[#F4A6BE] bg-[#FFD0DF]/60 px-3.5 py-2 text-[13px] font-bold text-[#7D1D34] hover:bg-[#FFD0DF] transition cursor-pointer"
+                            >
+                              Reject
+                            </button>
                           </div>
                         )}
                       </div>
-                    );
-                  })
+                    ))}
+                  </div>
                 )}
-              </section>
+              </GovernancePanel>
             </div>
           )}
 
-          {/* 5. STUDENT ENFORCEMENT RECORDS */}
-          {activeModule === 'pink-slips' && (
-            <StudentEnforcementSection
-              onSuspendTarget={setSuspendTarget}
-              onReverseSlip={setReverseSlipTarget}
-            />
-          )}
-
-          {/* 6. APPEALS */}
-          {activeModule === 'appeals' && (
-            <div className="space-y-3">
-              <h1 className="font-display text-lg font-bold text-[#20211F]">Appeals</h1>
-              {appeals.length === 0 ? (
-                <div className="rounded-2xl border border-[#E7E3DC] bg-white p-8 text-center text-xs text-[#77766F]">
-                  No appeals submitted.
-                </div>
-              ) : (
-                appeals.map((ap) => (
-                  <div key={ap.id} className="rounded-2xl border border-[#E7E3DC] bg-white p-4 space-y-2">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="font-bold">{ap.userName}</span>
-                      <span className="text-[#77766F]">{ap.createdAt} • {ap.status}</span>
-                    </div>
-                    <p className="text-xs text-[#55544E]">{ap.reason}</p>
-                    {ap.status === 'Pending' && (
-                      <div className="flex gap-2">
-                        <button
-                          type="button"
-                          onClick={() => onResolveAppeal(ap.id, 'Approved')}
-                          className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white"
-                        >
-                          Approve & Restore
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onResolveAppeal(ap.id, 'Rejected')}
-                          className="rounded-lg border border-[#E7E3DC] px-3 py-1.5 text-xs font-semibold text-rose-600"
-                        >
-                          Reject
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                ))
-              )}
-            </div>
-          )}
-
-          {/* 7. DISPLAY NAME REQUESTS */}
+          {/* 10. DISPLAY NAME REQUESTS */}
           {activeModule === 'name-requests' && (
-            <div className="space-y-3">
-              <div>
-                <h1 className="font-display text-lg font-bold text-[#20211F]">Display Name Change Requests</h1>
-                <p className="text-xs text-[#77766F]">
-                  Requests submitted by students after exhausting their 3 free display-name changes.
-                </p>
-              </div>
-              {nameRequests.length === 0 ? (
-                <div className="rounded-2xl border border-[#E7E3DC] bg-white p-8 text-center text-xs text-[#77766F]">
-                  No display name requests pending.
-                </div>
-              ) : (
-                nameRequests.map((req) => (
-                  <div key={req.id} className="rounded-2xl border border-[#E7E3DC] bg-white p-4 space-y-2 text-xs">
-                    <div className="flex items-center justify-between">
-                      <span className="font-bold">
-                        {req.previousName} → {req.requestedName}
-                      </span>
-                      <span className="rounded-full bg-[#EDF1EE] px-2.5 py-0.5 text-[10px] font-bold text-[#526457]">
-                        {req.status}
-                      </span>
-                    </div>
-                    <p className="text-[#55544E]">Reason: {req.reason}</p>
-                    <p className="text-[11px] text-[#77766F]">
-                      {req.userHandle || req.userId} • {req.registrationNumber || 'Student'}
-                    </p>
-                    {req.status === 'PENDING' && (
-                      <div className="flex gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setNameReviewTarget({ req, decision: 'APPROVED' })}
-                          className="rounded-lg bg-[#526457] px-3 py-1.5 text-xs font-semibold text-white"
-                        >
-                          Approve
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setNameReviewTarget({ req, decision: 'REJECTED' })}
-                          className="rounded-lg border border-rose-200 px-3 py-1.5 text-xs font-semibold text-rose-700"
-                        >
-                          Reject
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                ))
-              )}
-            </div>
-          )}
-
-          {/* 8. AUDIT LOGS */}
-          {activeModule === 'audit' && (
-            <div className="space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h1 className="font-display text-lg font-bold text-[#20211F]">Audit Logs</h1>
-                <LabelInput
-                  size="sm"
-                  label="Filter Logs"
-                  value={auditFilter}
-                  onChange={setAuditFilter}
-                  background="#F3F1EC"
-                  className="w-64"
-                />
-              </div>
-              <div className="space-y-2">
-                {filteredLogs.map((log) => (
-                  <div
-                    key={log.id}
-                    className="rounded-2xl border border-[#E7E3DC] bg-white p-4 flex items-start justify-between gap-3"
-                  >
-                    <div>
-                      <span className="rounded bg-[#EDF1EE] px-2 py-0.5 font-mono text-[10px] font-bold text-[#526457]">
-                        {log.action}
-                      </span>
-                      <p className="mt-1.5 text-xs font-medium text-[#20211F]">{log.details}</p>
-                      <p className="mt-0.5 text-[11px] text-[#77766F]">
-                        Actor: {log.adminName || 'Deleted User'} • Target: {log.targetOwnerName || log.targetId}
-                        {log.reporterName ? ` • Reported by: ${log.reporterName}` : ''}
-                      </p>
-                    </div>
-                    <span className="text-[11px] text-[#77766F] shrink-0">{log.timestamp}</span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {/* 9. GOVERNANCE SETTINGS */}
-          {activeModule === 'settings' && (
-            <form onSubmit={handleSaveSettings} className="rounded-2xl border border-[#E7E3DC] bg-white p-5 space-y-4">
-              <div>
-                <h1 className="font-display text-lg font-bold text-[#20211F]">Governance Settings</h1>
-                <p className="text-xs text-[#77766F]">
-                  Platform-wide security and moderation policy controls.
-                </p>
-              </div>
-              <div className="space-y-3 text-xs">
-                <label className="flex items-center justify-between gap-4 rounded-xl border border-[#E7E3DC] p-3">
-                  <span>Free display name changes before Admin review</span>
-                  <input
-                    type="number"
-                    min={1}
-                    max={10}
-                    value={Number(govSettings.freeDisplayNameChanges ?? 3)}
-                    onChange={(e) =>
-                      setGovSettings((s) => ({ ...s, freeDisplayNameChanges: Number(e.target.value) }))
-                    }
-                    className="w-20 rounded-lg border border-[#E7E3DC] px-2.5 py-1 text-xs"
+            <div className="space-y-5">
+              <SectionHeader
+                title="Display name requests"
+                subtitle="Requests submitted by students after using their free display-name changes."
+              />
+              <GovernancePanel title={`Requests (${nameRequests.length})`}>
+                {nameRequests.length === 0 ? (
+                  <EmptyState
+                    icon={Users}
+                    title="No display name requests"
+                    description="Students who exceed their free name changes will submit requests here."
                   />
-                </label>
-                {[
-                  { key: 'requireReasonForModeration', label: 'Require reason for moderation and suspension actions' },
-                  { key: 'notifyAdminsOnNewReport', label: 'Notify Admins on new reports' },
-                  { key: 'notifySuperAdminsOnNewReport', label: 'Notify Super Admins on new reports' },
-                  { key: 'dictionaryAutoHoldOnly', label: 'Dictionary matches hold for human review only (never auto-suspend)' },
-                ].map((item) => (
-                  <label key={item.key} className="flex items-center justify-between gap-4 rounded-xl border border-[#E7E3DC] p-3">
-                    <span>{item.label}</span>
-                    <input
-                      type="checkbox"
-                      checked={Boolean(govSettings[item.key])}
-                      onChange={(e) => setGovSettings((s) => ({ ...s, [item.key]: e.target.checked }))}
+                ) : (
+                  <div className="divide-y divide-[#DDE4DE]">
+                    {nameRequests.map((req) => (
+                      <div key={req.id} className="py-3.5 first:pt-1 last:pb-1 space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[14px] font-bold text-[#103E38]">
+                            {req.previousName} → {req.requestedName}
+                          </span>
+                          <StatusBadge
+                            label={req.status}
+                            tone={req.status === 'PENDING' ? 'sun' : req.status === 'APPROVED' ? 'mint' : 'rose'}
+                          />
+                        </div>
+                        <p className="text-[13px] text-[#5B726E]">Reason: {req.reason}</p>
+                        <p className="text-[12px] text-[#5B726E]">
+                          {req.userHandle || req.userId} • {req.registrationNumber || 'Student'}
+                        </p>
+                        {req.status === 'PENDING' && (
+                          <div className="flex flex-wrap gap-2 pt-1">
+                            <button
+                              type="button"
+                              onClick={() => setNameReviewTarget({ req, decision: 'APPROVED' })}
+                              className="sa-primary-btn px-3.5 py-2 text-[13px] font-bold cursor-pointer"
+                            >
+                              Approve
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setNameReviewTarget({ req, decision: 'REJECTED' })}
+                              className="rounded-xl border border-[#F4A6BE] bg-[#FFD0DF]/60 px-3.5 py-2 text-[13px] font-bold text-[#7D1D34] hover:bg-[#FFD0DF] transition cursor-pointer"
+                            >
+                              Reject
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </GovernancePanel>
+            </div>
+          )}
+
+          {/* 11. AUDIT LOGS */}
+          {activeModule === 'audit' && (
+            <div className="space-y-5">
+              <SectionHeader
+                title="Audit logs"
+                subtitle="Human-readable governance history. Select any event to inspect its raw action details."
+                action={
+                  <div className="w-full sm:w-64">
+                    <LabelInput
+                      size="sm"
+                      label="Filter Logs"
+                      value={auditFilter}
+                      onChange={setAuditFilter}
+                      background="#FFFFFF"
                     />
-                  </label>
-                ))}
-              </div>
-              <button
-                type="submit"
-                className="rounded-xl bg-[#20211F] px-4 py-2 text-xs font-semibold text-white hover:bg-black"
-              >
-                Save Governance Settings
-              </button>
+                  </div>
+                }
+              />
+              <GovernancePanel title={`Recorded events (${filteredLogs.length})`}>
+                <ActivityTimeline
+                  items={filteredLogs.map(mapAuditLogToActivity)}
+                  onInspect={(entry) => {
+                    const found = filteredLogs.find((l) => l.id === entry.id);
+                    if (found) setSelectedActivity(found);
+                  }}
+                />
+              </GovernancePanel>
+            </div>
+          )}
+
+          {/* 12. GOVERNANCE SETTINGS */}
+          {activeModule === 'settings' && (
+            <form onSubmit={handleSaveSettings} className="space-y-5">
+              <SectionHeader
+                title="Governance settings"
+                subtitle="Platform-wide security and moderation policy controls."
+                action={
+                  <div className="flex items-center gap-3">
+                    {settingsDirty && <StatusBadge label="Unsaved changes" tone="sun" />}
+                    <button
+                      type="submit"
+                      className="sa-primary-btn px-4 py-2.5 text-[14px] font-bold cursor-pointer"
+                    >
+                      Save settings
+                    </button>
+                  </div>
+                }
+              />
+
+              <GovernancePanel title="Policy rules">
+                <div className="space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[#D3DED8] bg-[#F8F8F2] p-4">
+                    <div>
+                      <p className="text-[14px] font-bold text-[#103E38]">Free display name changes before Admin review</p>
+                      <p className="text-[13px] text-[#5B726E]">Students can update their display name up to this limit without approval.</p>
+                    </div>
+                    <input
+                      type="number"
+                      min={1}
+                      max={10}
+                      value={Number(govSettings.freeDisplayNameChanges ?? 3)}
+                      onChange={(e) => {
+                        setSettingsDirty(true);
+                        setGovSettings((s) => ({ ...s, freeDisplayNameChanges: Number(e.target.value) }));
+                      }}
+                      className="w-20 rounded-xl border border-[#CFDBD6] bg-white px-3 py-2 text-[14px] font-bold text-[#103E38] focus:border-[#00564C] focus:outline-none"
+                    />
+                  </div>
+                  {[
+                    {
+                      key: 'requireReasonForModeration',
+                      label: 'Require reason for moderation and suspension actions',
+                      description: 'Enforces a written audit reason before submitting suspensions, overrides, or role changes.',
+                    },
+                    {
+                      key: 'notifyAdminsOnNewReport',
+                      label: 'Notify Admins on new reports',
+                      description: 'Sends real-time alerts to Admin operators when new reports arrive.',
+                    },
+                    {
+                      key: 'notifySuperAdminsOnNewReport',
+                      label: 'Notify Super Admins on new reports',
+                      description: 'Sends real-time alerts to Super Admins for incoming reports.',
+                    },
+                    {
+                      key: 'dictionaryAutoHoldOnly',
+                      label: 'Dictionary matches hold for human review only (never auto-suspend)',
+                      description: 'Keeps keyword matches strictly human-reviewed without automated penalties.',
+                    },
+                  ].map((item) => (
+                    <SettingsToggle
+                      key={item.key}
+                      checked={Boolean(govSettings[item.key])}
+                      label={item.label}
+                      description={item.description}
+                      onChange={(next) => {
+                        setSettingsDirty(true);
+                        setGovSettings((s) => ({ ...s, [item.key]: next }));
+                      }}
+                    />
+                  ))}
+                </div>
+              </GovernancePanel>
             </form>
           )}
         </main>
       </div>
+
+      {/* Assign Community Moderator Modal */}
+      <Modal
+        open={assignModModalOpen}
+        onClose={() => setAssignModModalOpen(false)}
+        title="Assign community moderator"
+        subtitle="Scope a student or moderator to manage chat in one official community."
+      >
+        <form onSubmit={handleAssignCommunityMod} className="space-y-4 text-[13px]">
+          <div>
+            <label className="block font-bold text-[#103E38] mb-1.5">Student / Moderator</label>
+            <GlassSelect
+              size="md"
+              className="w-full"
+              value={modAssignUserId}
+              onValueChange={setModAssignUserId}
+              options={[
+                { value: '', label: 'Select user...' },
+                ...students
+                  .filter((s) => s.role !== 'super_admin')
+                  .map((s) => ({
+                    value: s.id,
+                    label: `${s.displayName} (${s.registrationNumber || s.handle})`,
+                  })),
+              ]}
+            />
+          </div>
+          <div>
+            <label className="block font-bold text-[#103E38] mb-1.5">Official Community</label>
+            <GlassSelect
+              size="md"
+              className="w-full"
+              value={modAssignCommunityId}
+              onValueChange={setModAssignCommunityId}
+              options={[
+                { value: '', label: 'Select community...' },
+                ...communities.map((c) => ({ value: c.id, label: c.name })),
+              ]}
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setAssignModModalOpen(false)}
+              className="rounded-xl border border-[#CFDBD6] bg-white px-4 py-2 font-bold text-[#103E38] cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="sa-primary-btn px-4 py-2 font-bold cursor-pointer"
+            >
+              Assign moderator
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Activity Details Modal */}
+      <Modal
+        open={Boolean(selectedActivity)}
+        onClose={() => setSelectedActivity(null)}
+        title={selectedActivity ? humanizeActionLabel(selectedActivity.action) : 'Audit event'}
+        subtitle="Verified governance audit record."
+      >
+        {selectedActivity && (
+          <div className="space-y-3 text-[13px]">
+            <div className="rounded-xl border border-[#D3DED8] bg-[#F8F8F2] p-3.5 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-[#5B726E]">Event type</span>
+                <code className="rounded-md border border-[#D3DED8] bg-white px-2 py-0.5 font-mono text-[11px] font-bold text-[#00564C]">
+                  {selectedActivity.action}
+                </code>
+              </div>
+              <p className="text-[#103E38] font-medium leading-relaxed">{selectedActivity.details}</p>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-[12px]">
+              <div className="rounded-xl border border-[#E6ECE9] bg-white p-3">
+                <p className="font-bold uppercase tracking-wider text-[#5B726E] text-[10px]">Actor</p>
+                <p className="mt-0.5 font-bold text-[#103E38]">{selectedActivity.adminName || 'Deleted User'}</p>
+              </div>
+              <div className="rounded-xl border border-[#E6ECE9] bg-white p-3">
+                <p className="font-bold uppercase tracking-wider text-[#5B726E] text-[10px]">Target</p>
+                <p className="mt-0.5 font-bold text-[#103E38] break-all">
+                  {selectedActivity.targetOwnerName || selectedActivity.targetId}
+                </p>
+              </div>
+              <div className="rounded-xl border border-[#E6ECE9] bg-white p-3 sm:col-span-2">
+                <p className="font-bold uppercase tracking-wider text-[#5B726E] text-[10px]">Timestamp</p>
+                <p className="mt-0.5 font-semibold text-[#103E38]">{formatLocalDateTime(selectedActivity.timestamp)}</p>
+              </div>
+            </div>
+            <div className="flex justify-end pt-1">
+              <button
+                type="button"
+                onClick={() => setSelectedActivity(null)}
+                className="sa-primary-btn px-4 py-2 text-[13px] font-bold cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        )}
+      </Modal>
 
       {/* Role Change Modal */}
       <Modal
@@ -1843,9 +1928,9 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
         subtitle="Super Admin authorization required. All role grants are logged."
       >
         {roleModalUser && (
-          <form onSubmit={handleConfirmRoleChange} className="space-y-3 text-xs">
+          <form onSubmit={handleConfirmRoleChange} className="space-y-3 text-[13px]">
             <div>
-              <label className="block font-semibold mb-1">Target Role</label>
+              <label className="block font-bold text-[#103E38] mb-1">Target Role</label>
               <GlassSelect
                 size="md"
                 className="w-full"
@@ -1878,13 +1963,13 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
               <button
                 type="button"
                 onClick={() => setRoleModalUser(null)}
-                className="rounded-xl border border-[#E7E3DC] px-4 py-2 font-semibold"
+                className="rounded-xl border border-[#CFDBD6] bg-white px-4 py-2 font-bold text-[#103E38] cursor-pointer"
               >
                 Cancel
               </button>
               <button
                 type="submit"
-                className="rounded-xl bg-[#20211F] px-4 py-2 font-semibold text-white"
+                className="sa-primary-btn px-4 py-2 font-bold cursor-pointer"
               >
                 Confirm Role Change
               </button>
@@ -1901,9 +1986,9 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
         subtitle="Exclusive Super Admin action. Mandatory reason is recorded in Audit Log."
       >
         {suspendTarget && (
-          <form onSubmit={handleConfirmSuspend} className="space-y-3 text-xs">
-            <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 flex gap-2 text-amber-950">
-              <ShieldAlert className="h-4 w-4 shrink-0 text-amber-600" />
+          <form onSubmit={handleConfirmSuspend} className="space-y-3 text-[13px]">
+            <div className="rounded-xl border border-[#F4A6BE] bg-[#FFD0DF]/45 p-3 flex gap-2 text-[#7D1D34]">
+              <ShieldAlert className="h-4 w-4 shrink-0 text-[#9B2240]" />
               <span>
                 {suspendTarget.isSuspended ? 'Restore' : 'Suspend'} account{' '}
                 <strong>{suspendTarget.displayName}</strong>?
@@ -1914,7 +1999,7 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
               value={suspendReason}
               onChange={(e) => setSuspendReason(e.target.value)}
               placeholder="Mandatory reason for suspension/restoration..."
-              className="w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] p-3"
+              className="w-full rounded-xl border border-[#CFDBD6] bg-[#F8F8F2] p-3 text-[#103E38] focus:border-[#00564C] focus:bg-white focus:outline-none"
               required
               minLength={3}
             />
@@ -1922,13 +2007,13 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
               <button
                 type="button"
                 onClick={() => setSuspendTarget(null)}
-                className="rounded-xl border border-[#E7E3DC] px-4 py-2 font-semibold"
+                className="rounded-xl border border-[#CFDBD6] bg-white px-4 py-2 font-bold text-[#103E38] cursor-pointer"
               >
                 Cancel
               </button>
               <button
                 type="submit"
-                className="rounded-xl bg-rose-600 px-4 py-2 font-semibold text-white"
+                className="rounded-xl border border-[#7D1D34] bg-[#9B2240] px-4 py-2 font-bold text-white hover:brightness-110 cursor-pointer"
               >
                 Confirm
               </button>
@@ -1958,14 +2043,14 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
                 setErrorMsg(err instanceof Error ? err.message : 'Override failed.');
               }
             }}
-            className="space-y-3 text-xs"
+            className="space-y-3 text-[13px]"
           >
             <textarea
               rows={3}
               value={overrideReason}
               onChange={(e) => setOverrideReason(e.target.value)}
               placeholder="Reason for overriding Admin decision..."
-              className="w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] p-3"
+              className="w-full rounded-xl border border-[#CFDBD6] bg-[#F8F8F2] p-3 text-[#103E38] focus:border-[#00564C] focus:bg-white focus:outline-none"
               required
               minLength={3}
             />
@@ -1973,11 +2058,11 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
               <button
                 type="button"
                 onClick={() => setSelectedReport(null)}
-                className="rounded-xl border border-[#E7E3DC] px-4 py-2 font-semibold"
+                className="rounded-xl border border-[#CFDBD6] bg-white px-4 py-2 font-bold text-[#103E38] cursor-pointer"
               >
                 Cancel
               </button>
-              <button type="submit" className="rounded-xl bg-[#20211F] px-4 py-2 font-semibold text-white">
+              <button type="submit" className="sa-primary-btn px-4 py-2 font-bold cursor-pointer">
                 Override & Resolve
               </button>
             </div>
@@ -1992,21 +2077,25 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
         title="Reverse Pink Slip"
       >
         {reverseSlipTarget && (
-          <form onSubmit={handleConfirmReverseSlip} className="space-y-3 text-xs">
+          <form onSubmit={handleConfirmReverseSlip} className="space-y-3 text-[13px]">
             <textarea
               rows={3}
               value={reverseReason}
               onChange={(e) => setReverseReason(e.target.value)}
               placeholder="Reason for reversing this Pink Slip..."
-              className="w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] p-3"
+              className="w-full rounded-xl border border-[#CFDBD6] bg-[#F8F8F2] p-3 text-[#103E38] focus:border-[#00564C] focus:bg-white focus:outline-none"
               required
               minLength={5}
             />
             <div className="flex justify-end gap-2">
-              <button type="button" onClick={() => setReverseSlipTarget(null)} className="rounded-xl border border-[#E7E3DC] px-4 py-2 font-semibold">
+              <button
+                type="button"
+                onClick={() => setReverseSlipTarget(null)}
+                className="rounded-xl border border-[#CFDBD6] bg-white px-4 py-2 font-bold text-[#103E38] cursor-pointer"
+              >
                 Cancel
               </button>
-              <button type="submit" className="rounded-xl bg-[#20211F] px-4 py-2 font-semibold text-white">
+              <button type="submit" className="sa-primary-btn px-4 py-2 font-bold cursor-pointer">
                 Reverse Slip
               </button>
             </div>
@@ -2021,8 +2110,8 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
         title={`${nameReviewTarget?.decision === 'APPROVED' ? 'Approve' : 'Reject'} Display Name Request`}
       >
         {nameReviewTarget && (
-          <form onSubmit={handleConfirmNameDecision} className="space-y-3 text-xs">
-            <p>
+          <form onSubmit={handleConfirmNameDecision} className="space-y-3 text-[13px]">
+            <p className="text-[#103E38]">
               Change <strong>{nameReviewTarget.req.previousName}</strong> →{' '}
               <strong>{nameReviewTarget.req.requestedName}</strong>
             </p>
@@ -2031,15 +2120,19 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
               value={nameDecisionReason}
               onChange={(e) => setNameDecisionReason(e.target.value)}
               placeholder="Decision reason..."
-              className="w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] p-3"
+              className="w-full rounded-xl border border-[#CFDBD6] bg-[#F8F8F2] p-3 text-[#103E38] focus:border-[#00564C] focus:bg-white focus:outline-none"
               required
               minLength={3}
             />
             <div className="flex justify-end gap-2">
-              <button type="button" onClick={() => setNameReviewTarget(null)} className="rounded-xl border border-[#E7E3DC] px-4 py-2 font-semibold">
+              <button
+                type="button"
+                onClick={() => setNameReviewTarget(null)}
+                className="rounded-xl border border-[#CFDBD6] bg-white px-4 py-2 font-bold text-[#103E38] cursor-pointer"
+              >
                 Cancel
               </button>
-              <button type="submit" className="rounded-xl bg-[#20211F] px-4 py-2 font-semibold text-white">
+              <button type="submit" className="sa-primary-btn px-4 py-2 font-bold cursor-pointer">
                 Confirm
               </button>
             </div>

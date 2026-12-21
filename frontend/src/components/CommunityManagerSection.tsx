@@ -15,18 +15,24 @@ interface CommunityManagerSectionProps {
   communities: Community[];
   students: UserProfile[];
   onCommunitiesChanged?: () => void;
+  variant?: 'default' | 'governance';
+  openCreateSignal?: number;
 }
 
 export const CommunityManagerSection: React.FC<CommunityManagerSectionProps> = ({
   communities,
   students,
   onCommunitiesChanged,
+  variant = 'default',
+  openCreateSignal = 0,
 }) => {
   const [adminCommunities, setAdminCommunities] = useState<Community[]>(communities);
   const [loadingList, setLoadingList] = useState(false);
   const [commBusy, setCommBusy] = useState(false);
   const [commFeedback, setCommFeedback] = useState<string | null>(null);
   const [commError, setCommError] = useState<string | null>(null);
+  const [commSearch, setCommSearch] = useState('');
+  const [createModalOpen, setCreateModalOpen] = useState(false);
   const [editingComm, setEditingComm] = useState<Community | null>(null);
   const [manageMembersComm, setManageMembersComm] = useState<Community | null>(null);
   const [commMembersList, setCommMembersList] = useState<CommunityMember[]>([]);
@@ -114,6 +120,7 @@ export const CommunityManagerSection: React.FC<CommunityManagerSectionProps> = (
       setCLogoUrl('');
       setCCoverUrl('');
       setCommFeedback(`Created community "${res.community.name}".`);
+      setCreateModalOpen(false);
       await refreshAdminCommunities();
     } catch (err) {
       setCommError(err instanceof Error ? err.message : 'Unable to create community.');
@@ -135,29 +142,27 @@ export const CommunityManagerSection: React.FC<CommunityManagerSectionProps> = (
     }
   };
 
+  useEffect(() => {
+    if (variant === 'governance' && openCreateSignal > 0) {
+      setCreateModalOpen(true);
+    }
+  }, [variant, openCreateSignal]);
+
   const displayCommunities = adminCommunities.length > 0 ? adminCommunities : communities;
+  const filteredCommunities =
+    variant === 'governance' && commSearch.trim()
+      ? displayCommunities.filter((c) => {
+          const q = commSearch.trim().toLowerCase();
+          return (
+            c.name.toLowerCase().includes(q) ||
+            c.category.toLowerCase().includes(q) ||
+            (c.description || '').toLowerCase().includes(q)
+          );
+        })
+      : displayCommunities;
 
-  return (
-    <div className="space-y-5">
-      {commError && (
-        <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-700">
-          {commError}
-        </div>
-      )}
-      {commFeedback && (
-        <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-700">
-          {commFeedback}
-        </div>
-      )}
-
-      {/* Create Community Form */}
-      <form
-        onSubmit={handleCreateAdminCommunity}
-        className="rounded-2xl border border-[#E7E3DC] bg-white p-4 sm:p-5 space-y-3"
-      >
-        <h2 className="font-display text-sm font-bold text-[#20211F]">
-          Create Official Community
-        </h2>
+  const createFormBody = (
+    <>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
           <LabelInput
             size="sm"
@@ -267,30 +272,112 @@ export const CommunityManagerSection: React.FC<CommunityManagerSectionProps> = (
           }}
         />
 
-        <div className="flex justify-end">
+        <div className="flex justify-end gap-2">
+          {variant === 'governance' && (
+            <button
+              type="button"
+              onClick={() => setCreateModalOpen(false)}
+              className="rounded-xl border border-[#D3DED8] bg-white px-4 py-2 text-xs font-semibold text-[#103E38] cursor-pointer"
+            >
+              Cancel
+            </button>
+          )}
           <button
             type="submit"
             disabled={commBusy}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-[#3F4E42] px-4 py-2 text-xs font-semibold text-white hover:bg-[#324035] disabled:opacity-50 cursor-pointer"
+            className={
+              variant === 'governance'
+                ? 'sa-primary-btn inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold cursor-pointer disabled:opacity-50'
+                : 'inline-flex items-center gap-1.5 rounded-xl bg-[#3F4E42] px-4 py-2 text-xs font-semibold text-white hover:bg-[#324035] disabled:opacity-50 cursor-pointer'
+            }
           >
             <Plus className="h-3.5 w-3.5" />
             {commBusy ? 'Creating...' : 'Create & Publish Community'}
           </button>
         </div>
-      </form>
+    </>
+  );
+
+  return (
+    <div className="space-y-5">
+      {commError && (
+        <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-700">
+          {commError}
+        </div>
+      )}
+      {commFeedback && (
+        <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-700">
+          {commFeedback}
+        </div>
+      )}
+
+      {variant === 'governance' ? (
+        <>
+          <div className="sa-panel p-5 md:p-6 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-[19px] md:text-[21px] font-bold tracking-[-0.02em] text-[#103E38]">
+                  Official communities ({filteredCommunities.length})
+                </h2>
+                <p className="text-[13px] text-[#5B726E]">
+                  Manage official campus groups, visibility, and membership.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCreateModalOpen(true)}
+                className="sa-primary-btn inline-flex items-center gap-1.5 px-4 py-2.5 text-[14px] font-bold cursor-pointer"
+              >
+                <Plus className="h-4 w-4" />
+                Create community
+              </button>
+            </div>
+            <input
+              type="text"
+              value={commSearch}
+              onChange={(e) => setCommSearch(e.target.value)}
+              placeholder="Search communities by name, category, or description..."
+              aria-label="Search communities"
+              className="w-full rounded-xl border border-[#CFDBD6] bg-white px-4 py-2.5 text-[14px] text-[#103E38] placeholder:text-[#5B726E] focus:outline-none focus:border-[#00564C]"
+            />
+          </div>
+          <Modal
+            open={createModalOpen}
+            onClose={() => setCreateModalOpen(false)}
+            title="Create Official Community"
+            subtitle="Configure category, visibility, guidelines, and visual identity."
+          >
+            <form onSubmit={handleCreateAdminCommunity} className="space-y-3">
+              {createFormBody}
+            </form>
+          </Modal>
+        </>
+      ) : (
+        <form
+          onSubmit={handleCreateAdminCommunity}
+          className="rounded-2xl border border-[#E7E3DC] bg-white p-4 sm:p-5 space-y-3"
+        >
+          <h2 className="font-display text-sm font-bold text-[#20211F]">
+            Create Official Community
+          </h2>
+          {createFormBody}
+        </form>
+      )}
 
       {/* Existing Communities List */}
       <div className="space-y-2.5">
-        {loadingList && displayCommunities.length === 0 ? (
+        {loadingList && filteredCommunities.length === 0 ? (
           <div className="rounded-2xl border border-[#E7E3DC] bg-white p-6 text-center text-xs text-[#77766F]">
             Loading communities...
           </div>
-        ) : displayCommunities.length === 0 ? (
+        ) : filteredCommunities.length === 0 ? (
           <div className="rounded-2xl border border-[#E7E3DC] bg-white p-6 text-center text-xs text-[#77766F]">
-            No communities created yet. Use the form above to create the first official community.
+            {commSearch.trim()
+              ? 'No communities match your search.'
+              : 'No communities created yet. Use Create community to publish the first official community.'}
           </div>
         ) : (
-          displayCommunities.map((c) => (
+          filteredCommunities.map((c) => (
             <div
               key={c.id}
               className="rounded-2xl border border-[#E7E3DC] bg-white p-4 flex flex-wrap items-center justify-between gap-3"

@@ -95,7 +95,7 @@ const InlineTile: React.FC<{
 }> = ({ slot, tilt, visible, reducedMotion = false }) => (
   <span
     aria-hidden="true"
-    className="inline-flex align-middle mx-[0.14em] w-[1.65em] h-[0.95em] rounded-[0.18em] border-[1.5px] border-[#03594E] shadow-[-3px_4px_0_#03594E] overflow-hidden select-none"
+    className="inline-flex align-middle mx-[0.22em] md:mx-[0.14em] w-[1.65em] h-[0.95em] rounded-[0.18em] border-[1.5px] border-[#03594E] shadow-[-3px_4px_0_#03594E] overflow-hidden select-none"
     style={{
       transform: visible || reducedMotion ? `rotate(${tilt}deg) scale(1)` : `rotate(${tilt * 1.4}deg) scale(0.93)`,
       opacity: visible || reducedMotion ? 1 : 0,
@@ -163,17 +163,17 @@ export const CampusInlinePhotos: React.FC<CampusInlinePhotosProps> = ({
     <section
       id="campus"
       aria-label="Campus life highlights"
-      className="dl-anchor relative px-[2vw] pb-10 sm:pb-16"
+      className="dl-anchor relative px-[2vw] pb-10 md:pb-16"
       style={{ backgroundColor: '#82EDA7' }}
     >
-      <div className="mx-auto max-w-[1860px] rounded-b-[28px] sm:rounded-b-[76px] border-b-[1.5px] border-x-[1.5px] border-[#03594E] bg-[#FFFF95] px-4 sm:px-10 md:px-14 pt-8 sm:pt-14 pb-16 sm:pb-28">
-        <h2 className="dl-display mx-auto max-w-[1520px] text-center text-[clamp(2.15rem,6.75vw,134px)] leading-[0.94] tracking-[-0.035em]">
+      <div className="mx-auto max-w-[1860px] rounded-b-[28px] md:rounded-b-[76px] border-b-[1.5px] border-x-[1.5px] border-[#03594E] bg-[#FFFF95] px-5 md:px-10 lg:px-14 pt-6 md:pt-14 pb-12 md:pb-28">
+        <h2 className="dl-display mx-auto max-w-[1520px] text-center text-[clamp(1.75rem,8.4vw,2.55rem)] md:text-[clamp(2.15rem,6.75vw,134px)] leading-[1.1] md:leading-[0.94] tracking-[-0.02em] md:tracking-[-0.035em]">
           <span className="sr-only">
             Find your people. Discover events. Share your thoughts. Live your campus life.
           </span>
 
-          {/* Desktop / Tablet: 7 centered rows */}
-          <span aria-hidden="true" className="hidden sm:block space-y-[0.06em]">
+          {/* Desktop / Tablet (>=768px): 7 centered rows — untouched */}
+          <span aria-hidden="true" className="hidden md:block space-y-[0.06em]">
             <RevealRow reducedMotion={reducedMotion}>
               {(v) => (
                 <>FIND <InlineTile slot="building" tilt={-3} visible={v} reducedMotion={reducedMotion} /> YOUR</>
@@ -208,26 +208,46 @@ export const CampusInlinePhotos: React.FC<CampusInlinePhotosProps> = ({
             </RevealRow>
           </span>
 
-          {/* Phone: phrase-boundary recomposition, every sentence preserved, zero overflow */}
-          <span aria-hidden="true" className="block sm:hidden space-y-1.5 text-[clamp(2rem,9.2vw,2.75rem)] leading-[0.98]">
+          {/* Mobile (<768px): 4 distinct typography groups with balanced line & group rhythm */}
+          <span aria-hidden="true" className="block md:hidden space-y-[22px]">
             <RevealRow reducedMotion={reducedMotion}>
               {(v) => (
-                <>FIND <InlineTile slot="building" tilt={-3} visible={v} reducedMotion={reducedMotion} /> YOUR PEOPLE.</>
+                <span className="flex flex-col items-center gap-[8px]">
+                  <span className="inline-flex items-center justify-center whitespace-nowrap">
+                    FIND <InlineTile slot="building" tilt={-3} visible={v} reducedMotion={reducedMotion} /> YOUR
+                  </span>
+                  <span>PEOPLE.</span>
+                </span>
               )}
             </RevealRow>
             <RevealRow reducedMotion={reducedMotion}>
               {(v) => (
-                <>DISCOVER <InlineTile slot="lights" tilt={2.5} visible={v} reducedMotion={reducedMotion} /> EVENTS.</>
+                <span className="flex flex-col items-center gap-[8px]">
+                  <span className="inline-flex items-center justify-center whitespace-nowrap">
+                    DISCOVER <InlineTile slot="lights" tilt={2.5} visible={v} reducedMotion={reducedMotion} />
+                  </span>
+                  <span>EVENTS.</span>
+                </span>
               )}
             </RevealRow>
             <RevealRow reducedMotion={reducedMotion}>
               {(v) => (
-                <>SHARE <InlineTile slot="chat" tilt={-2.5} visible={v} reducedMotion={reducedMotion} /> YOUR THOUGHTS.</>
+                <span className="flex flex-col items-center gap-[8px]">
+                  <span className="inline-flex items-center justify-center whitespace-nowrap">
+                    SHARE <InlineTile slot="chat" tilt={-2.5} visible={v} reducedMotion={reducedMotion} /> YOUR
+                  </span>
+                  <span>THOUGHTS.</span>
+                </span>
               )}
             </RevealRow>
             <RevealRow reducedMotion={reducedMotion}>
               {(v) => (
-                <>LIVE YOUR CAMPUS LIFE. <InlineTile slot="sunset" tilt={-2.5} visible={v} reducedMotion={reducedMotion} /></>
+                <span className="flex flex-col items-center gap-[8px]">
+                  <span>LIVE YOUR</span>
+                  <span className="inline-flex items-center justify-center whitespace-nowrap">
+                    CAMPUS LIFE. <InlineTile slot="sunset" tilt={-2.5} visible={v} reducedMotion={reducedMotion} />
+                  </span>
+                </span>
               )}
             </RevealRow>
           </span>
