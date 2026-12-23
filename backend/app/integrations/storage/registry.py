@@ -99,10 +99,11 @@ ALLOWED_MEDIA_RULES: dict[str, dict[str, object]] = {
 
 
 def generate_object_key(purpose: str, user_id: str, extension: str) -> str:
+    """Generate an opaque storage key without embedding any user-identifying data."""
+    del user_id  # Retained in signature for caller compatibility; ownership lives in MediaAsset.ownerId.
     safe_purpose = re.sub(r"[^a-z0-9_-]", "", purpose, flags=re.I)
     safe_ext = re.sub(r"[^a-z0-9]", "", extension, flags=re.I).lower()
-    ts = int(datetime.now(timezone.utc).timestamp() * 1000)
-    return f"uploads/{safe_purpose}/{user_id}/{ts}-{uuid.uuid4()}.{safe_ext}"
+    return f"uploads/{safe_purpose}/{uuid.uuid4()}.{safe_ext}"
 
 
 def validate_magic_bytes(data: bytes | None, mime_type: str) -> bool:

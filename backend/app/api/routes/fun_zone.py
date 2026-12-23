@@ -2,13 +2,14 @@ import logging
 
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+import anyio
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
-from app.database.session import get_db
+from app.database.session import get_db, run_short_db_tx
 from app.integrations.realtime.socketio_server import emit_realtime_sync
 from app.middleware.rate_limit import content_write_rate_limiter
 from app.models import (
@@ -32,8 +33,14 @@ from app.services.media_attachments import (
     serialize_media_asset,
     validate_and_claim_media_ids,
 )
+from app.services.post_media_privacy import (
+    fun_zone_asset_read_plan,
+    protect_fun_zone_attachments,
+    protect_fun_zone_image_url,
+    read_media_bytes,
+)
 from app.security.jwt import AuthPayload
-from app.security.rbac import get_current_user
+from app.security.rbac import authenticate_user_in_session, bearer_scheme, get_current_user
 from app.security.sanitize import clean_text, require_text
 
 router = APIRouter(prefix="/api/fun-zone", tags=["Fun Zone"])
@@ -403,14 +410,20 @@ def list_memes(
                 counts[r.type] += 1
             if r.userId == auth.user_id:
                 my_reaction = r.type
+        protected_attachments = protect_fun_zone_attachments(
+            meme_att_map.get(m.id, []), "memes", m.id, m.authorId, bool(m.isAnonymous)
+        )
+        protected_image_url = protect_fun_zone_image_url(
+            m.imageUrl, protected_attachments, m.authorId, bool(m.isAnonymous)
+        )
         items.append(
             {
                 "id": m.id,
                 "isOwn": m.authorId == auth.user_id,
                 "tag": m.tag,
                 "caption": m.caption,
-                "imageUrl": m.imageUrl,
-                "attachments": meme_att_map.get(m.id, []),
+                "imageUrl": protected_image_url,
+                "attachments": protected_attachments,
                 "isAnonymous": m.isAnonymous,
                 "authorLabel": "Anonymous Student"
                 if m.isAnonymous
@@ -455,13 +468,19 @@ def create_meme(
         attach_media_assets(db, claimed_assets, target_type="campus_meme", target_id=meme.id)
     db.commit()
     db.refresh(meme)
+    protected_attachments = protect_fun_zone_attachments(
+        serialized_attachments, "memes", meme.id, meme.authorId, bool(meme.isAnonymous)
+    )
+    protected_image_url = protect_fun_zone_image_url(
+        meme.imageUrl, protected_attachments, meme.authorId, bool(meme.isAnonymous)
+    )
     result = {
         "meme": {
             "id": meme.id,
             "tag": meme.tag,
             "caption": meme.caption,
-            "imageUrl": meme.imageUrl,
-            "attachments": serialized_attachments,
+            "imageUrl": protected_image_url,
+            "attachments": protected_attachments,
             "isAnonymous": meme.isAnonymous,
             "authorLabel": "Anonymous Student" if meme.isAnonymous else meme.author.displayName,
             "reactions": {"laugh": 0, "fire": 0, "skull": 0},
@@ -672,25 +691,31 @@ def list_creative_entries(
         .all()
     )
     creative_att_map = load_attachments_map(db, "creative_entry", [e.id for e in rows])
-    return {
-        "entries": [
+    items = []
+    for e in rows:
+        protected_attachments = protect_fun_zone_attachments(
+            creative_att_map.get(e.id, []), "creative", e.id, e.authorId, bool(e.isAnonymous)
+        )
+        protected_image_url = protect_fun_zone_image_url(
+            e.imageUrl, protected_attachments, e.authorId, bool(e.isAnonymous)
+        )
+        items.append(
             {
                 "id": e.id,
                 "isOwn": e.authorId == auth.user_id,
                 "kind": e.kind,
                 "title": e.title,
                 "content": e.content,
-                "imageUrl": e.imageUrl,
-                "attachments": creative_att_map.get(e.id, []),
+                "imageUrl": protected_image_url,
+                "attachments": protected_attachments,
                 "isAnonymous": e.isAnonymous,
                 "author": None if e.isAnonymous else _public_author(e.author),
                 "likes": len(e.likes),
                 "likedByMe": any(l.userId == auth.user_id for l in e.likes),
                 "createdAt": e.createdAt.isoformat(),
             }
-            for e in rows
-        ]
-    }
+        )
+    return {"entries": items}
 
 
 @router.post("/creative", status_code=status.HTTP_201_CREATED, dependencies=[Depends(content_write_rate_limiter)])
@@ -726,14 +751,20 @@ def create_creative_entry(
         attach_media_assets(db, claimed_assets, target_type="creative_entry", target_id=entry.id)
     db.commit()
     db.refresh(entry)
+    protected_attachments = protect_fun_zone_attachments(
+        serialized_attachments, "creative", entry.id, entry.authorId, bool(entry.isAnonymous)
+    )
+    protected_image_url = protect_fun_zone_image_url(
+        entry.imageUrl, protected_attachments, entry.authorId, bool(entry.isAnonymous)
+    )
     result = {
         "entry": {
             "id": entry.id,
             "kind": entry.kind,
             "title": entry.title,
             "content": entry.content,
-            "imageUrl": entry.imageUrl,
-            "attachments": serialized_attachments,
+            "imageUrl": protected_image_url,
+            "attachments": protected_attachments,
             "isAnonymous": entry.isAnonymous,
             "author": None if entry.isAnonymous else _public_author(entry.author),
             "likes": 0,
@@ -779,3 +810,25 @@ def toggle_creative_like(
 
     total = db.query(CreativeEntryLike).filter(CreativeEntryLike.entryId == entry.id).count()
     return {"liked": liked, "likes": total}
+
+
+@router.get("/{kind}/{item_id}/media/{media_id}/access")
+async def get_fun_zone_media_bytes(
+    kind: Literal["memes", "creative"],
+    item_id: str,
+    media_id: str,
+    request: Request,
+    variant: Literal["original", "feed", "thumb"] = Query(default="original"),
+    creds=Depends(bearer_scheme),
+):
+    def _plan(db: Session):
+        auth = authenticate_user_in_session(request, creds, db)
+        return fun_zone_asset_read_plan(db, auth, kind, item_id, media_id, variant)
+
+    plan = await run_short_db_tx(_plan, app=request.app)
+    data, mime = await read_media_bytes(plan)
+    return Response(
+        content=data,
+        media_type=mime,
+        headers={"Cache-Control": "private, no-store"},
+    )
