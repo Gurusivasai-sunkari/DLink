@@ -162,19 +162,22 @@ export const PostDetailPage: React.FC<PostDetailPageProps> = ({
       )
     );
     try {
-      const processed = item.file.type.startsWith('image/') || /\.(heic|heif)$/i.test(item.file.name)
-        ? await compressImageToWebP(item.file, IMAGE_COMPRESS_PRESETS.reply_image)
-        : item.file;
+      const reusableMediaId = item.mediaId;
+      const processed =
+        reusableMediaId || !(item.file.type.startsWith('image/') || /\.(heic|heif)$/i.test(item.file.name))
+          ? item.file
+          : await compressImageToWebP(item.file, IMAGE_COMPRESS_PRESETS.reply_image);
       if (controller.signal.aborted) return;
 
       if (isBackendConfigured() && authStorage.getToken()) {
         setReplyImages((prev) =>
           prev.map((x) =>
-            x.localId === item.localId ? { ...x, status: 'uploading', progress: 5 } : x
+            x.localId === item.localId ? { ...x, status: 'uploading', progress: reusableMediaId ? 100 : 5 } : x
           )
         );
         const res = await apiClient.uploadFileDirectToR2(processed, 'reply_image', {
           signal: controller.signal,
+          existingMediaId: reusableMediaId,
           onProgress: (pct) => {
             setReplyImages((prev) =>
               prev.map((x) => (x.localId === item.localId ? { ...x, progress: pct } : x))
@@ -219,10 +222,11 @@ export const PostDetailPage: React.FC<PostDetailPageProps> = ({
         return;
       }
       const msg = err instanceof Error ? err.message : 'Upload failed.';
+      const reusableId = err instanceof ApiError && err.mediaReusable ? err.mediaId : undefined;
       setReplyImages((prev) =>
         prev.map((x) =>
           x.localId === item.localId
-            ? { ...x, status: 'error', error: msg, abortController: undefined }
+            ? { ...x, status: 'error', error: msg, mediaId: reusableId, abortController: undefined }
             : x
         )
       );

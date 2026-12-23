@@ -191,8 +191,15 @@ class S3CompatibleStorageProvider(MediaStorageProvider):
                 etag=head.get("ETag"),
                 header_bytes=header_bytes,
             )
-        except ClientError:
-            return None
+        except ClientError as exc:
+            response = exc.response
+            code = str(response.get("Error", {}).get("Code", ""))
+            http_status = response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+            if code in {"NoSuchKey", "NotFound", "404"} or (not code and http_status == 404):
+                return None
+            # Outage/access/configuration failures are not evidence that an object is absent.
+            # Preserve the typed error for the fixed, retryable application 503 handler.
+            raise
 
     def download_bytes(self, object_key: str, max_bytes: int) -> bytes:
         client, bucket, _ = self._client_and_bucket()

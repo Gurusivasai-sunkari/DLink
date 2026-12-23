@@ -291,17 +291,19 @@ def test_admin_login_password_change_and_rbac(client: TestClient, db_session: Se
         == 403
     )
 
-    # Super Admin promotes student1 to MODERATOR & logs audit entry
+    # Super Admin promotes student1 to MODERATOR & logs audit entry (using fresh post-password-change token)
+    relogin_headers = {"Authorization": f"Bearer {relogin.json()['token']}"}
     promote_res = client.patch(
         f"/api/admin/students/{users['student1'].id}/role",
-        headers=super_headers,
+        headers=relogin_headers,
         json={"role": "MODERATOR"},
     )
     assert promote_res.status_code == 200
     assert promote_res.json()["user"]["role"] == "MODERATOR"
 
-    logs = client.get("/api/admin/audit-logs", headers=super_headers)
+    logs = client.get("/api/admin/audit-logs", headers=relogin_headers)
     assert logs.status_code == 200
+    assert client.get("/api/admin/audit-logs", headers=super_headers).status_code == 401
     assert any(log["action"] == "ROLE_UPDATED" for log in logs.json()["logs"])
 
 
@@ -498,6 +500,9 @@ def test_communities_study_events_and_appeals(client: TestClient, db_session: Se
 
     # Appeals workflow (only Super Admin can approve general/suspension appeals)
     super_headers = _auth_header(users["super_admin"])
+    assert client.post("/api/auth/admin/change-password", headers=super_headers, json={
+        "currentPassword": "InitialSuperPass123!", "newPassword": "Isolated-permanent-super-password!",
+    }).status_code == 200
     appeal = client.post(
         "/api/users/appeals",
         headers=s2_headers,

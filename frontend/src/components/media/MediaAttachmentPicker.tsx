@@ -1,7 +1,7 @@
 import { useSessionUploads } from '../../hooks/useSessionUploads';
 import React, { useRef } from 'react';
 import { ImagePlus, Loader2, RotateCcw, X } from 'lucide-react';
-import { apiClient, isBackendConfigured } from '../../services/api';
+import { ApiError, apiClient, isBackendConfigured } from '../../services/api';
 import { authStorage } from '../../features/auth/mockAuth';
 import { compressImageToWebP, IMAGE_COMPRESS_PRESETS } from '../../utils/imageCompress';
 
@@ -67,20 +67,23 @@ export const MediaAttachmentPicker: React.FC<MediaAttachmentPickerProps> = ({
 
     try {
       const preset = IMAGE_COMPRESS_PRESETS[purpose] ?? IMAGE_COMPRESS_PRESETS.post_image;
-      const processed = item.file.type.startsWith('image/') || /\.(heic|heif)$/i.test(item.file.name)
-        ? await compressImageToWebP(item.file, preset)
-        : item.file;
+      const reusableMediaId = item.mediaId;
+      const processed =
+        reusableMediaId || !(item.file.type.startsWith('image/') || /\.(heic|heif)$/i.test(item.file.name))
+          ? item.file
+          : await compressImageToWebP(item.file, preset);
 
       if (controller.signal.aborted) return;
 
       if (isBackendConfigured() && authStorage.getToken()) {
         onChange((prev) =>
           prev.map((x) =>
-            x.localId === item.localId ? { ...x, status: 'uploading', progress: 5 } : x
+            x.localId === item.localId ? { ...x, status: 'uploading', progress: reusableMediaId ? 100 : 5 } : x
           )
         );
         const res = await apiClient.uploadFileDirectToR2(processed, purpose, {
           signal: controller.signal,
+          existingMediaId: reusableMediaId,
           onProgress: (pct) => {
             onChange((prev) =>
               prev.map((x) => (x.localId === item.localId ? { ...x, progress: pct } : x))
@@ -125,10 +128,11 @@ export const MediaAttachmentPicker: React.FC<MediaAttachmentPickerProps> = ({
         return;
       }
       const msg = err instanceof Error ? err.message : 'Upload failed.';
+      const reusableId = err instanceof ApiError && err.mediaReusable ? err.mediaId : undefined;
       onChange((prev) =>
         prev.map((x) =>
           x.localId === item.localId
-            ? { ...x, status: 'error', error: msg, abortController: undefined }
+            ? { ...x, status: 'error', error: msg, mediaId: reusableId, abortController: undefined }
             : x
         )
       );

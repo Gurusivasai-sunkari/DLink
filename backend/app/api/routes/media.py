@@ -40,6 +40,7 @@ from app.security.jwt import AuthPayload
 from app.security.rbac import authenticate_user_in_session, bearer_scheme, get_current_user, require_roles
 from app.services.image_concurrency import image_processing_gate
 from app.services.image_processor import process_image_variants
+from app.services.post_media_privacy import asset_access_path
 from app.services.media_cleanup import (
     queue_cleanup, delete_cleanup_keys, reconcile_cleanup, pending_cleanup_plans, perform_cleanup,
     is_asset_still_referenced,
@@ -469,6 +470,10 @@ def get_media_access_url(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Media asset not found.")
 
     if visibility == "public":
+        opaque_path = asset_access_path(db, asset, auth)
+        if opaque_path:
+            if variant != 'original': opaque_path += '?variant=' + variant
+            return {"url": opaque_path, "expiresInSeconds": None, "expiresAt": None}
         if not asset.publicUrl:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Media URL unavailable.")
         return {"url": asset.publicUrl, "expiresInSeconds": None, "expiresAt": None}

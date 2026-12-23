@@ -1,7 +1,10 @@
 import asyncio
 import json
 import logging
+import random
+import time
 from collections.abc import Callable, Coroutine
+from datetime import datetime, timezone
 from functools import partial
 from typing import Any, TypeVar
 
@@ -11,8 +14,8 @@ import socketio
 from app.core.config import get_settings
 from app.database.session import get_session_factory
 from app.integrations.redis_client import get_async_redis_client, get_async_redis_pubsub_client
-from app.models import Community, CommunityMember, User, UserRole
-from app.security.jwt import decode_auth_token
+from app.models import Community, CommunityMember, User, UserRole, UserSession
+from app.security.jwt import LEEWAY_SECONDS, decode_auth_token
 
 logger = logging.getLogger(__name__)
 
@@ -27,16 +30,40 @@ def _extract_token(environ: dict[str, Any], auth: Any) -> str | None:
     return None
 
 
-def _authenticate_socket_user(user_id: str, fallback_role: str) -> tuple[bool, str]:
-    """Verify live DB user status/onboarding for Socket.IO connect in a dedicated worker session."""
+def _authenticate_socket_user(
+    user_id: str,
+    fallback_role: str,
+    *,
+    token_version: int | None = None,
+    session_id: str | None = None,
+) -> tuple[bool, str]:
+    """Verify live DB user status/onboarding and session revocation for Socket.IO connect."""
     factory = get_session_factory()
     if factory is None:
-        return (True, fallback_role)
+        return (False, fallback_role)
     db = factory()
     try:
         user = db.query(User).filter(User.id == user_id).first()
-        if user is None or user.isSuspended:
+        if user is None or user.isSuspended or (user.role != UserRole.STUDENT and user.mustChangePassword):
             return (False, fallback_role)
+        if get_settings().require_session_claims and (token_version is None or not session_id):
+            return (False, fallback_role)
+        if token_version is not None and token_version != int(getattr(user, "tokenVersion", 0) or 0):
+            return (False, fallback_role)
+        if session_id:
+            sess = (
+                db.query(UserSession.revokedAt, UserSession.expiresAt)
+                .filter(UserSession.id == session_id, UserSession.userId == user.id)
+                .first()
+            )
+            if sess is None or sess[0] is not None:
+                return (False, fallback_role)
+            expires_at = sess[1]
+            if expires_at is not None:
+                if expires_at.tzinfo is None:
+                    expires_at = expires_at.replace(tzinfo=timezone.utc)
+                if expires_at <= datetime.now(timezone.utc):
+                    return (False, fallback_role)
         if user.role == UserRole.STUDENT and not user.onboardingCompleted:
             return (False, user.role.value)
         return (True, user.role.value)
@@ -52,7 +79,7 @@ def _authorize_community_join(user_id: str, community_id: str) -> tuple[bool, st
     db = factory()
     try:
         user = db.query(User).filter(User.id == user_id).first()
-        if user is None or user.isSuspended:
+        if user is None or user.isSuspended or (user.role != UserRole.STUDENT and user.mustChangePassword):
             return (False, None, "Account is inactive or suspended")
         if user.role == UserRole.STUDENT and not user.onboardingCompleted:
             return (False, user.role.value, "Onboarding required")
@@ -137,13 +164,39 @@ def create_socketio_server() -> socketio.AsyncServer:
             payload = decode_auth_token(token)
         except Exception:
             return False
-        allowed, live_role = await anyio.to_thread.run_sync(
-            _authenticate_socket_user, payload.user_id, payload.role.value
-        )
+        try:
+            if payload.token_version is not None or payload.session_id is not None:
+                allowed, live_role = await anyio.to_thread.run_sync(
+                    partial(
+                        _authenticate_socket_user,
+                        payload.user_id,
+                        payload.role.value,
+                        token_version=payload.token_version,
+                        session_id=payload.session_id,
+                    )
+                )
+            else:
+                allowed, live_role = await anyio.to_thread.run_sync(
+                    _authenticate_socket_user,
+                    payload.user_id,
+                    payload.role.value,
+                )
+        except Exception as exc:
+            logger.warning("Socket authorization unavailable (%s)", type(exc).__name__)
+            return False
         if not allowed:
             return False
         try:
-            await sio.save_session(sid, {"user_id": payload.user_id, "role": live_role})
+            await sio.save_session(
+                sid,
+                {
+                    "user_id": payload.user_id,
+                    "role": live_role,
+                    "expires_at": payload.expires_at,
+                    "token_version": payload.token_version,
+                    "session_id": payload.session_id,
+                },
+            )
             await sio.enter_room(sid, f"user:{payload.user_id}")
             await sio.enter_room(sid, "campus:global")
             if live_role in (UserRole.ADMIN.value, UserRole.SUPER_ADMIN.value):
@@ -172,13 +225,20 @@ def create_socketio_server() -> socketio.AsyncServer:
         user_id = session.get("user_id") if session else None
         if not user_id:
             return {"ok": False, "error": "Authentication required"}
+        if session.get("expires_at") is not None and session["expires_at"] + LEEWAY_SECONDS <= time.time():
+            await sio.disconnect(sid)
+            return {"ok": False, "error": "Session expired"}
         clean_id = community_id.strip()
-        allowed, live_role, err = await anyio.to_thread.run_sync(
-            _authorize_community_join, user_id, clean_id
-        )
+        try:
+            allowed, live_role, err = await anyio.to_thread.run_sync(
+                _authorize_community_join, user_id, clean_id
+            )
+        except Exception as exc:
+            logger.warning("Socket room authorization unavailable (%s)", type(exc).__name__)
+            return {"ok": False, "error": "Authorization unavailable"}
         try:
             if live_role:
-                await sio.save_session(sid, {"user_id": user_id, "role": live_role})
+                await sio.save_session(sid, {**session, "user_id": user_id, "role": live_role})
             if not allowed:
                 return {"ok": False, "error": err or "Community membership required"}
             room = f"community:{clean_id}"
@@ -332,42 +392,81 @@ _control_task: asyncio.Task[None] | None = None
 _revalidate_task: asyncio.Task[None] | None = None
 
 
-def _find_revoked_users_and_memberships(
+def _find_revoked_state(
     user_ids: list[str],
     room_pairs: list[tuple[str, str]],
-) -> tuple[list[str], list[tuple[str, str]]]:
-    """Batch-check active socket users for suspension or removed community membership."""
+    socket_sessions: list[tuple[str, str, int | None, str | None]] | None = None,
+) -> tuple[list[str], list[tuple[str, str]], list[str]]:
+    """Batch-check active socket users, sessions, and room memberships in a single DB session."""
     factory = get_session_factory()
     if factory is None or not user_ids:
-        return ([], [])
+        return ([], [], [])
     db = factory()
     try:
-        suspended_rows = (
-            db.query(User.id, User.role)
+        user_rows = (
+            db.query(
+                User.id,
+                User.role,
+                User.tokenVersion,
+                User.isSuspended,
+                User.mustChangePassword,
+                User.onboardingCompleted,
+            )
             .filter(User.id.in_(user_ids))
             .all()
         )
-        role_by_uid = {uid: role for uid, role in suspended_rows}
-        revoked_users = [
-            uid
-            for uid in user_ids
-            if uid not in role_by_uid
-        ]
-        # Also disconnect users marked suspended
-        suspended_ids = {
-            r[0]
-            for r in db.query(User.id)
-            .filter(User.id.in_(user_ids), User.isSuspended.is_(True))
-            .all()
-        }
-        revoked_users = list(set(revoked_users) | suspended_ids)
+        role_by_uid: dict[str, UserRole] = {}
+        tv_by_uid: dict[str, int] = {}
+        revoked_set: set[str] = set()
+        for uid, role, tv, is_suspended, must_change_pw, onboarding_done in user_rows:
+            role_by_uid[uid] = role
+            tv_by_uid[uid] = int(tv or 0)
+            if (
+                is_suspended
+                or (role != UserRole.STUDENT and must_change_pw)
+                or (role == UserRole.STUDENT and not onboarding_done)
+            ):
+                revoked_set.add(uid)
+        for uid in user_ids:
+            if uid not in role_by_uid:
+                revoked_set.add(uid)
 
+        revoked_sids: list[str] = []
+        if socket_sessions:
+            require_claims = get_settings().require_session_claims
+            sid_claims = list({s_claim for _sid, _uid, _tv, s_claim in socket_sessions if s_claim})
+            active_sids: set[tuple[str, str]] = set()
+            if sid_claims:
+                now = datetime.now(timezone.utc)
+                for sess_id, sess_uid, sess_exp in (
+                    db.query(UserSession.id, UserSession.userId, UserSession.expiresAt)
+                    .filter(UserSession.id.in_(sid_claims), UserSession.revokedAt.is_(None))
+                    .all()
+                ):
+                    if sess_exp is not None:
+                        if sess_exp.tzinfo is None:
+                            sess_exp = sess_exp.replace(tzinfo=timezone.utc)
+                        if sess_exp <= now:
+                            continue
+                    active_sids.add((sess_id, sess_uid))
+            for sock_sid, uid, sock_tv, sock_sid_claim in socket_sessions:
+                if uid in revoked_set:
+                    continue
+                if require_claims and (sock_tv is None or not sock_sid_claim):
+                    revoked_sids.append(sock_sid)
+                    continue
+                if sock_tv is not None and sock_tv != tv_by_uid.get(uid, 0):
+                    revoked_set.add(uid)
+                elif sock_sid_claim and (sock_sid_claim, uid) not in active_sids:
+                    revoked_sids.append(sock_sid)
+
+        revoked_users = list(revoked_set)
         revoked_rooms: list[tuple[str, str]] = []
         if room_pairs:
             non_admin_pairs = [
                 (uid, cid)
                 for uid, cid in room_pairs
-                if uid not in revoked_users
+                if uid not in revoked_set
                 and role_by_uid.get(uid) not in (UserRole.ADMIN, UserRole.SUPER_ADMIN)
             ]
             if non_admin_pairs:
@@ -383,9 +482,21 @@ def _find_revoked_users_and_memberships(
                 for uid, cid in non_admin_pairs:
                     if (uid, cid) not in active_members:
                         revoked_rooms.append((uid, cid))
-        return (revoked_users, revoked_rooms)
+        return (revoked_users, revoked_rooms, revoked_sids)
     finally:
         db.close()
+
+
+def _find_revoked_users_and_memberships(
+    user_ids: list[str],
+    room_pairs: list[tuple[str, str]],
+    socket_sessions: list[tuple[str, str, int | None, str | None]] | None = None,
+) -> tuple[list[str], list[tuple[str, str]]]:
+    """Batch-check active socket users for suspension, tokenVersion/session revocation, or removed membership."""
+    revoked_users, revoked_rooms, _revoked_sids = _find_revoked_state(
+        user_ids, room_pairs, socket_sessions
+    )
+    return (revoked_users, revoked_rooms)
 
 
 async def revalidate_local_sockets() -> tuple[int, int]:
@@ -395,6 +506,7 @@ async def revalidate_local_sockets() -> tuple[int, int]:
         return (0, 0)
     user_ids: set[str] = set()
     room_pairs: set[tuple[str, str]] = set()
+    socket_sessions: list[tuple[str, str, int | None, str | None]] = []
     for sid in sids:
         try:
             sess = await sio.get_session(sid)
@@ -403,7 +515,11 @@ async def revalidate_local_sockets() -> tuple[int, int]:
         uid = sess.get("user_id") if sess else None
         if not uid:
             continue
+        if sess.get("expires_at") is not None and sess["expires_at"] + LEEWAY_SECONDS <= time.time():
+            await sio.disconnect(sid)
+            continue
         user_ids.add(uid)
+        socket_sessions.append((sid, uid, sess.get("token_version"), sess.get("session_id")))
         for room in list(sio.manager.get_rooms(sid, "/")):
             if isinstance(room, str) and room.startswith("community:"):
                 room_pairs.add((uid, room[len("community:"):]))
@@ -411,21 +527,25 @@ async def revalidate_local_sockets() -> tuple[int, int]:
     if not user_ids:
         return (0, 0)
 
-    revoked_users, revoked_rooms = await anyio.to_thread.run_sync(
-        _find_revoked_users_and_memberships, list(user_ids), list(room_pairs)
+    revoked_users, revoked_rooms, revoked_sids = await anyio.to_thread.run_sync(
+        _find_revoked_state, list(user_ids), list(room_pairs), socket_sessions
     )
     for uid in revoked_users:
         await _local_revoke_user_sockets(uid)
+    for sock_sid in revoked_sids:
+        await sio.disconnect(sock_sid)
     for uid, cid in revoked_rooms:
         await _local_revoke_user_community_room(uid, cid)
-    return (len(revoked_users), len(revoked_rooms))
+    return (len(revoked_users) + len(revoked_sids), len(revoked_rooms))
 
 
 async def _periodic_revalidation_loop() -> None:
     settings = get_settings()
     interval = max(30, int(settings.auth_revalidate_interval_seconds))
+    max_jitter = min(3.0, interval * 0.1)
     while True:
-        await asyncio.sleep(interval)
+        # Bounded negative jitter staggers background DB checks without extending exposure.
+        await asyncio.sleep(max(1.0, interval - random.uniform(0.0, max_jitter)))
         try:
             await revalidate_local_sockets()
         except asyncio.CancelledError:

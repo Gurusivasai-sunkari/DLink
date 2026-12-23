@@ -1,0 +1,310 @@
+[
+  {
+    "name": "PORT",
+    "category": "C",
+    "type": "int",
+    "sourceLine": 16,
+    "default": 4000
+  },
+  {
+    "name": "ENVIRONMENT",
+    "category": "C",
+    "type": "str",
+    "sourceLine": 17,
+    "default": "development"
+  },
+  {
+    "name": "FRONTEND_URL",
+    "category": "C",
+    "type": "str",
+    "sourceLine": 18,
+    "default": "http://localhost:5173"
+  },
+  {
+    "name": "TRUST_PROXY_HEADERS",
+    "category": "C",
+    "type": "bool",
+    "sourceLine": 19,
+    "default": false
+  },
+  {
+    "name": "TRUSTED_PROXY_HOPS",
+    "category": "C",
+    "type": "int",
+    "sourceLine": 20,
+    "default": 1
+  },
+  {
+    "name": "TRUSTED_PROXY_CIDRS",
+    "category": "C",
+    "type": "str",
+    "sourceLine": 21,
+    "default": ""
+  },
+  {
+    "name": "DATABASE_URL",
+    "category": "B",
+    "type": "str",
+    "sourceLine": 24,
+    "default": "[REDACTED/NOT READ]"
+  },
+  {
+    "name": "DIRECT_URL",
+    "category": "F",
+    "type": "str",
+    "sourceLine": 25,
+    "default": "[REDACTED/NOT READ]"
+  },
+  {
+    "name": "DB_POOL_SIZE",
+    "category": "D",
+    "type": "int",
+    "sourceLine": 26,
+    "default": 5
+  },
+  {
+    "name": "DB_MAX_OVERFLOW",
+    "category": "D",
+    "type": "int",
+    "sourceLine": 27,
+    "default": 10
+  },
+  {
+    "name": "JWT_SECRET",
+    "category": "B",
+    "type": "str",
+    "sourceLine": 30,
+    "default": "[REDACTED/NOT READ]"
+  },
+  {
+    "name": "JWT_EXPIRES_MINUTES",
+    "category": "A",
+    "type": "int",
+    "sourceLine": 31,
+    "default": 1440
+  },
+  {
+    "name": "REQUIRE_SESSION_CLAIMS",
+    "category": "A",
+    "type": "bool",
+    "sourceLine": 34,
+    "default": false
+  },
+  {
+    "name": "GOOGLE_CLIENT_ID",
+    "category": "A",
+    "type": "str",
+    "sourceLine": 37,
+    "default": ""
+  },
+  {
+    "name": "ALLOWED_EMAIL_DOMAIN",
+    "category": "E",
+    "type": "str",
+    "sourceLine": 38,
+    "default": "srmap.edu.in"
+  },
+  {
+    "name": "SUPER_ADMIN_REG_NO",
+    "category": "E",
+    "type": "str",
+    "sourceLine": 41,
+    "default": "DLINK-SUPER-001"
+  },
+  {
+    "name": "SUPER_ADMIN_INITIAL_PASSWORD",
+    "category": "B",
+    "type": "str",
+    "sourceLine": 42,
+    "default": "[REDACTED/NOT READ]"
+  },
+  {
+    "name": "SUPER_ADMIN_EMAIL",
+    "category": "E",
+    "type": "str",
+    "sourceLine": 43,
+    "default": ""
+  },
+  {
+    "name": "MEDIA_STORAGE_PROVIDER",
+    "category": "A",
+    "type": "str",
+    "sourceLine": 46,
+    "default": "none"
+  },
+  {
+    "name": "S3_ENDPOINT_URL",
+    "category": "C",
+    "type": "str",
+    "sourceLine": 47,
+    "default": ""
+  },
+  {
+    "name": "S3_REGION",
+    "category": "C",
+    "type": "str",
+    "sourceLine": 48,
+    "default": "auto"
+  },
+  {
+    "name": "S3_ACCESS_KEY_ID",
+    "category": "B",
+    "type": "str",
+    "sourceLine": 49,
+    "default": "[REDACTED/NOT READ]"
+  },
+  {
+    "name": "S3_SECRET_ACCESS_KEY",
+    "category": "B",
+    "type": "str",
+    "sourceLine": 50,
+    "default": "[REDACTED/NOT READ]"
+  },
+  {
+    "name": "S3_PUBLIC_BUCKET_NAME",
+    "category": "C",
+    "type": "str",
+    "sourceLine": 51,
+    "default": ""
+  },
+  {
+    "name": "S3_PRIVATE_BUCKET_NAME",
+    "category": "C",
+    "type": "str",
+    "sourceLine": 52,
+    "default": ""
+  },
+  {
+    "name": "S3_BUCKET_NAME",
+    "category": "E",
+    "type": "str",
+    "sourceLine": 54,
+    "default": ""
+  },
+  {
+    "name": "S3_PUBLIC_URL",
+    "category": "C",
+    "type": "str",
+    "sourceLine": 55,
+    "default": ""
+  },
+  {
+    "name": "MEDIA_MAX_DAILY_UPLOADS",
+    "category": "D",
+    "type": "int",
+    "sourceLine": 56,
+    "default": 50
+  },
+  {
+    "name": "MEDIA_MAX_USER_BYTES",
+    "category": "D",
+    "type": "int",
+    "sourceLine": 57,
+    "default": 262144000
+  },
+  {
+    "name": "IMAGE_PROCESSING_CONCURRENCY",
+    "category": "D",
+    "type": "int",
+    "sourceLine": 58,
+    "default": 1
+  },
+  {
+    "name": "IMAGE_PROCESSING_MAX_QUEUE",
+    "category": "D",
+    "type": "int",
+    "sourceLine": 59,
+    "default": 2
+  },
+  {
+    "name": "IMAGE_PROCESSING_ACQUIRE_TIMEOUT_SECONDS",
+    "category": "D",
+    "type": "float",
+    "sourceLine": 60,
+    "default": 5.0
+  },
+  {
+    "name": "VIDEO_STREAM_PROVIDER",
+    "category": "E",
+    "type": "str",
+    "sourceLine": 63,
+    "default": "none"
+  },
+  {
+    "name": "VIDEO_STREAM_ENABLED",
+    "category": "E",
+    "type": "bool",
+    "sourceLine": 64,
+    "default": false
+  },
+  {
+    "name": "REDIS_ENABLED",
+    "category": "E",
+    "type": "bool",
+    "sourceLine": 67,
+    "default": false
+  },
+  {
+    "name": "REDIS_URL",
+    "category": "B",
+    "type": "str",
+    "sourceLine": 68,
+    "default": "[REDACTED/NOT READ]"
+  },
+  {
+    "name": "REDIS_KEY_PREFIX",
+    "category": "E",
+    "type": "str",
+    "sourceLine": 69,
+    "default": ""
+  },
+  {
+    "name": "REDIS_CONNECT_TIMEOUT_SECONDS",
+    "category": "D",
+    "type": "float",
+    "sourceLine": 70,
+    "default": 2.0
+  },
+  {
+    "name": "REDIS_OPERATION_TIMEOUT_SECONDS",
+    "category": "D",
+    "type": "float",
+    "sourceLine": 71,
+    "default": 1.5
+  },
+  {
+    "name": "REALTIME_MANAGER",
+    "category": "E",
+    "type": "str",
+    "sourceLine": 72,
+    "default": "memory"
+  },
+  {
+    "name": "RATE_LIMIT_BACKEND",
+    "category": "E",
+    "type": "str",
+    "sourceLine": 73,
+    "default": "memory"
+  },
+  {
+    "name": "MULTI_INSTANCE_MODE",
+    "category": "E",
+    "type": "bool",
+    "sourceLine": 74,
+    "default": false
+  },
+  {
+    "name": "SOCKETIO_MAX_CONNECTIONS",
+    "category": "D",
+    "type": "int",
+    "sourceLine": 75,
+    "default": 0
+  },
+  {
+    "name": "AUTH_REVALIDATE_INTERVAL_SECONDS",
+    "category": "D",
+    "type": "int",
+    "sourceLine": 76,
+    "default": 120
+  }
+]

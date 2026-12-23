@@ -62,6 +62,7 @@ class User(Base):
     strikeCount: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     isSuspended: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     mustChangePassword: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    tokenVersion: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
     onboardingCompleted: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     termsAcceptedVersion: Mapped[str | None] = mapped_column(String(32), nullable=True)
     termsAcceptedAt: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -175,6 +176,8 @@ class Post(Base):
         Enum(ModerationStatus, name="ModerationStatus"), default=ModerationStatus.PUBLISHED, nullable=False
     )
     moderationEvidence: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    clientSubmissionId: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    submissionFingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
     createdAt: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
     updatedAt: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False)
 
@@ -194,6 +197,21 @@ class Post(Base):
         Index("Post_category_moderationStatus_idx", "category", "moderationStatus"),
         Index("Post_authorId_idx", "authorId"),
         Index("Post_authorId_isArchived_idx", "authorId", "isArchived"),
+        UniqueConstraint("authorId", "clientSubmissionId", name="Post_authorId_clientSubmissionId_key"),
+    )
+
+
+class UserSession(Base):
+    __tablename__ = "UserSession"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    userId: Mapped[str] = mapped_column(ForeignKey("User.id", ondelete="CASCADE"), nullable=False)
+    expiresAt: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    revokedAt: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    createdAt: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
+
+    __table_args__ = (
+        Index("UserSession_userId_revokedAt_idx", "userId", "revokedAt"),
     )
 
 
@@ -211,6 +229,7 @@ class Bookmark(Base):
     __table_args__ = (
         UniqueConstraint("userId", "postId", name="Bookmark_userId_postId_key"),
         Index("Bookmark_userId_createdAt_idx", "userId", "createdAt"),
+        Index("Bookmark_postId_idx", "postId"),
     )
 
 
@@ -229,6 +248,7 @@ class PostReaction(Base):
     __table_args__ = (
         UniqueConstraint("postId", "userId", name="PostReaction_postId_userId_key"),
         Index("PostReaction_postId_idx", "postId"),
+        Index("PostReaction_userId_createdAt_idx", "userId", "createdAt"),
     )
 
 
@@ -257,6 +277,7 @@ class Comment(Base):
     __table_args__ = (
         Index("Comment_postId_moderationStatus_createdAt_idx", "postId", "moderationStatus", "createdAt"),
         Index("Comment_parentId_idx", "parentId"),
+        Index("Comment_authorId_createdAt_idx", "authorId", "createdAt"),
     )
 
 

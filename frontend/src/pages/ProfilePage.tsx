@@ -1,4 +1,5 @@
 import { useViewState } from '../hooks/useNavigationState';
+import { useSavedAnchor } from '../hooks/useSavedAnchor';
 import { retainProfilePages } from '../services/profilePagination';
 import { PostRemovalItem } from '../components/PostRemovalItem';
 import { AnimatePresence } from 'framer-motion';
@@ -43,6 +44,15 @@ interface ProfilePageProps {
   onClearViewingStudent: () => void;
   posts: CommunityPost[];
   savedCandidates: CommunityPost[];
+  onEnsureSaved?: () => void;
+  onPauseSaved?: () => void;
+  onRetrySaved?: () => void;
+  savedStatus?: string;
+  savedError?: string;
+  moreSavedError?: string;
+  hasMoreSaved?: boolean;
+  loadingMoreSaved?: boolean;
+  onLoadMoreSaved?: () => void | Promise<void>;
   isBackendAuth?: boolean;
   onUpdateProfile: (next: UserProfile) => void | Promise<boolean>;
   onToggleLike: (postId: string) => void;
@@ -144,6 +154,8 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
   onClearViewingStudent,
   posts,
   savedCandidates,
+  onEnsureSaved, onPauseSaved, onRetrySaved, savedStatus, savedError, moreSavedError,
+  hasMoreSaved, loadingMoreSaved, onLoadMoreSaved,
   isBackendAuth = false,
   onUpdateProfile,
   onToggleLike,
@@ -446,6 +458,12 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
     () => savedCandidates.filter((p) => p.bookmarked && !p.isArchived),
     [savedCandidates]
   );
+  const captureSavedAnchor = useSavedAnchor(savedPosts.map(post => 'post:' + post.id));
+  useEffect(() => {
+    if (!isOwnProfile || tab !== 'saved') return;
+    onEnsureSaved?.();
+    return onPauseSaved;
+  }, [isOwnProfile, tab, onEnsureSaved, onPauseSaved]);
 
   const displayStats: ProfileStats = useMemo(() => {
     if (stats && isBackendAuth) return stats;
@@ -963,14 +981,16 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
 
       {isOwnProfile && tab === 'saved' && (
         <div className="space-y-3">
-          {savedPosts.length === 0 ? (
+          <AnimatePresence initial={false}>
+          {savedPosts.length === 0 && !hasMoreSaved ? (
             <div className="rounded-2xl border border-[#E2DFD7] bg-white p-6 text-center text-xs text-[#71717A]">
-              No saved posts.
+              {savedStatus === 'idle' || savedStatus === 'loading' ? 'Loading saved items...' : savedError || 'No saved posts.'}
+              {savedError && <button type="button" className="mt-2 min-h-10 rounded-lg px-3 font-semibold text-[#69415F] hover:underline" onClick={onRetrySaved}>Try again</button>}
             </div>
           ) : (
             savedPosts.map((post) => (
+              <PostRemovalItem key={post.id} id={post.id} settling={removingPostIds.size > 0}>
               <PostCard
-                key={post.id}
                 post={post}
                 currentUserId={user.id}
                 currentUserDisplayName={user.displayName}
@@ -988,8 +1008,18 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                 onToggleCommentLike={(...args) => { onProfilePost(post); return onToggleCommentLike(...args); }}
                 onReportPost={onReportPost}
               />
+              </PostRemovalItem>
             ))
           )}
+          </AnimatePresence>
+          {moreSavedError && <p role="alert" className="text-center text-xs text-[#9F3A38]">{moreSavedError}</p>}
+          {hasMoreSaved && onLoadMoreSaved && <div className="pt-2 flex justify-center">
+            <button type="button" disabled={loadingMoreSaved}
+              onClick={() => { captureSavedAnchor(); void onLoadMoreSaved(); }}
+              className="rounded-xl border border-[#E2E8F0] bg-white px-5 py-2.5 text-xs font-semibold text-[#0F172A] hover:bg-[#F1F5F9] disabled:opacity-50 transition cursor-pointer">
+              {loadingMoreSaved ? 'Loading more...' : 'Load more posts'}
+            </button>
+          </div>}
         </div>
       )}
 

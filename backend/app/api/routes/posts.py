@@ -1,16 +1,21 @@
 import logging
+import threading
+import uuid
+from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi.responses import JSONResponse, Response
+from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field, field_validator, model_validator, model_validator
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy import and_, case, func, literal, select, union_all
-from sqlalchemy.orm import Session, joinedload, selectinload
+from sqlalchemy.orm import Session, defer, joinedload, load_only, selectinload
 
 from app.core.config import get_settings
-from app.database.session import get_db
+from app.database.session import get_db, run_short_db_tx
 from app.middleware.rate_limit import content_write_rate_limiter, report_rate_limiter
 from app.models import (
     Bookmark,
@@ -57,10 +62,17 @@ from app.recommendations.ranker import (
     feed_ranker,
 )
 from app.security.jwt import AuthPayload
-from app.security.rbac import get_current_user
+from app.security.rbac import get_current_user, authenticate_user_in_session, bearer_scheme
 from app.security.sanitize import clean_name, clean_text, require_text, validate_https_url
 from app.integrations.realtime.socketio_server import emit_realtime_sync
 from app.services.notifications import emit_report_notifications_sync, notify_staff_on_new_report
+from app.services.saved_posts import (
+    bookmark_states, post_visibility_condition, saved_comment_context,
+    saved_reaction_context, select_saved_page,
+)
+from app.services.post_media_privacy import (
+    protect_attachments, protect_legacy_images, asset_read_plan, legacy_read_plan, read_media_bytes,
+)
 
 router = APIRouter(prefix="/api/posts", tags=["Posts"])
 
@@ -126,6 +138,7 @@ class CreatePostRequest(BaseModel):
     mediaIds: list[str] = Field(default_factory=list, max_length=MAX_ATTACHMENTS_PER_ITEM)
     tags: list[str] = Field(default_factory=list, max_length=6)
     pollJson: PollPayload | None = None
+    clientSubmissionId: str | None = Field(default=None, min_length=8, max_length=80)
 
     @field_validator("category")
     @classmethod
@@ -269,23 +282,7 @@ def _can_view_post(db: Session, post: Post, auth: AuthPayload) -> bool:
     if post.communityId is None:
         return True
 
-    comm = post.community or db.query(Community).filter(Community.id == post.communityId).first()
-    if comm is None or not comm.isActive or comm.isArchived:
-        return False
-
-    if post.isSharedToCampus and comm.visibility == "PUBLIC":
-        return True
-
-    membership = (
-        db.query(CommunityMember.id)
-        .filter(
-            CommunityMember.communityId == post.communityId,
-            CommunityMember.userId == auth.user_id,
-            CommunityMember.status == "JOINED",
-        )
-        .first()
-    )
-    return membership is not None
+    return db.query(Post.id).filter(Post.id == post.id, post_visibility_condition(auth)).first() is not None
 
 
 def _assert_can_view_post(db: Session, post: Post, auth: AuthPayload) -> None:
@@ -423,17 +420,82 @@ def _post_load_options():
     )
 
 
+def _post_batch_load_options():
+    """Lightweight eager-load options for batch feed/community endpoints using tuple-projected reactions/comments."""
+    return (
+        joinedload(Post.author).load_only(
+            User.id,
+            User.displayName,
+            User.handle,
+            User.department,
+            User.year,
+            User.avatarId,
+        ),
+        joinedload(Post.community).load_only(Community.id, Community.name),
+        defer(Post.moderationEvidence),
+    )
+
+
+@dataclass(slots=True)
+class _ProjectedComment:
+    id: str
+    postId: str
+    parentId: str | None
+    authorId: str
+    isAnonymous: bool
+    content: str
+    createdAt: datetime
+    author: dict[str, Any] | None
+    moderationStatus: ModerationStatus = ModerationStatus.PUBLISHED
+
+
+def _load_reactions_for_posts(
+    db: Session,
+    post_ids: list[str],
+) -> dict[str, list[dict[str, str]]]:
+    """Batch-load post reactions as plain dicts without ORM object materialization."""
+    if not post_ids:
+        return {}
+    rows = (
+        db.query(PostReaction.postId, PostReaction.userId, PostReaction.type)
+        .filter(PostReaction.postId.in_(post_ids))
+        .all()
+    )
+    out: dict[str, list[dict[str, str]]] = {}
+    for pid, uid, rtype in rows:
+        bucket = out.get(pid)
+        if bucket is None:
+            bucket = []
+            out[pid] = bucket
+        bucket.append({"userId": uid, "type": rtype})
+    return out
+
+
 def _load_comments_for_posts(
     db: Session,
     post_ids: list[str],
     current_user_id: str,
-) -> tuple[dict[str, list[Comment]], dict[str, tuple[int, bool]]]:
-    """Batch-load published comments, replies, authors, and like aggregates in 2 queries."""
+) -> tuple[dict[str, list[_ProjectedComment]], dict[str, tuple[int, bool]]]:
+    """Batch-load published comments, replies, authors, and like aggregates in 2 tuple-projected queries."""
     if not post_ids:
         return {}, {}
     rows = (
-        db.query(Comment)
-        .options(joinedload(Comment.author))
+        db.query(
+            Comment.id,
+            Comment.postId,
+            Comment.parentId,
+            Comment.authorId,
+            Comment.isAnonymous,
+            Comment.content,
+            Comment.createdAt,
+            User.id.label("u_id"),
+            User.displayName.label("u_name"),
+            User.handle.label("u_handle"),
+            User.department.label("u_dept"),
+            User.year.label("u_year"),
+            User.avatarId.label("u_avatar"),
+        )
+        .outerjoin(User, Comment.authorId == User.id)
         .filter(
             Comment.postId.in_(post_ids),
             Comment.moderationStatus == ModerationStatus.PUBLISHED,
@@ -441,11 +503,55 @@ def _load_comments_for_posts(
         .order_by(Comment.createdAt.asc(), Comment.id.asc())
         .all()
     )
-    comments_by_post: dict[str, list[Comment]] = {}
+    comments_by_post: dict[str, list[_ProjectedComment]] = {}
     comment_ids: list[str] = []
-    for c in rows:
-        comments_by_post.setdefault(c.postId, []).append(c)
-        comment_ids.append(c.id)
+    author_cache: dict[str, dict[str, Any]] = {}
+    for (
+        cid,
+        pid,
+        parent_id,
+        author_id,
+        is_anon,
+        content,
+        created_at,
+        u_id,
+        u_name,
+        u_handle,
+        u_dept,
+        u_year,
+        u_avatar,
+    ) in rows:
+        if is_anon or u_id is None:
+            author_dict = None
+        else:
+            author_dict = author_cache.get(u_id)
+            if author_dict is None:
+                author_dict = {
+                    "id": u_id,
+                    "displayName": u_name,
+                    "handle": u_handle,
+                    "department": u_dept,
+                    "year": u_year,
+                    "avatarId": u_avatar,
+                }
+                author_cache[u_id] = author_dict
+        bucket = comments_by_post.get(pid)
+        if bucket is None:
+            bucket = []
+            comments_by_post[pid] = bucket
+        bucket.append(
+            _ProjectedComment(
+                id=cid,
+                postId=pid,
+                parentId=parent_id,
+                authorId=author_id,
+                isAnonymous=bool(is_anon),
+                content=content,
+                createdAt=created_at,
+                author=author_dict,
+            )
+        )
+        comment_ids.append(cid)
 
     likes_map: dict[str, tuple[int, bool]] = {}
     if comment_ids:
@@ -508,8 +614,9 @@ def _serialize_post(
     bookmarked_post_ids: set[str] | None = None,
     poll_counts_map: dict[str, dict[str, int]] | None = None,
     user_poll_votes_map: dict[str, str] | None = None,
-    preloaded_comments: list[Comment] | None = None,
+    preloaded_comments: list[Any] | None = None,
     comment_likes_map: dict[str, tuple[int, bool]] | None = None,
+    preloaded_reactions: list[dict[str, str]] | None = None,
 ) -> dict[str, Any]:
     if preloaded_comments is not None:
         replies_by_parent: dict[str, list[Comment]] = {}
@@ -556,6 +663,32 @@ def _serialize_post(
         if poll_counts_map is not None
         else _build_poll_payload(p, current_user_id)
     )
+    def _comment_author(comment: Any) -> dict[str, Any] | None:
+        if comment.isAnonymous:
+            return None
+        auth_val = comment.author
+        if auth_val is None or isinstance(auth_val, dict):
+            return auth_val
+        return _public_author(auth_val)
+
+    def _serialize_comment(c: Any, include_replies: bool) -> dict[str, Any]:
+        likes_cnt, liked_me = _likes_for(c)
+        out = {
+            "id": c.id,
+            "postId": c.postId,
+            "isAnonymous": c.isAnonymous,
+            "isOwnComment": c.authorId == current_user_id,
+            "author": _comment_author(c),
+            "content": c.content,
+            "likes": likes_cnt,
+            "likedByMe": liked_me,
+            "createdAt": c.createdAt.isoformat(),
+            "attachments": protect_attachments((comment_attachments_map or {}).get(c.id, []), p.id, c.authorId, c.isAnonymous),
+        }
+        if include_replies:
+            out["replies"] = [_serialize_comment(r, False) for r in _replies_for(c)]
+        return out
+
     return {
         "id": p.id,
         "communityId": p.communityId,
@@ -572,42 +705,17 @@ def _serialize_post(
         "author": None if is_anon else _public_author(p.author),
         "title": p.title,
         "content": p.content,
-        "imageUrls": p.imageUrls,
-        "attachments": post_attachments or [],
+        "imageUrls": protect_legacy_images(p.imageUrls, p.id, p.authorId, is_anon),
+        "attachments": protect_attachments(post_attachments or [], p.id, p.authorId, is_anon),
         "tags": p.tags,
         "poll": poll_payload,
         "createdAt": p.createdAt.isoformat(),
-        "reactions": [{"userId": r.userId, "type": r.type} for r in p.reactions],
-        "comments": [
-            {
-                "id": c.id,
-                "postId": c.postId,
-                "isAnonymous": c.isAnonymous,
-                "isOwnComment": c.authorId == current_user_id,
-                "author": None if c.isAnonymous else _public_author(c.author),
-                "content": c.content,
-                "likes": _likes_for(c)[0],
-                "likedByMe": _likes_for(c)[1],
-                "createdAt": c.createdAt.isoformat(),
-                "attachments": (comment_attachments_map or {}).get(c.id, []),
-                "replies": [
-                    {
-                        "id": r.id,
-                        "postId": r.postId,
-                        "isAnonymous": r.isAnonymous,
-                        "isOwnComment": r.authorId == current_user_id,
-                        "author": None if r.isAnonymous else _public_author(r.author),
-                        "content": r.content,
-                        "likes": _likes_for(r)[0],
-                        "likedByMe": _likes_for(r)[1],
-                        "createdAt": r.createdAt.isoformat(),
-                        "attachments": (comment_attachments_map or {}).get(r.id, []),
-                    }
-                    for r in _replies_for(c)
-                ],
-            }
-            for c in top_comments
-        ],
+        "reactions": (
+            preloaded_reactions
+            if preloaded_reactions is not None
+            else [{"userId": r.userId, "type": r.type} for r in p.reactions]
+        ),
+        "comments": [_serialize_comment(c, True) for c in top_comments],
     }
 
 
@@ -653,8 +761,8 @@ def _serialize_new_post(
         "author": None if is_anon else _public_author(author),
         "title": p.title,
         "content": p.content,
-        "imageUrls": p.imageUrls,
-        "attachments": post_attachments or [],
+        "imageUrls": protect_legacy_images(p.imageUrls, p.id, p.authorId, is_anon),
+        "attachments": protect_attachments(post_attachments or [], p.id, p.authorId, is_anon),
         "tags": p.tags,
         "poll": poll,
         "createdAt": p.createdAt.isoformat(),
@@ -776,6 +884,10 @@ def list_official_hashtags(
     }
 
 
+_HEAVY_FEED_SEMAPHORE = threading.BoundedSemaphore(6)
+_HEAVY_FEED_WAIT_SECONDS = 0.75
+
+
 @router.get("")
 def list_posts(
     request: Request,
@@ -792,32 +904,73 @@ def list_posts(
     filter_norm = filter.strip().lower()
     tag_slug = tag.strip().lstrip("#").lower() if tag and tag.strip() else None
 
-    if communityId:
-        comm = db.query(Community).filter(Community.id == communityId).first()
-        if comm is None or ((not comm.isActive or comm.isArchived) and not _is_portal_admin(auth.role)):
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Community not found.")
-        if not _is_portal_admin(auth.role):
-            is_joined = (
-                db.query(CommunityMember.id)
-                .filter(
-                    CommunityMember.communityId == communityId,
-                    CommunityMember.userId == auth.user_id,
-                    CommunityMember.status == "JOINED",
-                )
-                .first()
-                is not None
+    heavy_feed = filter_norm not in {"latest", "opinions", "confessions"}
+    lease = getattr(request.state, "heavy_feed_lease", None)
+    if heavy_feed:
+        if lease is None or not lease.start():
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Feed capacity temporarily saturated; please retry.",
+                headers={"Retry-After": "1", "X-DLink-Error-Code": "FEED_CAPACITY_BUSY"},
             )
-            if not is_joined and comm.visibility == "PRIVATE":
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail="Private community content is restricted to approved members.",
+    try:
+        if communityId:
+            comm = db.query(Community).filter(Community.id == communityId).first()
+            if comm is None or ((not comm.isActive or comm.isArchived) and not _is_portal_admin(auth.role)):
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Community not found.")
+            if not _is_portal_admin(auth.role):
+                is_joined = (
+                    db.query(CommunityMember.id)
+                    .filter(
+                        CommunityMember.communityId == communityId,
+                        CommunityMember.userId == auth.user_id,
+                        CommunityMember.status == "JOINED",
+                    )
+                    .first()
+                    is not None
                 )
-            comm_non_member_public = not is_joined and comm.visibility == "PUBLIC"
+                if not is_joined and comm.visibility == "PRIVATE":
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="Private community content is restricted to approved members.",
+                    )
+                comm_non_member_public = not is_joined and comm.visibility == "PUBLIC"
+            else:
+                comm_non_member_public = False
         else:
             comm_non_member_public = False
-    else:
-        comm_non_member_public = False
+        return _list_posts_inner(
+            db=db,
+            auth=auth,
+            page=page,
+            limit=limit,
+            communityId=communityId,
+            filter_norm=filter_norm,
+            category=category,
+            tag_slug=tag_slug,
+            start=start,
+            comm_non_member_public=comm_non_member_public,
+            request=request,
+        )
+    finally:
+        if heavy_feed and lease is not None:
+            lease.finish()
 
+
+def _list_posts_inner(
+    *,
+    db: Session,
+    auth: AuthPayload,
+    page: int,
+    limit: int,
+    communityId: str | None,
+    filter_norm: str,
+    category: str | None,
+    tag_slug: str | None,
+    start: int,
+    comm_non_member_public: bool,
+    request: Request,
+):
     def _apply_filters(q):
         q = q.filter(Post.moderationStatus == ModerationStatus.PUBLISHED, Post.isArchived.is_(False))
         if communityId:
@@ -898,27 +1051,9 @@ def list_posts(
             .all()
         ]
     else:
-        # Personalized For You feed: bounded candidate projection + engagement/recency/diversity ranking
+        # Personalized For You feed: candidate-first selection + indexed engagement aggregation
         # Exclude the current viewer's own interactions so they cannot boost their own feed items.
-        reaction_counts = (
-            db.query(PostReaction.postId.label("post_id"), func.count(PostReaction.id).label("cnt"))
-            .filter(PostReaction.userId != auth.user_id)
-            .group_by(PostReaction.postId)
-            .subquery()
-        )
-        comment_counts = (
-            db.query(Comment.postId.label("post_id"), func.count(Comment.id).label("cnt"))
-            .filter(Comment.moderationStatus == ModerationStatus.PUBLISHED, Comment.authorId != auth.user_id)
-            .group_by(Comment.postId)
-            .subquery()
-        )
-        bookmark_counts = (
-            db.query(Bookmark.postId.label("post_id"), func.count(Bookmark.id).label("cnt"))
-            .filter(Bookmark.userId != auth.user_id)
-            .group_by(Bookmark.postId)
-            .subquery()
-        )
-        candidates_rows = (
+        base_candidates = (
             _apply_filters(
                 db.query(
                     Post.id,
@@ -930,19 +1065,53 @@ def list_posts(
                     Post.isAnonymous,
                     Post.isSharedToCampus,
                     User.department.label("author_dept"),
-                    func.coalesce(reaction_counts.c.cnt, 0).label("react_cnt"),
-                    func.coalesce(comment_counts.c.cnt, 0).label("comm_cnt"),
-                    func.coalesce(bookmark_counts.c.cnt, 0).label("book_cnt"),
                 )
                 .outerjoin(User, Post.authorId == User.id)
-                .outerjoin(reaction_counts, Post.id == reaction_counts.c.post_id)
-                .outerjoin(comment_counts, Post.id == comment_counts.c.post_id)
-                .outerjoin(bookmark_counts, Post.id == bookmark_counts.c.post_id)
             )
             .order_by(Post.createdAt.desc(), Post.id.desc())
             .limit(200)
             .all()
         )
+        cand_ids = [row.id for row in base_candidates]
+        react_map: dict[str, int] = {}
+        comm_map: dict[str, int] = {}
+        book_map: dict[str, int] = {}
+        if cand_ids:
+            eng_q = union_all(
+                select(
+                    literal("r").label("kind"),
+                    PostReaction.postId.label("post_id"),
+                    func.count(PostReaction.id).label("cnt"),
+                )
+                .where(PostReaction.postId.in_(cand_ids), PostReaction.userId != auth.user_id)
+                .group_by(PostReaction.postId),
+                select(
+                    literal("c").label("kind"),
+                    Comment.postId.label("post_id"),
+                    func.count(Comment.id).label("cnt"),
+                )
+                .where(
+                    Comment.postId.in_(cand_ids),
+                    Comment.moderationStatus == ModerationStatus.PUBLISHED,
+                    Comment.authorId != auth.user_id,
+                )
+                .group_by(Comment.postId),
+                select(
+                    literal("b").label("kind"),
+                    Bookmark.postId.label("post_id"),
+                    func.count(Bookmark.id).label("cnt"),
+                )
+                .where(Bookmark.postId.in_(cand_ids), Bookmark.userId != auth.user_id)
+                .group_by(Bookmark.postId),
+            )
+            for kind, pid, cnt in db.execute(eng_q).all():
+                if kind == "r":
+                    react_map[pid] = int(cnt)
+                elif kind == "c":
+                    comm_map[pid] = int(cnt)
+                else:
+                    book_map[pid] = int(cnt)
+
         current_user = getattr(request.state, "current_user", None)
         if current_user is not None:
             user_interests = list(current_user.interests) if current_user.interests else []
@@ -981,12 +1150,16 @@ def list_posts(
                 tags=list(row.tags or []),
                 community_id=row.communityId,
                 department=None if row.isAnonymous else row.author_dept,
-                engagement_raw=float(row.react_cnt + row.comm_cnt * 2 + row.book_cnt * 1.5),
+                engagement_raw=float(
+                    react_map.get(row.id, 0)
+                    + comm_map.get(row.id, 0) * 2
+                    + book_map.get(row.id, 0) * 1.5
+                ),
                 created_at=row.createdAt,
                 author_id=None if row.isAnonymous else row.authorId,
                 is_shared_to_campus=bool(row.isSharedToCampus),
             )
-            for row in candidates_rows
+            for row in base_candidates
         ]
 
         highlights_out = []
@@ -1264,22 +1437,23 @@ def list_posts(
         ]
 
     if not page_ids and not highlights_out:
-        return {"posts": [], "highlights": [], "page": page, "limit": limit}
+        return JSONResponse(content={"posts": [], "highlights": [], "page": page, "limit": limit})
 
     hydrated = (
-        db.query(Post)
-        .filter(Post.id.in_(page_ids))
-        .options(*_post_load_options())
+        _apply_filters(db.query(Post).filter(Post.id.in_(page_ids)))
+        .options(*_post_batch_load_options())
         .all()
         if page_ids
         else []
     )
     order_map = {pid: idx for idx, pid in enumerate(page_ids)}
     sliced = sorted(hydrated, key=lambda p: order_map[p.id])
+    sliced_ids = [p.id for p in sliced]
 
-    post_att_map = load_attachments_map(db, "post", [p.id for p in sliced])
+    post_att_map = load_attachments_map(db, "post", sliced_ids)
+    reactions_by_post = _load_reactions_for_posts(db, sliced_ids)
     comments_by_post, comment_likes_map = _load_comments_for_posts(
-        db, [p.id for p in sliced], auth.user_id
+        db, sliced_ids, auth.user_id
     )
     bookmarked_ids, poll_counts_map, user_poll_votes_map = load_post_viewer_context(
         db, sliced, auth.user_id
@@ -1294,18 +1468,29 @@ def list_posts(
             user_poll_votes_map=user_poll_votes_map,
             preloaded_comments=comments_by_post.get(p.id, []),
             comment_likes_map=comment_likes_map,
+            preloaded_reactions=reactions_by_post.get(p.id, []),
         )
         for p in sliced
     ]
 
-    return {"posts": sanitized, "highlights": highlights_out, "page": page, "limit": limit}
+    return JSONResponse(
+        content={"posts": sanitized, "highlights": highlights_out, "page": page, "limit": limit}
+    )
 
 
 @router.get("/bookmarks/me")
 def list_my_bookmarks(
+    request: Request,
+    pagination: Literal["cursor"] | None = Query(default=None),
+    limit: int = Query(default=20, ge=1, le=50),
+    cursor: str | None = Query(default=None, max_length=768),
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    if pagination == "cursor":
+        return _saved_bookmarks_page(db, auth, limit, cursor, _saved_revalidation(request, db))
+    if cursor is not None:
+        raise HTTPException(400, "A cursor requires pagination=cursor.")
     rows = (
         db.query(Bookmark)
         .filter(Bookmark.userId == auth.user_id)
@@ -1320,11 +1505,11 @@ def list_my_bookmarks(
                 "title": b.post.title,
                 "content": b.post.content,
                 "category": b.post.category,
-                "isAnonymous": b.post.isAnonymous,
+                "isAnonymous": bool(b.post.isAnonymous or (b.post.category or "").lower() in {"confession", "confessions"}),
                 "confessionTargetName": b.post.confessionTargetName
                 if (b.post.category or "").lower() in {"confession", "confessions"}
                 else None,
-                "author": None if b.post.isAnonymous else _public_author(b.post.author),
+                "author": None if b.post.isAnonymous or (b.post.category or "").lower() in {"confession", "confessions"} else _public_author(b.post.author),
                 "createdAt": b.post.createdAt.isoformat(),
             }
             for b in rows
@@ -1333,6 +1518,91 @@ def list_my_bookmarks(
             and _can_view_post(db, b.post, auth)
         ]
     }
+
+
+def _saved_post_load_options():
+    return (*_post_batch_load_options(), load_only(
+        Post.id, Post.communityId, Post.authorId, Post.category, Post.isAnonymous,
+        Post.isAnnouncement, Post.isSharedToCampus, Post.confessionTargetName,
+        Post.isArchived, Post.moderationStatus, Post.title, Post.content,
+        Post.imageUrls, Post.tags, Post.pollJson, Post.createdAt,
+    ))
+
+
+def _saved_revalidation(request: Request, db: Session):
+    def revalidate():
+        user = getattr(request.state, "current_user", None)
+        if user is not None:
+            db.expire(user)
+        # Reuse the existing JWT, live-role, suspension, onboarding and password-change boundary.
+        bearer = request.headers.get("authorization", "").partition(" ")[2]
+        return authenticate_user_in_session(request, HTTPAuthorizationCredentials(scheme="Bearer", credentials=bearer), db)
+    return revalidate
+
+
+def _saved_bookmarks_page(db: Session, auth: AuthPayload, limit: int, cursor: str | None, revalidate=None):
+    selected, next_cursor, has_more = select_saved_page(db, auth, limit, cursor, _saved_post_load_options, revalidate)
+    return {"items": _saved_bookmark_items(db, auth, selected), "nextCursor": next_cursor, "hasMore": has_more}
+
+
+def _saved_bookmark_items(db: Session, auth: AuthPayload, selected):
+    posts = [post for _, post in selected]
+    ids = [post.id for post in posts]
+    comments, likes, counts = saved_comment_context(db, ids, auth.user_id)
+    reactions, mine = saved_reaction_context(db, ids, auth.user_id)
+    attachments = load_attachments_map(db, "post", ids)
+    comment_attachments = load_attachments_map(db, "comment", [c.id for values in comments.values() for c in values])
+    bookmarks, polls, votes = load_post_viewer_context(db, posts, auth.user_id)
+    items = []
+    for bookmark, post in selected:
+        item = _serialize_post(post, auth.user_id, post_attachments=attachments.get(post.id, []),
+            comment_attachments_map=comment_attachments, bookmarked_post_ids=bookmarks,
+            poll_counts_map=polls, user_poll_votes_map=votes,
+            preloaded_comments=comments.get(post.id, []), comment_likes_map=likes, preloaded_reactions=[])
+        item.update(reactions=reactions.get(post.id, {}), myReaction=mine.get(post.id),
+            bookmarkId=bookmark.id, bookmarkedAt=bookmark.createdAt.replace(tzinfo=timezone.utc).isoformat()
+            if bookmark.createdAt.tzinfo is None else bookmark.createdAt.isoformat(),
+            **counts.get(post.id, {"commentCount": 0, "replyCount": 0}))
+        items.append(item)
+    return items
+
+
+class BookmarkStatesRequest(BaseModel):
+    postIds: list[str] = Field(min_length=1, max_length=1000)
+
+    @field_validator("postIds")
+    @classmethod
+    def _bounded_ids(cls, values):
+        if any(not value or len(value) > 64 for value in values):
+            raise ValueError("Invalid post identifier.")
+        return values
+
+
+@router.get("/bookmarks/me/state")
+def get_bookmark_state(postId: str = Query(min_length=1, max_length=64),
+    auth: AuthPayload = Depends(get_current_user), db: Session = Depends(get_db)):
+    return bookmark_states(db, auth, [postId])[0]
+
+
+@router.post("/bookmarks/me/states")
+def get_bookmark_states(body: BookmarkStatesRequest,
+    auth: AuthPayload = Depends(get_current_user), db: Session = Depends(get_db)):
+    return {"items": bookmark_states(db, auth, body.postIds)}
+
+
+class BookmarkResolveRequest(BookmarkStatesRequest):
+    postIds: list[str] = Field(min_length=1, max_length=50)
+
+
+@router.post("/bookmarks/me/resolve")
+def resolve_bookmark_posts(body: BookmarkResolveRequest,
+    auth: AuthPayload = Depends(get_current_user), db: Session = Depends(get_db)):
+    selected = (db.query(Bookmark, Post).join(Post, Post.id == Bookmark.postId)
+        .filter(Bookmark.userId == auth.user_id, Bookmark.postId.in_(body.postIds),
+                post_visibility_condition(auth), Post.moderationStatus == ModerationStatus.PUBLISHED,
+                Post.isArchived.is_(False))
+        .options(*_saved_post_load_options()).order_by(Bookmark.createdAt.desc(), Bookmark.id.desc()).all())
+    return {"items": _saved_bookmark_items(db, auth, selected), "states": bookmark_states(db, auth, body.postIds)}
 
 
 @router.get("/{post_id}")
@@ -1403,6 +1673,28 @@ def get_post_detail(
     }
 
 
+@router.get("/{post_id}/media/{media_id}/access")
+async def get_opaque_post_media(post_id: str, media_id: str, request: Request,
+    variant: Literal['original','feed','thumb'] = Query(default='original'), creds=Depends(bearer_scheme)):
+    def authorize(db):
+        auth = authenticate_user_in_session(request, creds, db)
+        return asset_read_plan(db, auth, post_id, media_id, variant)
+    plan = await run_short_db_tx(authorize, app=request.app)
+    content, mime = await read_media_bytes(plan)
+    return Response(content, media_type=mime, headers={'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'})
+
+
+@router.get("/{post_id}/legacy-media/{slot}/access")
+async def get_opaque_legacy_post_media(post_id: str, slot: int, request: Request,
+    variant: Literal['original','feed','thumb'] = Query(default='original'), creds=Depends(bearer_scheme)):
+    def authorize(db):
+        auth = authenticate_user_in_session(request, creds, db)
+        return legacy_read_plan(db, auth, post_id, slot, variant)
+    plan = await run_short_db_tx(authorize, app=request.app)
+    content, mime = await read_media_bytes(plan)
+    return Response(content, media_type=mime, headers={'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'})
+
+
 @router.post("/{post_id}/bookmark")
 def toggle_bookmark(
     post_id: str,
@@ -1418,15 +1710,31 @@ def toggle_bookmark(
         # Removing is always allowed, even if the post was taken down meanwhile.
         db.delete(existing)
         db.commit()
-        return {"bookmarked": False}
+        event_id = _emit_bookmark_update(auth.user_id, post_id, False)
+        return {"bookmarked": False, "eventId": event_id}
 
     post = _get_published_post(db, post_id, auth)
-    db.add(Bookmark(userId=auth.user_id, postId=post.id))
+    bookmark = Bookmark(userId=auth.user_id, postId=post.id)
+    db.add(bookmark)
     try:
         db.commit()
     except IntegrityError:
         db.rollback()  # double-tap race: the bookmark already exists
-    return {"bookmarked": True}
+        existing = db.query(Bookmark).filter(Bookmark.userId == auth.user_id, Bookmark.postId == post_id).first()
+        if existing is None:
+            raise HTTPException(409, "Bookmark changed concurrently; reconcile its state.") from None
+        return {"bookmarked": True, "bookmarkId": existing.id, "bookmarkedAt": existing.createdAt.isoformat()}
+    event_id = _emit_bookmark_update(auth.user_id, post_id, True)
+    return {"bookmarked": True, "bookmarkId": bookmark.id, "bookmarkedAt": bookmark.createdAt.isoformat(), "eventId": event_id}
+
+
+def _emit_bookmark_update(user_id: str, post_id: str, bookmarked: bool):
+    event_id = str(uuid.uuid4())
+    try:
+        emit_realtime_sync("bookmark:updated", {"postId": post_id, "bookmarked": bookmarked, "eventId": event_id}, rooms=[f"user:{user_id}"])
+    except Exception:
+        logging.getLogger(__name__).warning("Private bookmark synchronization unavailable")
+    return event_id
 
 
 def _post_target_rooms(post: Post) -> list[str]:
@@ -1436,6 +1744,31 @@ def _post_target_rooms(post: Post) -> list[str]:
     if post.communityId:
         rooms.append(f"community:{post.communityId}")
     return rooms
+
+
+def _post_submission_fingerprint(
+    body: CreatePostRequest,
+    *,
+    shared_to_campus: bool,
+    poll_json: dict[str, Any] | None,
+) -> str:
+    import hashlib
+    import json
+
+    canonical = {
+        "communityId": body.communityId,
+        "category": body.category,
+        "isAnonymous": bool(body.isAnonymous),
+        "isSharedToCampus": bool(shared_to_campus),
+        "confessionTargetName": body.confessionTargetName,
+        "title": body.title,
+        "content": body.content,
+        "mediaIds": list(body.mediaIds),
+        "tags": [t.strip().lstrip("#").lower() for t in body.tags if t.strip()],
+        "pollJson": poll_json,
+    }
+    raw = json.dumps(canonical, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
 @router.post("", status_code=status.HTTP_201_CREATED, dependencies=[Depends(content_write_rate_limiter)])
@@ -1479,6 +1812,40 @@ def create_post(
         shared_to_campus = bool(body.isSharedToCampus) and comm.visibility == "PUBLIC"
 
     poll_json = body.pollJson.model_dump() if body.pollJson else None
+    submission_fp = (
+        _post_submission_fingerprint(body, shared_to_campus=shared_to_campus, poll_json=poll_json)
+        if body.clientSubmissionId
+        else None
+    )
+
+    if body.clientSubmissionId:
+        existing_post = (
+            db.query(Post)
+            .filter(
+                Post.authorId == auth.user_id,
+                Post.clientSubmissionId == body.clientSubmissionId,
+            )
+            .first()
+        )
+        if existing_post is not None:
+            if existing_post.moderationStatus != ModerationStatus.PUBLISHED or existing_post.isArchived:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Previous submission is no longer active.",
+                )
+            if existing_post.submissionFingerprint != submission_fp:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="clientSubmissionId was already used with a different post payload.",
+                )
+            author = None if existing_post.isAnonymous else (getattr(request.state, "current_user", None) or db.get(User, auth.user_id))
+            existing_atts = protect_attachments(
+                load_attachments_map(db, "post", [existing_post.id]).get(existing_post.id, []),
+                existing_post.id,
+                existing_post.authorId,
+                bool(existing_post.isAnonymous or (existing_post.category or "").lower() in {"confession", "confessions"}),
+            )
+            return {"post": _serialize_new_post(existing_post, author, community_name, existing_atts)}
 
     # The poll question and options are user text too; they must go through moderation.
     moderated_text = f"{body.title or ''} {body.confessionTargetName or ''} {body.content}"
@@ -1512,18 +1879,50 @@ def create_post(
         imageUrls=resolved_image_urls,
         tags=[],
         pollJson=poll_json,
+        clientSubmissionId=body.clientSubmissionId,
+        submissionFingerprint=submission_fp,
         moderationStatus=decision.status,
         moderationEvidence=decision.evidence,
     )
-    db.add(post)
-    if body.tags or claimed_assets:
-        db.flush()
-    if body.tags:
-        _sync_post_hashtags(db, post, body.tags)
-    if claimed_assets:
-        attach_media_assets(db, claimed_assets, target_type="post", target_id=post.id)
-    db.commit()
-    serialized_attachments = [serialize_media_asset(a) for a in claimed_assets]
+    try:
+        db.add(post)
+        if body.tags or claimed_assets:
+            db.flush()
+        if body.tags:
+            _sync_post_hashtags(db, post, body.tags)
+        if claimed_assets:
+            attach_media_assets(db, claimed_assets, target_type="post", target_id=post.id)
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        if body.clientSubmissionId:
+            existing_post = (
+                db.query(Post)
+                .filter(
+                    Post.authorId == auth.user_id,
+                    Post.clientSubmissionId == body.clientSubmissionId,
+                )
+                .first()
+            )
+            if existing_post is not None and existing_post.moderationStatus == ModerationStatus.PUBLISHED and not existing_post.isArchived:
+                if existing_post.submissionFingerprint != submission_fp:
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail="clientSubmissionId was already used with a different post payload.",
+                    )
+                author = None if existing_post.isAnonymous else (getattr(request.state, "current_user", None) or db.get(User, auth.user_id))
+                existing_atts = protect_attachments(
+                    load_attachments_map(db, "post", [existing_post.id]).get(existing_post.id, []),
+                    existing_post.id,
+                    existing_post.authorId,
+                    bool(existing_post.isAnonymous or (existing_post.category or "").lower() in {"confession", "confessions"}),
+                )
+                return {"post": _serialize_new_post(existing_post, author, community_name, existing_atts)}
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Duplicate post submission conflict.",
+        )
+    serialized_attachments = protect_attachments([serialize_media_asset(a) for a in claimed_assets], post.id, post.authorId, bool(post.isAnonymous or (post.category or "").lower() in {"confession", "confessions"}))
     if post.moderationStatus == ModerationStatus.PUBLISHED:
         author = None if post.isAnonymous else (getattr(request.state, "current_user", None) or db.get(User, auth.user_id))
         emit_realtime_sync(
@@ -1722,7 +2121,7 @@ def create_comment(
         db.flush()
         attach_media_assets(db, claimed_assets, target_type="comment", target_id=comment.id)
     db.commit()
-    serialized_attachments = [serialize_media_asset(a) for a in claimed_assets]
+    serialized_attachments = protect_attachments([serialize_media_asset(a) for a in claimed_assets], post.id, comment.authorId, comment.isAnonymous)
     if comment.moderationStatus == ModerationStatus.PUBLISHED:
         author_obj = None
         if not comment.isAnonymous:

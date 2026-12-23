@@ -1,4 +1,7 @@
-import React from 'react';
+import React, { useEffect } from 'react';
+import { AnimatePresence } from 'framer-motion';
+import { PostRemovalItem } from '../components/PostRemovalItem';
+import { useSavedAnchor } from '../hooks/useSavedAnchor';
 import { Bookmark, FileText } from 'lucide-react';
 import type { CommunityPost, PublicAuthor, StudyNote, UserProfile } from '../types';
 import { PostCard } from '../components/PostCard';
@@ -13,6 +16,16 @@ interface SavedPageProps {
   postsStatus: 'loading' | 'error' | 'ready';
   notesStatus: 'loading' | 'error' | 'ready';
   onRetryPosts: () => void;
+  onEnsurePosts?: () => void;
+  onPausePosts?: () => void;
+  postsError?: string;
+  hasMorePosts?: boolean;
+  loadingMorePosts?: boolean;
+  morePostsError?: string;
+  onLoadMorePosts?: () => void | Promise<void>;
+  hiddenPostIds?: ReadonlySet<string>;
+  removingPostIds?: ReadonlySet<string>;
+  onDeletePost?: (id: string, post?: CommunityPost) => void;
   onRetryNotes: () => void;
   onExploreFeed: () => void;
   onExploreStudy: () => void;
@@ -53,6 +66,8 @@ export const SavedPage: React.FC<SavedPageProps> = ({
   postsStatus,
   notesStatus,
   onRetryPosts,
+  onEnsurePosts, onPausePosts, postsError, hasMorePosts, loadingMorePosts, morePostsError,
+  onLoadMorePosts, hiddenPostIds, removingPostIds = new Set(), onDeletePost,
   onRetryNotes,
   onExploreFeed,
   onExploreStudy,
@@ -72,8 +87,14 @@ export const SavedPage: React.FC<SavedPageProps> = ({
   onDownloadNote,
 }) => {
   const [tab, setTab] = useViewState<'posts' | 'notes'>('saved:tab', 'posts');
-  const savedPosts = posts.filter((p) => p.bookmarked);
+  const savedPosts = posts.filter((p) => p.bookmarked && !hiddenPostIds?.has(p.id));
   const savedNotes = notes.filter((n) => n.saved);
+  const captureAnchor = useSavedAnchor(savedPosts.map(post => 'post:' + post.id));
+  useEffect(() => {
+    if (tab !== 'posts') return;
+    onEnsurePosts?.();
+    return onPausePosts;
+  }, [tab, onEnsurePosts, onPausePosts]);
 
   return (
     <div className="space-y-5">
@@ -94,7 +115,7 @@ export const SavedPage: React.FC<SavedPageProps> = ({
                 : 'border-[#E7E3DC] bg-[#F5F2EC] text-[#55544E]'
             )}
           >
-            Posts ({savedPosts.length})
+            Posts ({savedPosts.length}{hasMorePosts ? '+' : ''})
           </button>
           <button
             type="button"
@@ -112,8 +133,8 @@ export const SavedPage: React.FC<SavedPageProps> = ({
         </div>
       </section>
 
-      {tab === 'posts' && savedPosts.length === 0 && (
-        <SavedEmpty kind="posts" status={postsStatus} onExplore={onExploreFeed} onRetry={onRetryPosts} />
+      {tab === 'posts' && savedPosts.length === 0 && !hasMorePosts && (
+        <SavedEmpty kind="posts" status={postsStatus} message={postsError} onExplore={onExploreFeed} onRetry={onRetryPosts} />
       )}
       {tab === 'notes' && savedNotes.length === 0 && (
         <SavedEmpty kind="notes" status={notesStatus} onExplore={onExploreStudy} onRetry={onRetryNotes} />
@@ -121,10 +142,13 @@ export const SavedPage: React.FC<SavedPageProps> = ({
 
       {tab === 'posts' && (
         <div className="space-y-4">
+          {postsError && savedPosts.length > 0 && <p role="alert" className="text-sm text-[#55544E]">{postsError}</p>}
+          <AnimatePresence initial={false} custom={removingPostIds}>
           {savedPosts.map((post) => (
+            <PostRemovalItem key={post.id} id={post.id} settling={removingPostIds.size > 0}>
             <PostCard
-              key={post.id}
               post={post}
+              currentUserId={user.id}
               currentUserDisplayName={user.displayName}
               defaultAnonymous={user.defaultAnonymous}
               onToggleLike={onToggleLike}
@@ -140,8 +164,18 @@ export const SavedPage: React.FC<SavedPageProps> = ({
               onToggleCommentLike={onToggleCommentLike}
               onReportPost={onReportPost}
               onAuthorClick={onAuthorClick}
+              onDeletePost={onDeletePost}
             />
+            </PostRemovalItem>
           ))}
+          </AnimatePresence>
+          {morePostsError && <p role="alert" className="text-sm text-[#55544E]">{morePostsError}</p>}
+          {hasMorePosts && onLoadMorePosts && <div className="pt-2 flex justify-center">
+            <button type="button" disabled={loadingMorePosts} onClick={() => { captureAnchor(); void onLoadMorePosts(); }}
+              className="rounded-xl border border-[#E2E8F0] bg-white px-5 py-2.5 text-xs font-semibold text-[#0F172A] hover:bg-[#F1F5F9] disabled:opacity-50 transition cursor-pointer">
+              {loadingMorePosts ? 'Loading more...' : morePostsError ? 'Try again' : 'Load more posts'}
+            </button>
+          </div>}
         </div>
       )}
 

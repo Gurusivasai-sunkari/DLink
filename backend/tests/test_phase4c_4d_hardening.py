@@ -50,6 +50,7 @@ def test_rate_limiter_ignores_xff_unless_trust_proxy_headers_enabled(monkeypatch
 def test_rate_limiter_uses_rightmost_trusted_xff_and_user_key(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("TRUST_PROXY_HEADERS", "true")
     monkeypatch.setenv("TRUSTED_PROXY_HOPS", "1")
+    monkeypatch.setenv("TRUSTED_PROXY_CIDRS", "10.0.0.1/32")
     get_settings.cache_clear()
     try:
         ip_limiter = SlidingWindowRateLimiter(1, 60, "Too many", prefer_user=False)
@@ -141,6 +142,7 @@ def test_liveness_and_readiness_endpoints(monkeypatch: pytest.MonkeyPatch):
             "ok": True,
             "service": "dlink-fastapi-backend",
             "database": "connected",
+            "schema": "compatible",
         }
 
         monkeypatch.setattr("app.main.check_database_readiness", lambda: "unreachable")

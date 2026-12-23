@@ -1,9 +1,9 @@
-import { sessionBoundary } from '../services/sessionBoundary';
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Eye,
   ImagePlus,
   Lock,
+  RotateCw,
   Sparkles,
   VenetianMask,
   X,
@@ -23,6 +23,15 @@ import { apiClient, isBackendConfigured } from '../services/api';
 import { authStorage } from '../features/auth/mockAuth';
 import { compressImageToWebP, IMAGE_COMPRESS_PRESETS } from '../utils/imageCompress';
 import { realtimeClient } from '../services/realtime';
+import {
+  CreatePostSubmitCoordinator,
+  CreatePostUploadController,
+  getVerifiedMediaIds,
+  hasActivePostUploads,
+  hasFailedPostUploads,
+  validateCreatePostPublish,
+  type PostAttachmentItem,
+} from '../services/createPostUploads';
 
 const CATEGORIES: { id: PostCategory; label: string }[] = [
   { id: 'opinion', label: 'Opinion' },
@@ -63,9 +72,7 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
     initialCategory === 'opinion' || initialCategory === 'confession';
 
   const [category, setCategory] = useState<PostCategory>(normalizedInitialCategory);
-  const [uploadError, setUploadError] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
-  const [uploadingImages, setUploadingImages] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isAnonymous, setIsAnonymous] = useState<boolean>(
     normalizedInitialCategory === 'confession'
@@ -82,14 +89,62 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
   const [officialHashtags, setOfficialHashtags] = useState<OfficialHashtag[]>([]);
   const [selectedTags, setSelectedTags] = useState<string[]>([]);
   const [customTagInput, setCustomTagInput] = useState('');
-  const [imageUrls, setImageUrls] = useState<string[]>([]);
-  const [mediaIds, setMediaIds] = useState<string[]>([]);
-  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
+  const [attachments, setAttachments] = useState<PostAttachmentItem[]>([]);
   const [showImagePicker, setShowImagePicker] = useState(false);
   const [showPreview, setShowPreview] = useState(false);
 
+  const uploadCtrlRef = useRef<CreatePostUploadController | null>(null);
+  const submitCoordRef = useRef<CreatePostSubmitCoordinator>(new CreatePostSubmitCoordinator());
+  const submissionStateRef = useRef<{ sig: string; id: string } | null>(null);
+  if (!uploadCtrlRef.current) {
+    uploadCtrlRef.current = new CreatePostUploadController(
+      {
+        isBackendEnabled: () => Boolean(isBackendConfigured() && authStorage.getToken()),
+        compressImage: (file) => compressImageToWebP(file, IMAGE_COMPRESS_PRESETS.post_image),
+        createPreviewUrl: (file) => URL.createObjectURL(file),
+        revokePreviewUrl: (url) => URL.revokeObjectURL(url),
+        readPreviewDataUrl: (file) =>
+          new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () =>
+              resolve(typeof reader.result === 'string' ? reader.result : '');
+            reader.onerror = () => reject(new Error('Could not process selected image.'));
+            reader.readAsDataURL(file);
+          }),
+        uploadToR2: (file, opts) =>
+          apiClient.uploadFileDirectToR2(file, 'post_image', {
+            signal: opts.signal,
+            existingMediaId: opts.existingMediaId,
+            onProgress: opts.onProgress,
+          }),
+      },
+      setAttachments
+    );
+  }
+
+  useEffect(() => () => uploadCtrlRef.current?.dispose(), []);
+
+  const uploadingImages = hasActivePostUploads(attachments);
+  const failedImages = hasFailedPostUploads(attachments);
+  const uploadProgress = (() => {
+    const active = attachments.find((a) => a.status === 'compressing' || a.status === 'uploading');
+    return active ? active.progress : null;
+  })();
+  const uploadError = attachments.find((a) => a.status === 'error')?.error ?? null;
+  const imageUrls = attachments
+    .filter((a) => a.status === 'done' && Boolean(a.previewUrl))
+    .map((a) => a.previewUrl);
+  const mediaIds = getVerifiedMediaIds(attachments);
+
   React.useEffect(() => {
-    if (!open) return;
+    submitCoordRef.current.resetSession();
+    submissionStateRef.current = null;
+    setIsSubmitting(false);
+    if (!open) {
+      uploadCtrlRef.current?.reset();
+      return;
+    }
+    uploadCtrlRef.current?.reset();
     const nextCat = normalizeInitialCategory(initialCategory);
     setCategory(nextCat);
     setIsAnonymous(nextCat === 'confession' ? true : (initialAnonymous ?? user.defaultAnonymous));
@@ -100,12 +155,9 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
     setContent('');
     setSelectedTags([]);
     setCustomTagInput('');
-    setImageUrls([]);
     setShowImagePicker(false);
     setShowPreview(false);
-    setUploadError(null);
     setFormError(null);
-
   }, [
     open,
     initialCategory,
@@ -161,8 +213,8 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
       setCommunityId('');
       setIsSharedToCampus(false);
       setIsAnonymous(true);
-      setImageUrls([]);
-      setMediaIds([]);
+      uploadCtrlRef.current?.reset();
+      submissionStateRef.current = null;
       setShowImagePicker(false);
     } else {
       // Restore normal destination and anonymity behavior when leaving Confession
@@ -199,78 +251,37 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
   };
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const { signal } = sessionBoundary.capture();
-    const files = Array.from(e.target.files ?? []).slice(0, 4 - imageUrls.length);
+    const files = Array.from(e.target.files ?? []);
     e.target.value = '';
-    setUploadError(null);
-    if (isBackendConfigured() && authStorage.getToken()) {
-      setUploadingImages(true);
-      setUploadProgress(0);
-      try {
-        for (const file of files) {
-          try {
-            const compressed = await compressImageToWebP(
-              file,
-              IMAGE_COMPRESS_PRESETS.post_image
-            );
-            if (signal.aborted) return;
-            const res = await apiClient.uploadFileDirectToR2(compressed, 'post_image', {
-              signal,
-              onProgress: (pct) => setUploadProgress(pct),
-            });
-            if (signal.aborted) return;
-            const url = res.media.variants?.feedUrl || res.media.publicUrl;
-            if (url) {
-              setImageUrls((prev) => [...prev, url].slice(0, 4));
-              setMediaIds((prev) => [...prev, res.media.id].slice(0, 4));
-            }
-          } catch (err) {
-            if (signal.aborted) return;
-            setUploadError(
-              err instanceof Error
-                ? err.message
-                : 'Image upload failed. Please wait a moment and try again.'
-            );
-            break;
-          }
-        }
-      } finally {
-        if (!signal.aborted) {
-          setUploadingImages(false);
-          setUploadProgress(null);
-        }
-      }
-      return;
-    }
-    for (const file of files) {
-      try {
-        const compressed = await compressImageToWebP(
-          file,
-          IMAGE_COMPRESS_PRESETS.post_image
-        );
-        const reader = new FileReader();
-        reader.onload = () => {
-          if (!signal.aborted && typeof reader.result === 'string') {
-            setImageUrls((prev) => [...prev, reader.result as string].slice(0, 4));
-          }
-        };
-        reader.readAsDataURL(compressed);
-      } catch (err) {
-        setUploadError(
-          err instanceof Error
-            ? err.message
-            : 'Could not process selected image.'
-        );
-        break;
-      }
-    }
+    if (files.length === 0) return;
+    await uploadCtrlRef.current?.addFiles(files);
   };
 
   const buildDraftPost = (): CommunityPost => {
     const effectiveAnon = isConfession ? true : isAnonymous;
     const effectiveCommunityId = isConfession ? undefined : (communityId || undefined);
+    const effectiveMediaIds = !isConfession && mediaIds.length > 0 ? mediaIds : undefined;
+    const sig = JSON.stringify([
+      category,
+      effectiveCommunityId ?? null,
+      effectiveAnon,
+      Boolean(effectiveCommunityId && isSharedToCampus),
+      isConfession ? confessionTargetName.trim() : '',
+      title.trim(),
+      content.trim(),
+      effectiveMediaIds ?? [],
+      selectedTags,
+    ]);
+    if (!submissionStateRef.current || submissionStateRef.current.sig !== sig) {
+      const nextId =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? `post-${crypto.randomUUID()}`
+          : `post-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
+      submissionStateRef.current = { sig, id: nextId };
+    }
     return {
       id: `post-${Date.now()}`,
+      clientSubmissionId: submissionStateRef.current.id,
       communityId: effectiveCommunityId,
       communityName: effectiveCommunityId ? selectedCommunity?.name : undefined,
       category,
@@ -312,27 +323,43 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
 
   const handlePublish = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!content.trim() || isSubmitting) return;
-    if (isConfession && !confessionTargetName.trim()) {
-      setFormError('Please enter the name of the person this confession is about.');
+    const validation = validateCreatePostPublish({
+      content,
+      isConfession,
+      confessionTargetName,
+      attachments,
+    });
+    if (!validation.ok) {
+      if (content.trim()) {
+        setFormError(validation.error);
+      }
       return;
     }
+    const submitToken = submitCoordRef.current.begin();
+    if (submitToken === null) return;
     setFormError(null);
     setIsSubmitting(true);
     try {
       await onPublish(buildDraftPost());
+      if (!submitCoordRef.current.isCurrent(submitToken)) return;
       setTitle('');
       setContent('');
       setConfessionTargetName('');
       setSelectedTags([]);
       setCustomTagInput('');
-      setImageUrls([]);
+      uploadCtrlRef.current?.reset();
+      submissionStateRef.current = null;
       setShowImagePicker(false);
       onClose();
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : 'Failed to publish post.');
+      if (submitCoordRef.current.isCurrent(submitToken)) {
+        setFormError(err instanceof Error ? err.message : 'Failed to publish post.');
+      }
     } finally {
-      setIsSubmitting(false);
+      submitCoordRef.current.end(submitToken);
+      if (submitCoordRef.current.isCurrent(submitToken)) {
+        setIsSubmitting(false);
+      }
     }
   };
 
@@ -646,7 +673,7 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
               <div className="rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] p-3 space-y-2">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-[#20211F]">
-                    Photos ({imageUrls.length}/4)
+                    Photos ({attachments.length}/4)
                   </span>
                   <label className="cursor-pointer rounded-lg bg-[#526457] px-3 py-1 text-[11px] font-semibold text-white hover:bg-[#435348]">
                     Choose from Device
@@ -672,20 +699,32 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
                   </p>
                 )}
 
-                {imageUrls.length > 0 && (
+                {attachments.length > 0 && (
                   <div className="grid grid-cols-4 gap-2 pt-1">
-                    {imageUrls.map((url, idx) => (
+                    {attachments.map((item) => (
                       <div
-                        key={idx}
+                        key={item.localId}
                         className="relative rounded-lg overflow-hidden border border-[#E7E3DC]"
                       >
-                        <img src={url} alt="" className="h-16 w-full object-cover" />
+                        {item.previewUrl ? (
+                          <img src={item.previewUrl} alt="" className="h-16 w-full object-cover" />
+                        ) : (
+                          <div className="h-16 w-full bg-[#E7E3DC]/50" />
+                        )}
+                        {item.status === 'error' && (
+                          <button
+                            type="button"
+                            onClick={() => void uploadCtrlRef.current?.retryItem(item.localId)}
+                            className="absolute inset-x-1 bottom-1 inline-flex items-center justify-center gap-1 rounded bg-slate-900/80 px-1.5 py-0.5 text-[10px] font-semibold text-white hover:bg-slate-900"
+                            aria-label="Retry image upload"
+                          >
+                            <RotateCw className="h-2.5 w-2.5" />
+                            Retry
+                          </button>
+                        )}
                         <button
                           type="button"
-                          onClick={() => {
-                            setImageUrls((prev) => prev.filter((_, i) => i !== idx));
-                            setMediaIds((prev) => prev.filter((_, i) => i !== idx));
-                          }}
+                          onClick={() => uploadCtrlRef.current?.removeItem(item.localId)}
                           className="absolute top-1 right-1 rounded-full bg-slate-900/75 p-0.5 text-white"
                           aria-label="Remove image"
                         >
@@ -723,7 +762,7 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
 
               <button
                 type="submit"
-                disabled={!content.trim() || (isConfession && !confessionTargetName.trim()) || isSubmitting || uploadingImages}
+                disabled={!content.trim() || (isConfession && !confessionTargetName.trim()) || isSubmitting || uploadingImages || (!isConfession && failedImages)}
                 className="inline-flex items-center gap-1.5 rounded-xl bg-[#526457] px-4 py-2 text-xs font-semibold text-white shadow-xs hover:bg-[#435348] disabled:opacity-40 transition"
               >
                 <Sparkles className="h-3.5 w-3.5" />

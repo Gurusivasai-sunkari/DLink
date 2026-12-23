@@ -14,6 +14,7 @@ from app.database.session import (
     Base,
     build_postgres_connect_args,
     check_database_readiness,
+    get_engine,
     normalize_postgres_url,
     reset_engine_cache,
 )
@@ -86,6 +87,8 @@ def test_health_and_readiness_distinguish_db_states(monkeypatch: pytest.MonkeyPa
         db_file = tmp_path / "readiness.db"
         monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_file}")
         get_settings.cache_clear()
+        assert check_database_readiness() == "schema_incompatible"
+        Base.metadata.create_all(bind=get_engine())
         assert check_database_readiness() == "connected"
 
         monkeypatch.setenv("ENVIRONMENT", "production")

@@ -21,6 +21,7 @@ export class RealtimeService {
   private joinAttempts = new Map<string, object>();
   private onRoomDenied?: (id: string) => void;
   private socketOwner?: AbortSignal;
+  private stopOnlineListener?: () => void;
   private eventListeners = new Map<string, Set<(payload: any) => void>>();
 
   subscribe<T = any>(event: string, handler: (payload: T) => void): () => void {
@@ -69,6 +70,18 @@ export class RealtimeService {
     this.onRoomDenied = handlers.onRoomDenied;
     const owner = this.socketOwner;
     const isCurrent = () => !owner.aborted && this.socket === sock;
+    let authRejected = false;
+
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      const handleOnline = () => {
+        if (!isCurrent() || authRejected) return;
+        if (!sock.connected && !sock.active) {
+          sock.connect();
+        }
+      };
+      window.addEventListener('online', handleOnline);
+      this.stopOnlineListener = () => window.removeEventListener('online', handleOnline);
+    }
 
     sock.on('connect', () => {
       if (!isCurrent()) return;
@@ -87,7 +100,10 @@ export class RealtimeService {
       handlers.onConnectChange?.(false);
       const msg = err?.message || '';
       const isAuthError = /rejected|auth|unauthorized|forbidden|401|403/i.test(msg);
-      if (isAuthError) handlers.onError?.(msg || 'Realtime authentication failed', { isAuthError });
+      if (isAuthError) {
+        authRejected = true;
+        handlers.onError?.(msg || 'Realtime authentication failed', { isAuthError });
+      }
     });
 
     sock.io.on('reconnect_failed', () => {
@@ -133,6 +149,8 @@ export class RealtimeService {
   }
 
   disconnect(): void {
+    this.stopOnlineListener?.();
+    this.stopOnlineListener = undefined;
     if (this.socket) {
       this.socket.io.off();
       this.socket.offAny();

@@ -16,6 +16,9 @@ LEEWAY_SECONDS = 10
 class AuthPayload:
     user_id: str
     role: UserRole
+    expires_at: int | None = None
+    token_version: int | None = None
+    session_id: str | None = None
 
 
 def _get_jwt_secret() -> str:
@@ -25,7 +28,13 @@ def _get_jwt_secret() -> str:
     return secret
 
 
-def sign_auth_token(user_id: str, role: UserRole) -> str:
+def sign_auth_token(
+    user_id: str,
+    role: UserRole,
+    *,
+    token_version: int | None = None,
+    session_id: str | None = None,
+) -> str:
     settings = get_settings()
     now = datetime.now(timezone.utc)
     exp = now + timedelta(minutes=settings.jwt_expires_minutes)
@@ -37,6 +46,10 @@ def sign_auth_token(user_id: str, role: UserRole) -> str:
         "iss": ISSUER,
         "aud": AUDIENCE,
     }
+    if token_version is not None:
+        payload["tv"] = int(token_version)
+    if session_id:
+        payload["sid"] = session_id
     return jwt.encode(payload, _get_jwt_secret(), algorithm=ALGORITHM)
 
 
@@ -57,4 +70,14 @@ def decode_auth_token(token: str) -> AuthPayload:
         role = UserRole(decoded["role"])
     except ValueError:
         raise jwt.InvalidTokenError("Unknown role")
-    return AuthPayload(user_id=user_id, role=role)
+    raw_tv = decoded.get("tv")
+    token_version = int(raw_tv) if isinstance(raw_tv, int) and not isinstance(raw_tv, bool) else None
+    raw_sid = decoded.get("sid")
+    session_id = raw_sid.strip() if isinstance(raw_sid, str) and raw_sid.strip() else None
+    return AuthPayload(
+        user_id=user_id,
+        role=role,
+        expires_at=int(decoded["exp"]),
+        token_version=token_version,
+        session_id=session_id,
+    )

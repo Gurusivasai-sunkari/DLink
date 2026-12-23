@@ -1,10 +1,13 @@
+from datetime import datetime, timezone
+
 import jwt
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
 from app.database.session import get_db
-from app.models import User, UserRole
+from app.models import User, UserRole, UserSession
 from app.security.jwt import AuthPayload, decode_auth_token
 
 bearer_scheme = HTTPBearer(auto_error=False)
@@ -37,10 +40,45 @@ def _decode_and_load_user(
     if user is None:
         # Same message as a bad token so deleted accounts can't be probed.
         raise _unauthorized("Invalid or expired session token")
+    if get_settings().require_session_claims and (
+        token_payload.token_version is None or not token_payload.session_id
+    ):
+        raise _unauthorized("Invalid or expired session token")
+    if token_payload.token_version is not None and token_payload.token_version != int(getattr(user, "tokenVersion", 0) or 0):
+        raise _unauthorized("Invalid or expired session token")
+    if token_payload.session_id:
+        sess = (
+            db.query(UserSession.revokedAt, UserSession.expiresAt)
+            .filter(UserSession.id == token_payload.session_id, UserSession.userId == user.id)
+            .first()
+        )
+        if sess is None or sess[0] is not None:
+            raise _unauthorized("Invalid or expired session token")
+        expires_at = sess[1]
+        if expires_at is not None:
+            if expires_at.tzinfo is None:
+                expires_at = expires_at.replace(tzinfo=timezone.utc)
+            if expires_at <= datetime.now(timezone.utc):
+                raise _unauthorized("Invalid or expired session token")
     if user.isSuspended and not allow_suspended:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Account is suspended. Submit an appeal for review.",
+        )
+    password_change_paths = {
+        ("GET", "/api/auth/me"),
+        ("POST", "/api/auth/logout"),
+        ("POST", "/api/auth/admin/change-password"),
+    }
+    if (
+        user.role != UserRole.STUDENT
+        and user.mustChangePassword
+        and (request.method, request.url.path) not in password_change_paths
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Change your temporary password before continuing.",
+            headers={"X-DLink-Error-Code": "PASSWORD_CHANGE_REQUIRED"},
         )
     if user.role == UserRole.STUDENT and not user.onboardingCompleted and not allow_unboarded:
         raise HTTPException(
@@ -49,7 +87,13 @@ def _decode_and_load_user(
         )
 
     # Role comes from the database, never from the token.
-    live_payload = AuthPayload(user_id=user.id, role=user.role)
+    live_payload = AuthPayload(
+        user_id=user.id,
+        role=user.role,
+        expires_at=token_payload.expires_at,
+        token_version=int(getattr(user, "tokenVersion", 0) or 0),
+        session_id=token_payload.session_id,
+    )
     request.state.auth = live_payload
     request.state.current_user = user
     return live_payload

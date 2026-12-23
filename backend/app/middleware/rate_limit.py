@@ -62,7 +62,16 @@ def _extract_client_ip(request: Request) -> str:
     """
     direct_ip = _normalize_ip(request.client.host if request.client else None)
     settings = get_settings()
-    if settings.trust_proxy_headers:
+    trusted_peer = False
+    if direct_ip:
+        try:
+            trusted_peer = any(
+                ipaddress.ip_address(direct_ip) in ipaddress.ip_network(cidr.strip(), strict=False)
+                for cidr in settings.trusted_proxy_cidrs.split(",") if cidr.strip()
+            )
+        except ValueError:
+            trusted_peer = False
+    if settings.trust_proxy_headers and trusted_peer:
         xff = request.headers.get("x-forwarded-for", "")
         if xff:
             parts = [ip for ip in (_normalize_ip(p) for p in xff.split(",")) if ip is not None]

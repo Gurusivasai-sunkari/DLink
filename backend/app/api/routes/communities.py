@@ -1,6 +1,7 @@
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import and_, func
 from sqlalchemy.exc import IntegrityError
@@ -481,7 +482,14 @@ def get_community(
         .all()
     )
 
-    from app.api.routes.posts import _post_load_options, _serialize_post, load_post_viewer_context
+    from app.api.routes.posts import (
+        _load_comments_for_posts,
+        _load_reactions_for_posts,
+        _post_batch_load_options,
+        _serialize_post,
+        load_post_viewer_context,
+    )
+    from app.services.media_attachments import load_attachments_map
 
     posts_q = (
         db.query(Post)
@@ -497,10 +505,14 @@ def get_community(
     posts_rows = (
         posts_q.order_by(Post.createdAt.desc())
         .limit(50)
-        .options(*_post_load_options())
+        .options(*_post_batch_load_options())
         .all()
     )
 
+    post_ids = [p.id for p in posts_rows]
+    post_att_map = load_attachments_map(db, "post", post_ids)
+    reactions_by_post = _load_reactions_for_posts(db, post_ids)
+    comments_by_post, comment_likes_map = _load_comments_for_posts(db, post_ids, auth.user_id)
     bookmarked_ids, poll_counts_map, user_poll_votes_map = load_post_viewer_context(
         db, posts_rows, auth.user_id
     )
@@ -508,9 +520,13 @@ def get_community(
         _serialize_post(
             p,
             auth.user_id,
+            post_attachments=post_att_map.get(p.id, []),
             bookmarked_post_ids=bookmarked_ids,
             poll_counts_map=poll_counts_map,
             user_poll_votes_map=user_poll_votes_map,
+            preloaded_comments=comments_by_post.get(p.id, []),
+            comment_likes_map=comment_likes_map,
+            preloaded_reactions=reactions_by_post.get(p.id, []),
         )
         for p in posts_rows
         if p.isAnnouncement
@@ -519,25 +535,31 @@ def get_community(
         _serialize_post(
             p,
             auth.user_id,
+            post_attachments=post_att_map.get(p.id, []),
             bookmarked_post_ids=bookmarked_ids,
             poll_counts_map=poll_counts_map,
             user_poll_votes_map=user_poll_votes_map,
+            preloaded_comments=comments_by_post.get(p.id, []),
+            comment_likes_map=comment_likes_map,
+            preloaded_reactions=reactions_by_post.get(p.id, []),
         )
         for p in posts_rows
         if not p.isAnnouncement
     ]
 
     base = _serialize_community_summary(comm, int(member_count), my_membership)
-    return {
-        "community": {
-            **base,
-            "postCount": len(posts_rows),
-            "managers": managers,
-            "members": [_safe_member_payload(m) for m in member_rows],
-            "announcements": announcements,
-            "posts": regular_posts,
+    return JSONResponse(
+        content={
+            "community": {
+                **base,
+                "postCount": len(posts_rows),
+                "managers": managers,
+                "members": [_safe_member_payload(m) for m in member_rows],
+                "announcements": announcements,
+                "posts": regular_posts,
+            }
         }
-    }
+    )
 
 
 @router.post("/{community_id}/join")
@@ -817,6 +839,14 @@ def remove_community_member(
     )
     db.commit()
     run_async_from_thread(revoke_user_community_room, target_user_id, community_id)
+    try:
+        emit_realtime_sync(
+            "community:membership_revoked",
+            {"communityId": community_id},
+            rooms=[f"user:{target_user_id}"],
+        )
+    except Exception:
+        pass
     return {"ok": True}
 
 

@@ -862,12 +862,15 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
     uploadToR2: async (
       file: File,
       purpose: FunZoneUploadPurpose,
-      options: { signal: AbortSignal }
+      options: { signal: AbortSignal; existingMediaId?: string }
     ) => {
       if (!useBackend) {
         return { media: { id: `demo-${Date.now()}` } };
       }
-      return apiClient.uploadFileDirectToR2(file, purpose, { signal: options.signal });
+      return apiClient.uploadFileDirectToR2(file, purpose, {
+        signal: options.signal,
+        existingMediaId: options.existingMediaId,
+      });
     },
     deleteMedia: useBackend ? createSessionMediaCleanup((id) => apiClient.deleteMedia(id)) : undefined,
   });

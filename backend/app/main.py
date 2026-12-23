@@ -10,6 +10,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import IntegrityError, OperationalError
+from botocore.exceptions import BotoCoreError, ClientError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.api.routes import admin, auth, communities, events, fun_zone, media, posts, reports, study, users
@@ -26,7 +27,7 @@ from app.integrations.realtime.socketio_server import (
 from app.integrations.redis_client import check_redis_readiness, close_redis_clients
 from app.integrations.storage.registry import get_media_storage
 from app.integrations.storage.s3_compatible import close_s3_clients
-from app.services.bootstrap import ensure_super_admin_bootstrap
+from app.services.feed_admission import HeavyFeedAdmissionMiddleware
 
 logger = logging.getLogger("dlink")
 
@@ -35,36 +36,38 @@ logger = logging.getLogger("dlink")
 async def lifespan(app_instance: FastAPI):
     app_instance.state.shutting_down = False
     set_socketio_event_loop(asyncio.get_running_loop())
-    start_realtime_control_listener()
-    factory = get_session_factory()
-    if factory is not None:
-        try:
-            with factory() as db:
-                ensure_super_admin_bootstrap(db)
-        except Exception as exc:
-            # Log only the type: connection errors can contain hostnames or credentials.
-            print(f"[bootstrap] Database not reachable yet: {type(exc).__name__}")
-    else:
-        print("[startup] DATABASE_URL not set; skipping database bootstrap.")
+    # Privileged provisioning is operator-only. Startup never queries or mutates accounts.
     try:
+        try:
+            start_realtime_control_listener()
+        except Exception as exc:
+            raise RuntimeError(f"Realtime startup failed ({type(exc).__name__}).") from None
         yield
     finally:
         app_instance.state.shutting_down = True
         try:
             await asyncio.wait_for(stop_realtime_control_listener(), timeout=2.0)
-        except Exception:
+        except Exception as exc:
+            logger.warning("Realtime control shutdown failed (%s)", type(exc).__name__)
             pass
         try:
             await asyncio.wait_for(graceful_shutdown_socketio(), timeout=5.0)
-        except Exception:
+        except Exception as exc:
+            logger.warning("Socket shutdown failed (%s)", type(exc).__name__)
             pass
         try:
             await asyncio.wait_for(close_redis_clients(), timeout=2.0)
-        except Exception:
+        except Exception as exc:
+            logger.warning("Redis shutdown failed (%s)", type(exc).__name__)
             pass
-        close_s3_clients()
-        set_socketio_event_loop(None)
-        reset_engine_cache()
+        try:
+            close_s3_clients()
+        finally:
+            set_socketio_event_loop(None)
+            try:
+                print(json.dumps({"event": "shutdown_resource_summary", "pool": get_pool_stats(initialize=False)}))
+            finally:
+                reset_engine_cache()
 
 
 def create_fastapi_app() -> FastAPI:
@@ -89,8 +92,9 @@ def create_fastapi_app() -> FastAPI:
         runtime_metrics.inc_in_flight()
         try:
             response = await call_next(request)
-        except Exception:
-            logger.exception("Unhandled error on %s %s", request.method, request.url.path)
+        except Exception as exc:
+            # Exception text/SQL parameters can contain credentials or private user content.
+            logger.error("Unhandled request failure (%s) on %s", type(exc).__name__, request.method)
             response = JSONResponse(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 content={"error": "Internal server error."},
@@ -131,11 +135,17 @@ def create_fastapi_app() -> FastAPI:
     # Register CORSMiddleware AFTER security_and_logging_middleware so CORS is outermost
     # and attaches Access-Control-Allow-Origin even on 500 error responses.
     app.add_middleware(
+        HeavyFeedAdmissionMiddleware,
+        gate_provider=lambda: posts._HEAVY_FEED_SEMAPHORE,
+        wait_provider=lambda: posts._HEAVY_FEED_WAIT_SECONDS,
+    )
+    app.add_middleware(
         CORSMiddleware,
         allow_origins=[settings.frontend_url],
         allow_credentials=True,
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["Authorization", "Content-Type", "Accept"],
+        expose_headers=["Retry-After", "X-DLink-Error-Code"],
         max_age=600,
     )
 
@@ -187,7 +197,15 @@ def create_fastapi_app() -> FastAPI:
         return JSONResponse(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             content={"error": "Database is currently unreachable."},
+            headers={"Retry-After": "1", "X-DLink-Error-Code": "DATABASE_UNAVAILABLE"},
         )
+
+    @app.exception_handler(BotoCoreError)
+    @app.exception_handler(ClientError)
+    async def storage_exception_handler(_req: Request, exc: Exception):
+        logger.warning("Media storage operation unavailable (%s)", type(exc).__name__)
+        return JSONResponse(status_code=503, content={"error": "Media storage is temporarily unavailable."},
+                            headers={"Retry-After": "3", "X-DLink-Error-Code": "MEDIA_STORAGE_UNAVAILABLE"})
 
     @app.get("/api/health/live", tags=["System"])
     async def liveness_check():
@@ -216,12 +234,20 @@ def create_fastapi_app() -> FastAPI:
             return JSONResponse(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 content={"ok": False, "service": "dlink-fastapi-backend", "status": "shutting_down"},
+                headers={"Retry-After": "1", "X-DLink-Error-Code": "SERVER_SHUTTING_DOWN"},
             )
         database = check_database_readiness()
+        if database == "schema_incompatible":
+            return JSONResponse(
+                status_code=503,
+                content={"ok": False, "service": "dlink-fastapi-backend", "database": "connected", "schema": "incompatible"},
+                headers={"Retry-After": "1", "X-DLink-Error-Code": "SCHEMA_INCOMPATIBLE"},
+            )
         if database != "connected":
             return JSONResponse(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 content={"ok": False, "service": "dlink-fastapi-backend", "database": database},
+                headers={"Retry-After": "1", "X-DLink-Error-Code": "DATABASE_UNAVAILABLE"},
             )
         redis_required = settings.realtime_manager == "redis" or settings.rate_limit_backend == "redis"
         if redis_required:
@@ -241,8 +267,9 @@ def create_fastapi_app() -> FastAPI:
                 "service": "dlink-fastapi-backend",
                 "database": database,
                 "redis": redis_status,
+                "schema": "compatible",
             }
-        return {"ok": True, "service": "dlink-fastapi-backend", "database": database}
+        return {"ok": True, "service": "dlink-fastapi-backend", "database": database, "schema": "compatible"}
 
     @app.get("/api/health", tags=["System"])
     def health_check():

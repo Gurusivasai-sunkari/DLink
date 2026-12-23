@@ -11,6 +11,7 @@ export interface FunZoneMediaState {
   externalUrl: string;
   previewUrl: string | null;
   mediaId: string | null;
+  reusableMediaId?: string | null;
   uploading: boolean;
   error: string | null;
   pendingFile: File | null;
@@ -21,6 +22,7 @@ export function createInitialFunZoneMediaState(): FunZoneMediaState {
     externalUrl: '',
     previewUrl: null,
     mediaId: null,
+    reusableMediaId: null,
     uploading: false,
     error: null,
     pendingFile: null,
@@ -57,7 +59,7 @@ export interface FunZoneUploadDeps {
   uploadToR2: (
     file: File,
     purpose: FunZoneUploadPurpose,
-    options: { signal: AbortSignal }
+    options: { signal: AbortSignal; existingMediaId?: string }
   ) => Promise<{ media: { id: string } }>;
   deleteMedia?: (mediaId: string) => Promise<unknown>;
 }
@@ -113,7 +115,7 @@ export class FunZoneMediaController {
       return;
     }
     this.cancelInFlight();
-    const oldMediaId = this.state.mediaId;
+    const oldMediaId = this.state.mediaId ?? this.state.reusableMediaId;
     if (oldMediaId && this.deps.deleteMedia) {
       void this.deps.deleteMedia(oldMediaId).catch(() => {});
     }
@@ -121,6 +123,7 @@ export class FunZoneMediaController {
       externalUrl: value,
       previewUrl: value.trim() || null,
       mediaId: null,
+      reusableMediaId: null,
       pendingFile: null,
       uploading: false,
       error: null,
@@ -140,7 +143,7 @@ export class FunZoneMediaController {
 
   clear(deleteUploaded = true): void {
     this.cancelInFlight();
-    const oldMediaId = this.state.mediaId;
+    const oldMediaId = this.state.mediaId ?? this.state.reusableMediaId;
     if (deleteUploaded && oldMediaId && this.deps.deleteMedia) {
       void this.deps.deleteMedia(oldMediaId).catch(() => {});
     }
@@ -150,6 +153,14 @@ export class FunZoneMediaController {
 
   async selectFile(file: File | undefined, externalSignal?: AbortSignal): Promise<boolean> {
     if (!file) return false;
+    return this._uploadFile(file, externalSignal, undefined);
+  }
+
+  private async _uploadFile(
+    file: File,
+    externalSignal?: AbortSignal,
+    existingMediaId?: string
+  ): Promise<boolean> {
     this.cancelInFlight();
     const gen = ++this.uploadGeneration;
     const session = sessionBoundary.capture();
@@ -165,48 +176,62 @@ export class FunZoneMediaController {
       ...(externalSignal ? [externalSignal] : []),
     ]);
 
-    const oldMediaId = this.state.mediaId;
-    if (oldMediaId && this.deps.deleteMedia) {
-      void this.deps.deleteMedia(oldMediaId).catch(() => {});
+    if (!existingMediaId) {
+      const oldMediaId = this.state.mediaId ?? this.state.reusableMediaId;
+      if (oldMediaId && this.deps.deleteMedia) {
+        void this.deps.deleteMedia(oldMediaId).catch(() => {});
+      }
     }
 
     this.emit({
       externalUrl: '',
       mediaId: null,
+      reusableMediaId: existingMediaId ?? null,
       pendingFile: file,
       uploading: true,
       error: null,
     });
 
     try {
-      const processed = await this.deps.compressImage(file, this.purpose);
+      const processed = existingMediaId
+        ? file
+        : await this.deps.compressImage(file, this.purpose);
       if (signal.aborted || gen !== this.uploadGeneration || session.signal.aborted) {
         return false;
       }
       if (processed.size > 4 * 1024 * 1024) {
         this.emit({
           uploading: false,
+          reusableMediaId: null,
           error: 'Image should be under 4 MB after compression.',
         });
         return false;
       }
 
-      const objectPreview = Boolean(this.deps.createPreviewUrl && this.deps.revokePreviewUrl);
-      const preview = objectPreview ? this.deps.createPreviewUrl!(processed) : await this.deps.readPreviewDataUrl(processed);
-      if (objectPreview) this.ownedPreviews.add(preview);
-      if (signal.aborted || gen !== this.uploadGeneration || session.signal.aborted) {
-        if (objectPreview) { this.ownedPreviews.delete(preview); this.deps.revokePreviewUrl?.(preview); }
-        return false;
+      if (!existingMediaId || !this.state.previewUrl) {
+        const objectPreview = Boolean(this.deps.createPreviewUrl && this.deps.revokePreviewUrl);
+        const preview = objectPreview
+          ? this.deps.createPreviewUrl!(processed)
+          : await this.deps.readPreviewDataUrl(processed);
+        if (objectPreview) this.ownedPreviews.add(preview);
+        if (signal.aborted || gen !== this.uploadGeneration || session.signal.aborted) {
+          if (objectPreview) { this.ownedPreviews.delete(preview); this.deps.revokePreviewUrl?.(preview); }
+          return false;
+        }
+        this.emit({ previewUrl: preview, pendingFile: processed });
       }
-      this.emit({ previewUrl: preview, pendingFile: processed });
 
-      const res = await this.deps.uploadToR2(processed, this.purpose, { signal });
+      const res = await this.deps.uploadToR2(processed, this.purpose, {
+        signal,
+        existingMediaId,
+      });
       if (signal.aborted || gen !== this.uploadGeneration || session.signal.aborted) {
         void this.deps.deleteMedia?.(res.media.id).catch(() => {});
         return false;
       }
       this.emit({
         mediaId: res.media.id,
+        reusableMediaId: null,
         uploading: false,
         error: null,
       });
@@ -221,10 +246,21 @@ export class FunZoneMediaController {
       if (gen !== this.uploadGeneration || session.signal.aborted) {
         return false;
       }
+      const reusable =
+        err &&
+        typeof err === 'object' &&
+        'mediaReusable' in err &&
+        (err as { mediaReusable?: unknown }).mediaReusable === true &&
+        'mediaId' in err &&
+        typeof (err as { mediaId?: unknown }).mediaId === 'string' &&
+        (err as { mediaId: string }).mediaId.length > 0
+          ? (err as { mediaId: string }).mediaId
+          : null;
       const msg = err instanceof Error ? err.message : 'Failed to upload image.';
       this.emit({
         uploading: false,
         mediaId: null,
+        reusableMediaId: reusable,
         error: msg,
       });
       return false;
@@ -236,7 +272,11 @@ export class FunZoneMediaController {
   }
 
   async retry(externalSignal?: AbortSignal): Promise<boolean> {
-    if (!this.state.pendingFile) return false;
-    return this.selectFile(this.state.pendingFile, externalSignal);
+    if (this.state.uploading || !this.state.pendingFile) return false;
+    return this._uploadFile(
+      this.state.pendingFile,
+      externalSignal,
+      this.state.reusableMediaId ?? undefined
+    );
   }
 }

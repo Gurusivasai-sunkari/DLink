@@ -3,7 +3,7 @@ import React, { useRef, useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { ImagePlus, Loader2, Paperclip, RotateCcw, Send, X } from 'lucide-react';
 import type { CommunityMessage, MediaAttachmentItem } from '../../types';
-import { apiClient, isBackendConfigured } from '../../services/api';
+import { ApiError, apiClient, isBackendConfigured } from '../../services/api';
 import { authStorage } from '../../features/auth/mockAuth';
 import { compressImageToWebP, IMAGE_COMPRESS_PRESETS } from '../../utils/imageCompress';
 import { IdentitySelectorPill } from '../../features/anonymous-system/IdentityBadge';
@@ -72,20 +72,23 @@ const ChatComposerInner: React.FC<ChatComposerProps> = ({
     );
 
     try {
-      const processed = item.file.type.startsWith('image/') || /\.(heic|heif)$/i.test(item.file.name)
-        ? await compressImageToWebP(item.file, IMAGE_COMPRESS_PRESETS.chat_attachment)
-        : item.file;
+      const reusableMediaId = item.mediaId;
+      const processed =
+        reusableMediaId || !(item.file.type.startsWith('image/') || /\.(heic|heif)$/i.test(item.file.name))
+          ? item.file
+          : await compressImageToWebP(item.file, IMAGE_COMPRESS_PRESETS.chat_attachment);
 
       if (controller.signal.aborted) return;
 
       if (isBackendConfigured() && authStorage.getToken()) {
         setPendingImages((prev) =>
           prev.map((x) =>
-            x.localId === item.localId ? { ...x, status: 'uploading', progress: 5 } : x
+            x.localId === item.localId ? { ...x, status: 'uploading', progress: reusableMediaId ? 100 : 5 } : x
           )
         );
         const res = await apiClient.uploadFileDirectToR2(processed, 'chat_attachment', {
           signal: controller.signal,
+          existingMediaId: reusableMediaId,
           onProgress: (pct) => {
             setPendingImages((prev) =>
               prev.map((x) => (x.localId === item.localId ? { ...x, progress: pct } : x))
@@ -130,10 +133,11 @@ const ChatComposerInner: React.FC<ChatComposerProps> = ({
         return;
       }
       const msg = err instanceof Error ? err.message : 'Upload failed.';
+      const reusableId = err instanceof ApiError && err.mediaReusable ? err.mediaId : undefined;
       setPendingImages((prev) =>
         prev.map((x) =>
           x.localId === item.localId
-            ? { ...x, status: 'error', error: msg, abortController: undefined }
+            ? { ...x, status: 'error', error: msg, mediaId: reusableId, abortController: undefined }
             : x
         )
       );

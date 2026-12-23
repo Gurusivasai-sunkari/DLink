@@ -129,6 +129,7 @@ export interface CommunityPost {
   imageUrl?: string;
   imageUrls?: string[];
   mediaIds?: string[];
+  clientSubmissionId?: string;
   attachments?: MediaAttachmentItem[];
   tags: string[];
   timestamp: string;
@@ -138,6 +139,11 @@ export interface CommunityPost {
   reactions?: Partial<Record<ReactionType, number>>;
   myReaction?: ReactionType | null;
   bookmarked?: boolean;
+  /** Saved ordering belongs to the bookmark relationship, never publication age. */
+  bookmarkId?: string;
+  bookmarkedAt?: string;
+  commentCount?: number;
+  replyCount?: number;
   shares: number;
   poll?: PollData;
   comments: PostComment[];
@@ -232,6 +238,7 @@ export interface CommunityMessage {
   text: string;
   imageUrl?: string;
   mediaIds?: string[];
+  clientSubmissionId?: string;
   attachments?: MediaAttachmentItem[];
   fileName?: string;
   replyTo?: {
@@ -412,6 +419,7 @@ export interface OpenMicEntry {
   content: string;
   imageUrl?: string;
   mediaIds?: string[];
+  clientSubmissionId?: string;
   attachments?: MediaAttachmentItem[];
   isAnonymous: boolean;
   authorId?: string;

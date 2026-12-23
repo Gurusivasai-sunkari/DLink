@@ -6,13 +6,14 @@ interface SavedEmptyProps {
   status: 'loading' | 'error' | 'ready';
   onRetry: () => void;
   onExplore: () => void;
+  message?: string;
 }
 
-export function SavedEmpty({ kind, status, onExplore, onRetry }: SavedEmptyProps) {
+export function SavedEmpty({ kind, status, onExplore, onRetry, message }: SavedEmptyProps) {
   const notes = kind === 'notes';
   if (status !== 'ready') {
     return <div className="py-10 text-center text-sm text-[#55544E]">
-      <p role="status">{status === 'loading' ? 'Loading saved items?' : 'Could not load saved items.'}</p>
+      <p role="status">{status === 'loading' ? 'Loading saved items?' : message || 'Could not load saved items.'}</p>
       {status === 'error' && <button type="button" onClick={onRetry}
         className="mt-2 min-h-10 rounded-lg px-3 font-semibold text-[#69415F] hover:underline">Try again</button>}
     </div>;

@@ -1,4 +1,5 @@
 from functools import lru_cache
+from ipaddress import ip_network
 
 from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -9,6 +10,7 @@ class Settings(BaseSettings):
         env_file=".env",
         env_file_encoding="utf-8",
         extra="ignore",
+        hide_input_in_errors=True,
     )
 
     port: int = 4000
@@ -16,6 +18,7 @@ class Settings(BaseSettings):
     frontend_url: str = "http://localhost:5173"
     trust_proxy_headers: bool = False
     trusted_proxy_hops: int = 1
+    trusted_proxy_cidrs: str = ""  # Explicit direct peers; empty trusts no forwarded addresses.
 
     # Database (provider-independent PostgreSQL)
     database_url: str = ""
@@ -26,6 +29,9 @@ class Settings(BaseSettings):
     # JWT
     jwt_secret: str = ""
     jwt_expires_minutes: int = 1440
+    # Legacy transition flag: keep False while pre-FINAL-SEC-01 tokens without tv/sid may exist.
+    # Set REQUIRE_SESSION_CLAIMS=true after a clean launch to reject tokens missing tv or sid.
+    require_session_claims: bool = False
 
     # Google OAuth (any verified Google account)
     google_client_id: str = ""
@@ -84,13 +90,15 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _validate_security(self):
+        for cidr in self.trusted_proxy_cidrs.split(","):
+            if cidr.strip() and ip_network(cidr.strip(), strict=False).prefixlen == 0:
+                raise ValueError("Unrestricted trusted proxy networks are prohibited.")
+        if self.trusted_proxy_hops < 1:
+            raise ValueError("TRUSTED_PROXY_HOPS must be positive.")
         origin = self.frontend_url.strip().rstrip("/")
         if origin == "*" or not origin.startswith(("http://", "https://")):
             raise ValueError("FRONTEND_URL must be an explicit http(s) origin, not '*'.")
         self.frontend_url = origin
-
-        if self.super_admin_initial_password and len(self.super_admin_initial_password) < 10:
-            raise ValueError("SUPER_ADMIN_INITIAL_PASSWORD must be at least 10 characters.")
 
         rt_mgr = self.realtime_manager.strip().lower()
         if rt_mgr not in ("memory", "redis"):

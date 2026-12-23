@@ -1,7 +1,7 @@
 import logging
 import re
 import secrets
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field, field_validator
@@ -15,8 +15,9 @@ from app.integrations.authentication.google_oauth import (
     google_verification_failure_category,
     verify_google_id_token,
 )
+from app.integrations.realtime.socketio_server import revoke_user_sockets, run_async_from_thread
 from app.middleware.rate_limit import auth_rate_limiter
-from app.models import User, UserRole
+from app.models import AuditLog, User, UserRole, UserSession
 from app.security.jwt import AuthPayload, sign_auth_token
 from app.security.passwords import hash_password, verify_password
 from app.security.rbac import (
@@ -68,7 +69,7 @@ class OnboardingRequest(BaseModel):
             raise ValueError("Invalid college email.")
         allowed = get_settings().allowed_email_domain.strip().lower()
         domain = email.rsplit("@", 1)[1]
-        if allowed and domain != allowed and not domain.endswith("." + allowed):
+        if allowed and domain != allowed:
             raise ValueError(f"College email must be an @{allowed} address.")
         return email
 
@@ -95,6 +96,27 @@ class OnboardingRequest(BaseModel):
         if v.strip() != CURRENT_TERMS_VERSION:
             raise ValueError(f"Please accept the current Terms & Conditions ({CURRENT_TERMS_VERSION}).")
         return CURRENT_TERMS_VERSION
+
+
+def _issue_user_session_token(db: Session, user: User) -> str:
+    now = datetime.now(timezone.utc)
+    expires_at = now + timedelta(minutes=get_settings().jwt_expires_minutes)
+    sid = secrets.token_urlsafe(24)
+    db.add(
+        UserSession(
+            id=sid,
+            userId=user.id,
+            expiresAt=expires_at,
+            createdAt=now,
+        )
+    )
+    db.commit()
+    return sign_auth_token(
+        user.id,
+        user.role,
+        token_version=int(getattr(user, "tokenVersion", 0) or 0),
+        session_id=sid,
+    )
 
 
 def _serialize_self_user(user: User) -> dict:
@@ -234,7 +256,7 @@ def google_sign_in(body: GoogleSignInRequest, db: Session = Depends(get_db)):
             detail="Account is suspended. Submit an appeal to review.",
         )
 
-    token = sign_auth_token(user.id, user.role)
+    token = _issue_user_session_token(db, user)
     return {
         "token": token,
         "onboardingCompleted": user.onboardingCompleted,
@@ -309,8 +331,15 @@ def complete_onboarding(
     user.termsAcceptedVersion = CURRENT_TERMS_VERSION
     user.termsAcceptedAt = datetime.now(timezone.utc)
     user.onboardingCompleted = True
-    db.commit()
-    db.refresh(user)
+    try:
+        db.commit()
+        db.refresh(user)
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Registration number or college email is already linked to an existing account.",
+        )
 
     return {"ok": True, "user": _serialize_self_user(user)}
 
@@ -332,7 +361,7 @@ def admin_login(body: AdminLoginRequest, db: Session = Depends(get_db)):
     if user.isSuspended:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin account is suspended.")
 
-    token = sign_auth_token(user.id, user.role)
+    token = _issue_user_session_token(db, user)
     return {
         "token": token,
         "mustChangePassword": user.mustChangePassword,
@@ -376,8 +405,17 @@ def change_admin_password(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
 
     user.mustChangePassword = False
-    db.commit()
-    return {"ok": True}
+    user.tokenVersion = int(getattr(user, "tokenVersion", 0) or 0) + 1
+    now = datetime.now(timezone.utc)
+    db.query(UserSession).filter(
+        UserSession.userId == user.id,
+        UserSession.revokedAt.is_(None),
+    ).update({"revokedAt": now}, synchronize_session=False)
+    db.add(AuditLog(adminId=user.id, action="ADMIN_PASSWORD_CHANGED", targetId=user.id,
+                    details="Administrator completed password change."))
+    token = _issue_user_session_token(db, user)
+    run_async_from_thread(revoke_user_sockets, user.id)
+    return {"ok": True, "token": token}
 
 
 @router.get("/me")
@@ -386,5 +424,16 @@ def get_me(request: Request, _auth: AuthPayload = Depends(get_current_user_allow
 
 
 @router.post("/logout")
-def logout(_auth: AuthPayload = Depends(get_current_user_allow_suspended)):
+def logout(
+    auth: AuthPayload = Depends(get_current_user_allow_suspended),
+    db: Session = Depends(get_db),
+):
+    if auth.session_id:
+        now = datetime.now(timezone.utc)
+        db.query(UserSession).filter(
+            UserSession.id == auth.session_id,
+            UserSession.userId == auth.user_id,
+            UserSession.revokedAt.is_(None),
+        ).update({"revokedAt": now}, synchronize_session=False)
+        db.commit()
     return {"ok": True}

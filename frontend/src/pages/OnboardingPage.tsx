@@ -61,7 +61,10 @@ export const OnboardingPage: React.FC<OnboardingPageProps> = ({
       setError('All registration fields are mandatory.');
       return;
     }
-    if (!normalizedCollegeEmail.endsWith('@srmap.edu.in')) {
+    if (
+      !/^[^\s@]+@[^\s@.]+(\.[^\s@.]+)*\.[^\s@.]{2,}$/.test(normalizedCollegeEmail) ||
+      normalizedCollegeEmail.split('@')[1] !== 'srmap.edu.in'
+    ) {
       setError('College email must be an @srmap.edu.in address.');
       return;
     }

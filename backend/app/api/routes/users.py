@@ -361,18 +361,48 @@ def list_notifications(
     }
 
 
+_NOTIFICATION_BATCH_SIZE = 500
+
+
+def _emit_user_notification_sync(user_id: str, event: str, notification_ids: list[str], *, bulk: bool) -> None:
+    """Emit notification state change to the owner's private room after DB commit."""
+    if not notification_ids:
+        return
+    # Avoid oversized Socket.IO frames on huge inboxes; client falls back to bounded reconciliation.
+    payload: dict[str, object] = (
+        {"bulk": True, "truncated": True}
+        if len(notification_ids) > _NOTIFICATION_BATCH_SIZE
+        else {"notificationIds": notification_ids, "bulk": bulk}
+    )
+    try:
+        emit_realtime_sync(
+            event,
+            payload,
+            rooms=[f"user:{user_id}"],
+        )
+    except Exception:
+        # Realtime delivery failure must never reverse a committed DB state change.
+        pass
+
+
 @router.patch("/notifications/{notification_id}/read")
 def mark_notification_read(
     notification_id: str,
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    db.query(Notification).filter(
-        Notification.id == notification_id,
-        Notification.userId == auth.user_id,
-    ).update({"read": True})
+    updated = (
+        db.query(Notification)
+        .filter(
+            Notification.id == notification_id,
+            Notification.userId == auth.user_id,
+        )
+        .update({"read": True}, synchronize_session=False)
+    )
     db.commit()
-    return {"ok": True}
+    affected = [notification_id] if updated else []
+    _emit_user_notification_sync(auth.user_id, "notification:read", affected, bulk=False)
+    return {"ok": True, "notificationIds": affected}
 
 
 @router.post("/notifications/read-all")
@@ -380,12 +410,24 @@ def mark_all_notifications_read(
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    db.query(Notification).filter(
-        Notification.userId == auth.user_id,
-        Notification.read.is_(False),
-    ).update({"read": True})
+    affected_ids = [
+        row[0]
+        for row in db.query(Notification.id)
+        .filter(
+            Notification.userId == auth.user_id,
+            Notification.read.is_(False),
+        )
+        .all()
+    ]
+    for i in range(0, len(affected_ids), _NOTIFICATION_BATCH_SIZE):
+        chunk = affected_ids[i : i + _NOTIFICATION_BATCH_SIZE]
+        db.query(Notification).filter(
+            Notification.id.in_(chunk),
+            Notification.userId == auth.user_id,
+        ).update({"read": True}, synchronize_session=False)
     db.commit()
-    return {"ok": True}
+    _emit_user_notification_sync(auth.user_id, "notification:read", affected_ids, bulk=True)
+    return {"ok": True, "notificationIds": affected_ids}
 
 
 @router.delete("/notifications/{notification_id}")
@@ -394,12 +436,18 @@ def delete_notification(
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    db.query(Notification).filter(
-        Notification.id == notification_id,
-        Notification.userId == auth.user_id,
-    ).delete(synchronize_session=False)
+    deleted = (
+        db.query(Notification)
+        .filter(
+            Notification.id == notification_id,
+            Notification.userId == auth.user_id,
+        )
+        .delete(synchronize_session=False)
+    )
     db.commit()
-    return {"ok": True}
+    affected = [notification_id] if deleted else []
+    _emit_user_notification_sync(auth.user_id, "notification:deleted", affected, bulk=False)
+    return {"ok": True, "notificationIds": affected}
 
 
 @router.delete("/notifications")
@@ -407,11 +455,21 @@ def clear_all_notifications(
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    db.query(Notification).filter(Notification.userId == auth.user_id).delete(
-        synchronize_session=False
-    )
+    deleted_ids = [
+        row[0]
+        for row in db.query(Notification.id)
+        .filter(Notification.userId == auth.user_id)
+        .all()
+    ]
+    for i in range(0, len(deleted_ids), _NOTIFICATION_BATCH_SIZE):
+        chunk = deleted_ids[i : i + _NOTIFICATION_BATCH_SIZE]
+        db.query(Notification).filter(
+            Notification.id.in_(chunk),
+            Notification.userId == auth.user_id,
+        ).delete(synchronize_session=False)
     db.commit()
-    return {"ok": True}
+    _emit_user_notification_sync(auth.user_id, "notification:deleted", deleted_ids, bulk=True)
+    return {"ok": True, "notificationIds": deleted_ids}
 
 
 @router.post("/appeals", status_code=status.HTTP_201_CREATED)

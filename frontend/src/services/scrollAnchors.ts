@@ -27,15 +27,39 @@ export function createScrollAnchors(surface: HTMLElement) {
       refresh();
       // Anchor rows follow document order (including row-major card grids).
       // Binary search avoids a full layout scan and reaches arbitrarily late pages.
+      const isHidden = (r: DOMRect) => r.height === 0 && r.width === 0;
       let low = 0; let high = nodes.length;
       while (low < high) {
         const middle = (low + high) >>> 1;
-        if (nodes[middle].getBoundingClientRect().bottom <= inset) low = middle + 1;
-        else high = middle;
+        let probe = middle;
+        let rect = nodes[probe].getBoundingClientRect();
+        // A display:none anchor reports rect.bottom=0; step to a nearby laid-out node
+        // so hidden nodes past the fold cannot misdirect the binary search.
+        if (isHidden(rect)) {
+          let left = probe - 1;
+          while (left >= low && isHidden(nodes[left].getBoundingClientRect())) left--;
+          if (left >= low) {
+            probe = left;
+            rect = nodes[probe].getBoundingClientRect();
+          } else {
+            let right = probe + 1;
+            while (right < high && isHidden(nodes[right].getBoundingClientRect())) right++;
+            if (right >= high) {
+              high = middle;
+              continue;
+            }
+            probe = right;
+            rect = nodes[probe].getBoundingClientRect();
+          }
+        }
+        if (rect.bottom <= inset) low = probe + 1;
+        else high = probe;
       }
-      for (let i = low; i < Math.min(nodes.length, low + 6); i++) {
+      let checkedVisible = 0;
+      for (let i = low; i < nodes.length && checkedVisible < 6; i++) {
         const node = nodes[i]; const rect = node.getBoundingClientRect();
-        if (rect.height === 0 && rect.width === 0) continue;
+        if (isHidden(rect)) continue;
+        checkedVisible++;
         if (rect.bottom > inset && rect.top < height) return { anchor: node.dataset.scrollAnchor, offset: rect.top };
       }
       return undefined;

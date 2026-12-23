@@ -2,8 +2,9 @@ import { claimChatArrival, isUnreadChatArrival } from './services/communityUnrea
 import { useLocalStorage } from './hooks/useLocalStorage';
 import { listenFunZoneContent, loadFunZoneContent, publishFunMetadata } from './services/funZoneContent';
 import { funZoneUnseen } from './services/funZoneUnseen';
-import { useNavigationScroll } from './hooks/useNavigationState';
+import { useNavigationScroll, useViewState } from './hooks/useNavigationState';
 import { navigationState } from './services/navigationState';
+import { createSavedPosts, withSavedCommentTotals, type BookmarkConfirmation } from './services/savedPosts';
 import { FullscreenImageViewer } from './components/media/FullscreenImageViewer';
 import { imageViewer } from './components/media/imageViewerState';
 import { normalizeSearchQuery } from './services/remoteSearch';
@@ -14,7 +15,7 @@ import {
   type FeedBoundary,
 } from './services/feedReconciliation';
 import type { ForYouHighlight } from './types';
-import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   CURRENT_USER,
   INITIAL_AUDIT_LOGS as DEMO_AUDIT_LOGS,
@@ -71,6 +72,7 @@ import {
   isBackendConfigured,
   invalidateCommunityDetails,
   invalidateFeedReads,
+  invalidateSavedReads,
   resolvePrivateMediaUrl,
   setUnauthorizedHandler,
 } from './services/api';
@@ -91,7 +93,7 @@ import {
 } from './services/mappers';
 import {
   createMutationLocks, createToggleIntents, deleteWithReconciliation, findComment,
-  createReplyDeletions, settleReplyDeletion, withoutReplies, insertConfirmed, insertConfirmedComment, retainAtPosition, updateComment, withReaction, projectInbox, runOwnedSubmission, validPostReply, visibleMutationPosts,
+  createReplyDeletions, settleReplyDeletion, withoutReplies, insertConfirmed, insertConfirmedComment, retainAtPosition, updateComment, withReaction, projectInbox, applyRemoteNotificationRead, applyRemoteNotificationDelete, runOwnedSubmission, validPostReply, visibleMutationPosts,
 } from './services/mutationOwnership';
 import { AppLayout } from './layouts/AppLayout';
 import { ReportModal } from './components/ReportModal';
@@ -520,12 +522,37 @@ function SessionApp({ initialNotice, resetView }: {
   const [removingPostIds, setRemovingPostIds] = useState<ReadonlySet<string>>(() => new Set());
   const postFromProfile = useRef(new Map<string, CommunityPost>());
   const [postInteractionVersion, updatePostInteractionVersion] = useState(0);
+  const [savedCollection] = useState<ReturnType<typeof createSavedPosts>>(() => createSavedPosts({
+    page: async (cursor, signal) => {
+      const page = await apiClient.listSavedPosts({ cursor }, { signal });
+      return { ...page, items: page.items.map(raw => mapBackendPost(raw, currentUserIdRef.current)) };
+    },
+    resolve: async (ids, signal) => {
+      const value = await apiClient.resolveSavedPosts(ids, signal);
+      return { ...value, items: value.items.map(raw => mapBackendPost(raw, currentUserIdRef.current)) };
+    },
+    states: async (ids, signal) => (await apiClient.getBookmarkStates(ids, signal)).items,
+    allowed: canRetainPost,
+    unavailable: (id, post) => invalidatePost(id, post),
+    invalidateReads: invalidateSavedReads,
+    hasExternalPost: id => Boolean(collectionsRef.current.posts.some(post => post.id === id) || postFromProfile.current.has(id)),
+    bookmarkChanged: value => {
+      writeBounded(bookmarkedPosts.current, value.postId, value.bookmarked, 512);
+      updatePostInteraction(value.postId, post => post.bookmarked === value.bookmarked ? post : { ...post, bookmarked: value.bookmarked });
+    },
+  }));
+  const savedSnapshot = useSyncExternalStore(savedCollection.subscribe, savedCollection.snapshot, savedCollection.snapshot);
+  const ensureSavedPosts = useCallback(() => { if (hasBackendAuth()) void savedCollection.ensure(); }, [savedCollection]);
+  const pauseSavedPosts = useCallback(() => savedCollection.pause(), [savedCollection]);
+  const refreshSavedPosts = useCallback(() => { if (hasBackendAuth()) void savedCollection.refresh(); }, [savedCollection]);
+  const loadMoreSavedPosts = useCallback(() => savedCollection.loadMore(), [savedCollection]);
 
   const updatePostInteraction = (id: string, patch: (post: CommunityPost) => CommunityPost) => {
+    const change = (post: CommunityPost) => withSavedCommentTotals(post, patch(post));
     const apply = (list: CommunityPost[]) => {
       const index = list.findIndex((post) => post.id === id);
       if (index === -1) return list;
-      const updated = patch(list[index]);
+      const updated = change(list[index]);
       if (updated === list[index]) return list;
       const next = list.slice();
       next[index] = updated;
@@ -535,13 +562,14 @@ function SessionApp({ initialNotice, resetView }: {
     setPendingFeedPosts(apply);
     setPosts(apply);
     const profilePost = postFromProfile.current.get(id);
+    savedCollection.update(id, change, collectionsRef.current.posts.find(post => post.id === id) ?? profilePost);
     if (profilePost) {
-      postFromProfile.current.set(id, patch(profilePost));
+      postFromProfile.current.set(id, change(profilePost));
       updatePostInteractionVersion((version) => version + 1);
     }
   };
   const getMutationPost = (id: string) =>
-    collectionsRef.current.posts.find((post) => post.id === id) ?? postFromProfile.current.get(id);
+    collectionsRef.current.posts.find((post) => post.id === id) ?? postFromProfile.current.get(id) ?? savedCollection.get(id);
   const capturePostMutation = (post: CommunityPost) => {
     const ownsPost = currentPostAccess().capture(post.id);
     const ownsRoom = post.communityId ? currentRoomAccess().captureVersion(post.communityId) : () => true;
@@ -733,6 +761,9 @@ function SessionApp({ initialNotice, resetView }: {
     else revokePost(id);
     unverifiedDeletes.current.delete(id);
     postFromProfile.current.delete(id);
+    const savedPost = savedCollection.get(id);
+    if (savedPost) revokeContentMedia(savedPost);
+    savedCollection.deny(id);
     bookmarkedPosts.current.delete(id);
     if (deletingPosts.current.delete(id)) setHiddenPostIds(new Set(deletingPosts.current));
     if (detail) revokeContentMedia(detail);
@@ -761,6 +792,9 @@ function SessionApp({ initialNotice, resetView }: {
     {
       const restrictedPosts = new Map<string, CommunityPost>();
       for (const item of collectionsRef.current.posts) {
+        if (item.communityId === id && (!keepCampusPosts || !item.isSharedToCampus)) restrictedPosts.set(item.id, item);
+      }
+      for (const item of savedCollection.snapshot().posts) {
         if (item.communityId === id && (!keepCampusPosts || !item.isSharedToCampus)) restrictedPosts.set(item.id, item);
       }
       for (const entry of feedCacheRef.current.values()) {
@@ -999,6 +1033,10 @@ function SessionApp({ initialNotice, resetView }: {
       }).catch(() => undefined);
     };
     const unsubs = [
+      realtimeClient.subscribe<{ postId: string; bookmarked: boolean; eventId?: string }>('bookmark:updated', ev => {
+        if (!isMountedRef.current || invalidated.current) return;
+        void savedCollection.remote(ev);
+      }),
       realtimeClient.subscribe<{ post: any }>('post:created', (ev) => {
         if (!isMountedRef.current || !ev?.post?.id) return;
         const mapped = mapBackendPost(ev.post, currentUserIdRef.current);
@@ -1041,18 +1079,13 @@ function SessionApp({ initialNotice, resetView }: {
         isSharedToCampus?: boolean;
       }>('post:updated', (ev) => {
         if (!isMountedRef.current || !ev?.id) return;
-        setPosts((prev) =>
-          prev.map((p) =>
-            p.id === ev.id
-              ? {
+        updatePostInteraction(ev.id, p => ({
                   ...p,
                   ...(ev.title !== undefined ? { title: ev.title ?? undefined } : {}),
                   ...(ev.content !== undefined ? { content: ev.content } : {}),
                   ...(ev.isSharedToCampus !== undefined ? { isSharedToCampus: ev.isSharedToCampus } : {}),
-                }
-              : p
-          )
-        );
+        }));
+        void savedCollection.rehydrate(ev.id);
       }),
       realtimeClient.subscribe<{ postId: string; commentId: string }>('comment:deleted', (ev) => {
         if (!isMountedRef.current || !ev?.postId || !ev?.commentId) return;
@@ -1061,6 +1094,7 @@ function SessionApp({ initialNotice, resetView }: {
         replyDeletes.hide(ev.postId, ev.commentId);
         updatePostInteraction(ev.postId, (item) => withoutReplies(item, new Set([ev.commentId])));
         updatePostInteractionVersion((v) => v + 1);
+        void savedCollection.rehydrate(ev.postId, 'comment-deleted:' + ev.commentId);
       }),
       realtimeClient.subscribe<{ postId: string; parentId?: string | null; comment: any }>(
         'comment:created',
@@ -1098,6 +1132,7 @@ function SessionApp({ initialNotice, resetView }: {
           updatePostInteraction(ev.postId, (post) => ({
             ...post, comments: insertConfirmedComment(post.comments, mappedComment, ev.parentId ?? undefined),
           }));
+          void savedCollection.rehydrate(ev.postId, 'comment-created:' + rawC.id);
         }
       ),
       realtimeClient.subscribe<{
@@ -1130,11 +1165,38 @@ function SessionApp({ initialNotice, resetView }: {
         }
       ),
       realtimeClient.subscribe<{ notification: any }>('notification:created', (ev) => {
-        if (!isMountedRef.current || !ev?.notification?.id) return;
+        if (!isMountedRef.current || invalidated.current || !ev?.notification?.id) return;
         const mapped = mapBackendNotification(ev.notification);
+        if (clearedNotifications.current.has(mapped.id)) return;
         setNotifications((prev) =>
           prev.some((n) => n.id === mapped.id) ? prev : [mapped, ...prev]
         );
+      }),
+      realtimeClient.subscribe<{ notificationIds?: string[]; bulk?: boolean }>('notification:read', (ev) => {
+        if (!isMountedRef.current || invalidated.current) return;
+        if (Array.isArray(ev?.notificationIds) && ev.notificationIds.length > 0) {
+          const ids = ev.notificationIds;
+          setNotifications((prev) => applyRemoteNotificationRead(prev, ids, confirmedNotificationReads.current));
+        } else if (ev?.bulk && hasBackendAuth()) {
+          const inboxAtStart = new Map(collectionsRef.current.notifications.map((item) => [item.id, item]));
+          apiClient.getNotifications().then((res) => {
+            if (!isMountedRef.current || invalidated.current) return;
+            setNotifications((prev) => mergeRecoveryRecords(prev, res.notifications.map(mapBackendNotification), inboxAtStart));
+          }).catch(() => {});
+        }
+      }),
+      realtimeClient.subscribe<{ notificationIds?: string[]; bulk?: boolean }>('notification:deleted', (ev) => {
+        if (!isMountedRef.current || invalidated.current) return;
+        if (Array.isArray(ev?.notificationIds) && ev.notificationIds.length > 0) {
+          const ids = ev.notificationIds;
+          setNotifications((prev) => applyRemoteNotificationDelete(prev, ids, clearedNotifications.current));
+        } else if (ev?.bulk && hasBackendAuth()) {
+          const inboxAtStart = new Map(collectionsRef.current.notifications.map((item) => [item.id, item]));
+          apiClient.getNotifications().then((res) => {
+            if (!isMountedRef.current || invalidated.current) return;
+            setNotifications((prev) => mergeRecoveryRecords(prev, res.notifications.map(mapBackendNotification), inboxAtStart));
+          }).catch(() => {});
+        }
       }),
       realtimeClient.subscribe('study:doubt_created', refreshStudy),
       realtimeClient.subscribe('study:doubt_updated', refreshStudy),
@@ -1146,6 +1208,11 @@ function SessionApp({ initialNotice, resetView }: {
             ? prev.map((c) => (c.id === mapped.id ? { ...c, ...mapped, isJoined: c.isJoined } : c))
             : [mapped, ...prev]
         );
+      }),
+      realtimeClient.subscribe<{ communityId?: string }>('community:membership_revoked', (ev) => {
+        if (!isMountedRef.current || invalidated.current || !ev?.communityId) return;
+        const comm = collectionsRef.current.communities.find((c) => c.id === ev.communityId);
+        invalidateCommunity(ev.communityId, comm?.visibility === 'PUBLIC');
       }),
       realtimeClient.subscribe<{ community: any }>('community:updated', (ev) => {
         if (!isMountedRef.current || !ev?.community?.id) return;
@@ -1293,7 +1360,7 @@ function SessionApp({ initialNotice, resetView }: {
         connectedLast = connected;
         if (!connected) return;
         setRealtimeError(null);
-        if (hasSocketConnectedRef.current) recovery.reconnect();
+        if (hasSocketConnectedRef.current) { recovery.reconnect(); void savedCollection.reconnect(); }
         hasSocketConnectedRef.current = true;
       },
       onRoomDenied: invalidateCommunity,
@@ -1889,7 +1956,7 @@ function SessionApp({ initialNotice, resetView }: {
 
   const blockedIds = useMemo(() => new Set(blockedAuthors.map((b) => b.id)), [blockedAuthors]);
   const projectBookmark = useCallback((post: CommunityPost) => {
-    post = replyDeletes.project(post);
+    post = withSavedCommentTotals(post, replyDeletes.project(post));
     const bookmarked = bookmarkedPosts.current.get(post.id);
     return bookmarked === undefined || bookmarked === post.bookmarked ? post : { ...post, bookmarked };
   }, [replyDeletes, postInteractionVersion, posts]);
@@ -2049,8 +2116,9 @@ function SessionApp({ initialNotice, resetView }: {
   };
 
   const handleToggleArchivePost = (postId: string) => {
-    const target = posts.find((p) => p.id === postId);
+    const target = getMutationPost(postId);
     if (!target) return;
+    const owns = capturePostMutation(target);
     const prevArchived = Boolean(target.isArchived);
     const nextArchived = !prevArchived;
     setPosts((prev) =>
@@ -2060,6 +2128,9 @@ function SessionApp({ initialNotice, resetView }: {
       apiClient
         .toggleArchivePost(postId)
         .then((res) => {
+          if (!owns()) return;
+          savedCollection.stale();
+          void savedCollection.rehydrate(postId);
           setPosts((prev) =>
             prev.map((p) => (p.id === postId ? { ...p, isArchived: res.isArchived } : p))
           );
@@ -2071,6 +2142,7 @@ function SessionApp({ initialNotice, resetView }: {
           );
         })
         .catch((err) => {
+          if (!owns()) return;
           setPosts((prev) =>
             prev.map((p) => (p.id === postId ? { ...p, isArchived: prevArchived } : p))
           );
@@ -2115,6 +2187,7 @@ function SessionApp({ initialNotice, resetView }: {
       }));
 
     setPosts(patchPostsList);
+    savedCollection.updateAll(post => patchPostsList([post])[0]);
     setPendingFeedPosts(patchPostsList);
     feedCacheRef.current.forEach((entry) => {
       if (entry) entry.posts = patchPostsList(entry.posts);
@@ -2198,7 +2271,12 @@ function SessionApp({ initialNotice, resetView }: {
   const handleToggleBookmark = (postId: string) => {
     const post = getMutationPost(postId);
     if (!post || deletingPosts.current.has(postId) || !canRetainPost(post)) return;
+    const owns = capturePostMutation(post);
+    let metadata: BookmarkConfirmation | undefined;
+    let lastPaint = Boolean(projectBookmark(post).bookmarked);
     const paint = (bookmarked: boolean) => {
+      lastPaint = bookmarked;
+      savedCollection.intent(postId, bookmarked, post);
       writeBounded(bookmarkedPosts.current, postId, bookmarked, 512);
       updatePostInteraction(postId, (item) => ({ ...item, bookmarked }));
     };
@@ -2209,16 +2287,29 @@ function SessionApp({ initialNotice, resetView }: {
     }
     void bookmarkIntents.change(postId, (value) => !value, {
       current,
-      owns: capturePostMutation(post),
+      owns,
       paint,
-      send: async () => (await apiClient.toggleBookmark(postId)).bookmarked,
-      reconcile: async () => Boolean((await apiClient.getPost(postId, AbortSignal.timeout(3000))).post.bookmarked),
-      failed: (error) => showToast(error instanceof Error ? error.message : 'Bookmark update failed', 'warning'),
+      send: async () => {
+        metadata = await apiClient.toggleBookmark(postId);
+        if (owns()) savedCollection.acknowledge(metadata.eventId);
+        return metadata.bookmarked;
+      },
+      reconcile: async () => {
+        const value = await apiClient.getBookmarkState(postId, { signal: AbortSignal.timeout(3000) });
+        if (owns() && !value.available) invalidatePost(postId, post);
+        metadata = value;
+        return value.bookmarked;
+      },
+      confirmed: value => savedCollection.settle(postId, value, metadata),
+      failed: (error) => {
+        savedCollection.settle(postId, lastPaint, metadata); savedCollection.stale();
+        showToast(error instanceof Error ? error.message : 'Bookmark update failed', 'warning');
+      },
     });
   };
 
   const handleSharePost = async (postId: string) => {
-    const target = posts.find((p) => p.id === postId);
+    const target = getMutationPost(postId);
     setPosts((prev) =>
       prev.map((p) => (p.id === postId ? { ...p, shares: p.shares + 1 } : p))
     );
@@ -2302,6 +2393,7 @@ function SessionApp({ initialNotice, resetView }: {
       updatePostInteraction(postId, (item) => ({
         ...item, comments: insertConfirmedComment(item.comments, comment, raw?.parentId ?? rootParent),
       }));
+      void savedCollection.rehydrate(postId, 'comment-created:' + comment.id);
       showToast(held ? 'Held for moderation review.' : parentId ? 'Reply posted' : 'Comment posted',
         held ? 'warning' : 'success');
       return true;
@@ -2346,6 +2438,7 @@ function SessionApp({ initialNotice, resetView }: {
         () => replyDeletes.reveal(postId, commentId),
         () => updatePostInteraction(postId, (item) => withoutReplies(item, new Set([commentId]))));
       if (!result) return;
+      if (result.kind === 'deleted') void savedCollection.rehydrate(postId, 'comment-deleted:' + commentId);
       updatePostInteractionVersion((v) => v + 1);
       if (result.kind === 'deleted') showToast('Reply deleted', 'info');
       else if ('error' in result) showToast(result.error instanceof Error ? result.error.message : 'Could not delete reply', 'warning');
@@ -2405,6 +2498,7 @@ function SessionApp({ initialNotice, resetView }: {
           mediaIds: newPost.mediaIds,
           tags: newPost.tags,
           pollJson: newPost.poll ? (newPost.poll as unknown as Record<string, unknown>) : null,
+          clientSubmissionId: newPost.clientSubmissionId,
         });
         const createdPost: CommunityPost = {
           ...newPost,
@@ -2892,6 +2986,7 @@ function SessionApp({ initialNotice, resetView }: {
     endSession('home', import.meta.env.PROD ? 'Local data cleared. Signed out.' : 'Demo data reset to SRM AP defaults!');
   };
 
+  const [savedTab] = useViewState<'posts' | 'notes'>('saved:tab', 'posts');
   const scrollEnabled = !checkingSession && (hasBackendAuth() || demoActive) &&
     !['terms', 'privacy', 'admin-login', 'not-found', 'access-denied'].includes(activeSection) &&
     !(activeSection === 'communities' && activeCommunityChatId);
@@ -2904,7 +2999,8 @@ function SessionApp({ initialNotice, resetView }: {
     activeSection === 'search' ? normalizeSearchQuery(searchQuery) : null,
   ]) : null, activeSection === 'profile' ? 'profile:' + (viewingStudent?.id ?? user.id) + ':'
     : activeSection === 'communities' ? 'communities:' + (activeCommunityDetailId ?? 'directory') + ':'
-    : activeSection + ':', !backendLoading && !feedLoading && !communitiesLoading);
+    : activeSection + ':', activeSection === 'saved' ? savedTab === 'notes' ? savedNotesStatus !== 'loading' : !['idle', 'loading'].includes(savedSnapshot.status)
+    : !backendLoading && !feedLoading && !communitiesLoading);
 
   if (checkingSession) {
     return (
@@ -3029,14 +3125,15 @@ function SessionApp({ initialNotice, resetView }: {
     for (const id of ids) pending.set(id, (pending.get(id) ?? 0) + 1);
     setPendingNotificationReads(new Set(pending.keys()));
     try {
+      let committedIds = ids;
       if (hasBackendAuth()) {
-        if (bulk) await apiClient.markAllNotificationsRead();
-        else await apiClient.markNotificationRead(ids[0]);
+        const res = bulk
+          ? await apiClient.markAllNotificationsRead()
+          : await apiClient.markNotificationRead(ids[0]);
+        if (Array.isArray(res?.notificationIds)) committedIds = res.notificationIds;
       }
       if (!op.owns()) return;
-      for (const id of ids) writeBounded(confirmedNotificationReads.current, id, true, 512);
-      const read = new Set(ids);
-      setNotifications((prev) => prev.map((item) => read.has(item.id) ? { ...item, read: true } : item));
+      setNotifications((prev) => applyRemoteNotificationRead(prev, committedIds, confirmedNotificationReads.current));
     } catch {
       if (op.owns()) showToast(bulk ? 'Could not mark all notifications as read' : 'Could not mark notification as read', 'warning');
     } finally {
@@ -3802,11 +3899,22 @@ function SessionApp({ initialNotice, resetView }: {
       {activeSection === 'saved' && (
         <SavedPage
           user={user}
-          posts={savedCandidates}
+          posts={hasBackendAuth() ? savedSnapshot.posts.filter(canShowPost).map(projectBookmark) : savedCandidates}
           notes={notes}
-          postsStatus={backendLoading || feedLoading ? 'loading' : backendError ? 'error' : 'ready'}
+          postsStatus={!hasBackendAuth() ? 'ready' : ['idle', 'loading'].includes(savedSnapshot.status) ? 'loading'
+            : ['error', 'denied', 'expired'].includes(savedSnapshot.status) ? 'error' : 'ready'}
+          postsError={savedSnapshot.error}
+          hasMorePosts={hasBackendAuth() && savedSnapshot.hasMore}
+          loadingMorePosts={savedSnapshot.loadingMore}
+          morePostsError={savedSnapshot.moreError}
+          onLoadMorePosts={loadMoreSavedPosts}
+          onEnsurePosts={ensureSavedPosts}
+          onPausePosts={pauseSavedPosts}
+          hiddenPostIds={hiddenPostIds}
+          removingPostIds={removingPostIds}
+          onDeletePost={handleDeletePost}
           notesStatus={hasBackendAuth() ? savedNotesStatus : 'ready'}
-          onRetryPosts={() => void hydrateFromBackend(user.role, user.id)}
+          onRetryPosts={refreshSavedPosts}
           onRetryNotes={() => void ensureSectionData('saved')}
           onExploreFeed={() => navigate('home')}
           onExploreStudy={() => navigate('study-hub')}
@@ -3841,7 +3949,16 @@ function SessionApp({ initialNotice, resetView }: {
           }}
           onClearViewingStudent={() => setViewingStudent(null)}
           posts={visiblePosts}
-          savedCandidates={savedCandidates}
+          savedCandidates={hasBackendAuth() ? savedSnapshot.posts.filter(canShowPost).map(projectBookmark) : savedCandidates}
+          onEnsureSaved={ensureSavedPosts}
+          onPauseSaved={pauseSavedPosts}
+          onRetrySaved={refreshSavedPosts}
+          savedStatus={savedSnapshot.status}
+          savedError={savedSnapshot.error}
+          moreSavedError={savedSnapshot.moreError}
+          hasMoreSaved={savedSnapshot.hasMore}
+          loadingMoreSaved={savedSnapshot.loadingMore}
+          onLoadMoreSaved={loadMoreSavedPosts}
           isBackendAuth={hasBackendAuth()}
           hiddenPostIds={hiddenPostIds}
           removingPostIds={removingPostIds}
@@ -3886,10 +4003,13 @@ function SessionApp({ initialNotice, resetView }: {
             if (!op) return;
             const cleared = new Set(inbox.map((item) => item.id));
             try {
-              if (hasBackendAuth()) await apiClient.clearNotifications();
+              let committedIds = Array.from(cleared);
+              if (hasBackendAuth()) {
+                const res = await apiClient.clearNotifications();
+                if (Array.isArray(res?.notificationIds)) committedIds = res.notificationIds;
+              }
               if (!op.owns()) return;
-              for (const id of cleared) writeBounded(clearedNotifications.current, id, true, 512);
-              setNotifications((prev) => prev.filter((item) => !cleared.has(item.id)));
+              setNotifications((prev) => applyRemoteNotificationDelete(prev, committedIds, clearedNotifications.current));
               showToast('Notifications cleared', 'info');
             } catch {
               if (op.owns()) showToast('Could not clear notifications', 'warning');

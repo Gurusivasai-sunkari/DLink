@@ -56,7 +56,10 @@ class BoundedImageProcessingGate:
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="Image processing queue is full. Please retry shortly.",
-                headers={"Retry-After": "3"},
+                headers={
+                    "Retry-After": "3",
+                    "X-DLink-Error-Code": "IMAGE_PROCESSING_BUSY",
+                },
             )
 
         self._in_flight += 1
@@ -69,7 +72,10 @@ class BoundedImageProcessingGate:
                 raise HTTPException(
                     status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                     detail="Image processing timed out waiting for capacity. Please retry shortly.",
-                    headers={"Retry-After": "3"},
+                    headers={
+                        "Retry-After": "3",
+                        "X-DLink-Error-Code": "IMAGE_PROCESSING_BUSY",
+                    },
                 )
 
             self._active += 1

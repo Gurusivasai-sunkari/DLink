@@ -1,0 +1,23 @@
+{
+  "subscriptionId": "__AUTHORIZED_SUBSCRIPTION_GUID__",
+  "tenantId": "__AUTHORIZED_TENANT_GUID__",
+  "resourceGroup": "dlink-production-rg",
+  "location": "southeastasia",
+  "planName": "dlink-production-plan",
+  "webAppName": "__GLOBALLY_UNIQUE_APP_NAME__",
+  "sku": "B2",
+  "image": "ghcr.io/__TEAM__/__PRIVATE_IMAGE__@sha256:__VERIFIED_DIGEST__",
+  "frontendOrigin": "https://__PROJECT__.pages.dev",
+  "environmentId": "production",
+  "customApiHostname": "",
+  "healthCheckPath": "/api/health/ready",
+  "tags": { "project": "DLink", "owner": "__AUTHORIZED_TEAM__" },
+  "attestations": {
+    "existingSuperAdminConfirmed": false,
+    "schemaCompatibilityConfirmed": false,
+    "performanceValuesApproved": false,
+    "proxyContractVerified": false,
+    "capacityAndQuotaReviewed": false,
+    "maintenanceWindowApproved": false
+  }
+}

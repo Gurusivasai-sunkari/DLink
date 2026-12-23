@@ -272,6 +272,38 @@ export function projectInbox(
       ? { ...item, read: true } : item);
 }
 
+function setBoundedFlag(map: Map<string, true>, id: string, limit = 512): void {
+  if (!map.has(id) && map.size >= limit) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+  map.set(id, true);
+}
+
+/** Apply remote notification:read identifiers idempotently without touching newer notifications. */
+export function applyRemoteNotificationRead(
+  notifications: AppNotification[],
+  ids: readonly string[],
+  confirmed: Map<string, true>,
+): AppNotification[] {
+  if (!ids.length) return notifications;
+  for (const id of ids) setBoundedFlag(confirmed, id, 512);
+  const readSet = new Set(ids);
+  return notifications.map((item) => (readSet.has(item.id) && !item.read ? { ...item, read: true } : item));
+}
+
+/** Apply remote notification:deleted identifiers idempotently so stale fetches cannot resurrect them. */
+export function applyRemoteNotificationDelete(
+  notifications: AppNotification[],
+  ids: readonly string[],
+  cleared: Map<string, true>,
+): AppNotification[] {
+  if (!ids.length) return notifications;
+  for (const id of ids) setBoundedFlag(cleared, id, 512);
+  const deletedSet = new Set(ids);
+  return notifications.filter((item) => !deletedSet.has(item.id));
+}
+
 export function validPostReply(parentId: string | undefined, mediaIds?: string[], attachments?: readonly unknown[]) {
   return !parentId || Math.max(mediaIds?.length ?? 0, attachments?.length ?? 0) <= 1;
 }

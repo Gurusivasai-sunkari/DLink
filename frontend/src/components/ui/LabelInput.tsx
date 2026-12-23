@@ -44,7 +44,9 @@ const DEFAULT_COLORS = {
 function isValidEmail(val: string, requireCollegeDomain: boolean): boolean {
   const trimmed = val.trim().toLowerCase();
   if (!EMAIL_RE.test(trimmed)) return false;
-  return requireCollegeDomain ? trimmed.endsWith("@srmap.edu.in") : true;
+  if (!requireCollegeDomain) return true;
+  const parts = trimmed.split("@");
+  return parts.length === 2 && parts[1] === "srmap.edu.in";
 }
 
 export default function LabelInput({

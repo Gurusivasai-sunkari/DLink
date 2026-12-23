@@ -70,11 +70,17 @@ def test_five_rbac_levels_and_super_admin_bootstrap(audit_db):
     db, _ = audit_db
     client = TestClient(fastapi_app)
 
-    ensure_super_admin_bootstrap(db)
-    ensure_super_admin_bootstrap(db)
+    provision = dict(execute=True, registration_number="AUDIT-SUPER", email="audit-super@synthetic.invalid",
+                     handle="@audit-super", password="Synthetic-initial-password!", actor="test-operator",
+                     reason="Explicit isolated audit provisioning")
+    ensure_super_admin_bootstrap(db, **provision)
+    ensure_super_admin_bootstrap(db, **provision)
     supers = db.query(User).filter(User.role == UserRole.SUPER_ADMIN).all()
     assert len(supers) == 1
     assert supers[0].mustChangePassword is True
+    assert client.post("/api/auth/admin/change-password", headers=_headers(supers[0]), json={
+        "currentPassword": provision["password"], "newPassword": "Synthetic-permanent-password!",
+    }).status_code == 200
 
     users = {}
     for role in (UserRole.STUDENT, UserRole.COMMUNITY_MODERATOR, UserRole.MODERATOR, UserRole.ADMIN):

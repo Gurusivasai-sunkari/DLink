@@ -916,7 +916,7 @@ const PostCardContent: React.FC<PostCardProps> = ({
   const visibleComments = post.comments.filter((c) =>
     isAdminView ? c.moderationStatus !== 'removed' : c.moderationStatus === 'published'
   );
-  const totalCommentCount = countCommentsRecursive(visibleComments, isAdminView);
+  const totalCommentCount = Math.max(post.commentCount ?? 0, countCommentsRecursive(visibleComments, isAdminView));
   const cardCanOpenDetail = Boolean(isFeedPreview && !previewMode && onOpenDetail);
 
   return (

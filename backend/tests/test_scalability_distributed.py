@@ -274,7 +274,10 @@ def test_admin_runtime_metrics_and_readiness(monkeypatch: pytest.MonkeyPatch):
         fastapi_app.dependency_overrides.clear()
 
 
-def test_migration_0016_offline_postgresql_ddl(tmp_path: Path, capsys):
+def test_migration_0016_offline_postgresql_ddl(tmp_path: Path, capsys, monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", "postgresql+psycopg://user:pass@localhost:5432/dlink")
+    monkeypatch.delenv("DIRECT_URL", raising=False)
+    get_settings.cache_clear()
     backend_dir = Path(__file__).resolve().parents[1]
     cfg = Config(str(backend_dir / "alembic.ini"))
     cfg.set_main_option("script_location", str(backend_dir / "alembic"))

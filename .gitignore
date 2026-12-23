@@ -15,3 +15,4 @@
 credentials*.json
 .neon
 node_modules/
+deploy/azure/tests/.work-*/

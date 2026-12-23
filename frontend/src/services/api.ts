@@ -2,7 +2,16 @@ import { createInFlightReads, type ReadOptions } from './inFlightReads';
 import { currentRoomAccess, onRoomRevoked } from './resourceAccess';
 import { requireCurrentSession, sessionBoundary } from './sessionBoundary';
 import { createPrivateMediaCache } from './privateMediaCache';
+import {
+  COMPLETION_DEADLINE_MS,
+  MAX_COMPLETION_RETRIES,
+  isRetryableImageCompletionError,
+  parseRetryAfterMs,
+  sharedImageCompletionScheduler,
+  sleepWithAbort,
+} from './uploadScheduler';
 import { authStorage } from '../features/auth/mockAuth';
+import type { BookmarkConfirmation, BookmarkState } from './savedPosts';
 import type {
   AppNotification,
   AuditLog,
@@ -55,10 +64,27 @@ export function getApiBaseUrl(): string {
 
 export class ApiError extends Error {
   status: number;
-  constructor(message: string, status: number) {
+  code?: string;
+  retryAfter?: string | null;
+  mediaId?: string;
+  mediaReusable?: boolean;
+  constructor(
+    message: string,
+    status: number,
+    options?: {
+      code?: string;
+      retryAfter?: string | null;
+      mediaId?: string;
+      mediaReusable?: boolean;
+    }
+  ) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
+    this.code = options?.code;
+    this.retryAfter = options?.retryAfter ?? null;
+    this.mediaId = options?.mediaId;
+    this.mediaReusable = options?.mediaReusable;
   }
 }
 
@@ -81,7 +107,7 @@ const DEFAULT_REQUEST_TIMEOUT_MS = (() => {
   return Number.isFinite(raw) && raw >= 3000 ? raw : 20000;
 })();
 
-async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+async function request<T>(path: string, init: RequestInit & { responseType?: 'blob' } = {}): Promise<T> {
   if (!API_BASE) {
     throw new Error('Backend API URL is not configured (set VITE_API_URL).');
   }
@@ -107,8 +133,9 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   let data;
   try {
     assertOwner();
+    const { responseType, ...transportInit } = init;
     res = await fetch(`${API_BASE}${path}`, {
-      ...init,
+      ...transportInit,
       signal,
       headers: {
         'Content-Type': 'application/json',
@@ -116,7 +143,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
         ...(init.headers || {}),
       },
     });
-    data = await res.json().catch((error: unknown) => {
+    data = res.ok && responseType === 'blob' ? await res.blob() : await res.json().catch((error: unknown) => {
       if (signal.aborted) throw error;
       return {};
     });
@@ -159,9 +186,12 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
       data.error && data.error !== 'Invalid request payload.'
         ? data.error
         : detail || data.error;
+    const errorCode = res.headers?.get?.('X-DLink-Error-Code') || undefined;
+    const retryAfter = res.headers?.get?.('Retry-After') ?? null;
     throw new ApiError(
       typeof message === 'string' && message ? message : `Request failed (${res.status})`,
-      res.status
+      res.status,
+      { code: errorCode, retryAfter }
     );
   }
   return data as T;
@@ -184,6 +214,7 @@ onRoomRevoked(invalidateCommunityDetails);
 export function invalidateFeedReads(generation: number) {
   sharedReads.invalidate('feed:' + generation);
 }
+export function invalidateSavedReads() { sharedReads.invalidate('saved-bookmarks'); }
 
 export const apiClient = {
   // Auth & Onboarding
@@ -230,10 +261,14 @@ export const apiClient = {
   },
   async changeAdminPassword(payload: { currentPassword: string; newPassword: string }) {
     try {
-      return await request<{ ok: boolean }>('/api/auth/admin/change-password', {
+      const res = await request<{ ok: boolean; token?: string }>('/api/auth/admin/change-password', {
         method: 'POST',
         body: JSON.stringify(payload),
       });
+      if (res.token) {
+        authStorage.setSession(res.token);
+      }
+      return res;
     } catch (err) {
       // Wrong password or dead session? getMe() logs out only if the session is dead.
       if (err instanceof ApiError && err.status === 401) {
@@ -274,20 +309,26 @@ export const apiClient = {
     return sharedGet<{ notifications: AppNotification[] }>('/api/users/notifications', options);
   },
   markNotificationRead(notificationId: string) {
-    return request<{ ok: boolean }>(`/api/users/notifications/${encodeURIComponent(notificationId)}/read`, {
-      method: 'PATCH',
-    });
+    return request<{ ok: boolean; notificationIds?: string[] }>(
+      `/api/users/notifications/${encodeURIComponent(notificationId)}/read`,
+      { method: 'PATCH' }
+    );
   },
   markAllNotificationsRead() {
-    return request<{ ok: boolean }>('/api/users/notifications/read-all', { method: 'POST' });
-  },
-  deleteNotification(id: string) {
-    return request<{ ok: boolean }>(`/api/users/notifications/${encodeURIComponent(id)}`, {
-      method: 'DELETE',
+    return request<{ ok: boolean; notificationIds?: string[] }>('/api/users/notifications/read-all', {
+      method: 'POST',
     });
   },
+  deleteNotification(id: string) {
+    return request<{ ok: boolean; notificationIds?: string[] }>(
+      `/api/users/notifications/${encodeURIComponent(id)}`,
+      { method: 'DELETE' }
+    );
+  },
   clearNotifications() {
-    return request<{ ok: boolean }>('/api/users/notifications', { method: 'DELETE' });
+    return request<{ ok: boolean; notificationIds?: string[] }>('/api/users/notifications', {
+      method: 'DELETE',
+    });
   },
   submitAppeal(
     reason: string,
@@ -389,6 +430,7 @@ export const apiClient = {
     mediaIds?: string[];
     tags?: string[];
     pollJson?: Record<string, unknown> | null;
+    clientSubmissionId?: string;
   }) {
     return request<{ post: { id: string; moderationStatus: string; isSharedToCampus?: boolean; confessionTargetName?: string | null; tags?: string[] }; heldForReview: boolean }>('/api/posts', {
       method: 'POST',
@@ -407,8 +449,27 @@ export const apiClient = {
   listMyBookmarks() {
     return request<{ bookmarks: any[] }>('/api/posts/bookmarks/me');
   },
+  listSavedPosts(params: { cursor?: string; limit?: number } = {}, options: SharedReadOptions = {}) {
+    const qs = new URLSearchParams({ pagination: 'cursor', limit: String(params.limit ?? 20) });
+    if (params.cursor !== undefined) qs.set('cursor', params.cursor);
+    return sharedGet<{ items: any[]; nextCursor: string | null; hasMore: boolean }>(
+      `/api/posts/bookmarks/me?${qs}`, { ...options, group: 'saved-bookmarks' });
+  },
+  getBookmarkStates(postIds: string[], signal?: AbortSignal) {
+    return request<{ items: BookmarkState[] }>('/api/posts/bookmarks/me/states', {
+      method: 'POST', body: JSON.stringify({ postIds }), signal,
+    });
+  },
+  resolveSavedPosts(postIds: string[], signal?: AbortSignal) {
+    return request<{ items: any[]; states: BookmarkState[] }>('/api/posts/bookmarks/me/resolve', {
+      method: 'POST', body: JSON.stringify({ postIds }), signal,
+    });
+  },
+  getBookmarkState(postId: string, options: SharedReadOptions = {}) {
+    return sharedGet<BookmarkState>(`/api/posts/bookmarks/me/state?postId=${encodeURIComponent(postId)}`, options);
+  },
   toggleBookmark(postId: string) {
-    return request<{ bookmarked: boolean }>(`/api/posts/${encodeURIComponent(postId)}/bookmark`, { method: 'POST' });
+    return request<BookmarkConfirmation>(`/api/posts/${encodeURIComponent(postId)}/bookmark`, { method: 'POST' });
   },
   addComment(postId: string, payload: { content: string; isAnonymous: boolean; parentId?: string; mediaIds?: string[] }) {
     return request<{ comment: any; heldForReview: boolean }>(`/api/posts/${encodeURIComponent(postId)}/comments`, {
@@ -1174,6 +1235,7 @@ export const apiClient = {
       onProgress?: (percent: number) => void;
       signal?: AbortSignal;
       maxRetries?: number;
+      existingMediaId?: string;
     }
   ) {
     const session = sessionBoundary.capture();
@@ -1227,13 +1289,24 @@ export const apiClient = {
         xhr.send(file);
       });
 
-    let presigned: Awaited<ReturnType<typeof apiClient.requestPresignedUpload>> | null = null;
+    let presigned: Awaited<ReturnType<typeof apiClient.requestPresignedUpload>> | null =
+      options?.existingMediaId
+        ? {
+            mediaId: options.existingMediaId,
+            uploadUrl: '',
+            objectKey: '',
+            expiresAt: new Date(Date.now() + 300_000).toISOString(),
+            requiredHeaders: {},
+          }
+        : null;
+    let reusingExisting = Boolean(options?.existingMediaId);
     let lastError: unknown;
 
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
       throwIfAborted();
 
       if (!presigned) {
+        reusingExisting = false;
         try {
           presigned = await apiClient.requestPresignedUpload({
             fileName: file.name,
@@ -1255,46 +1328,51 @@ export const apiClient = {
         }
       }
 
-      const expiresMs = Date.parse(presigned.expiresAt);
-      if (Number.isFinite(expiresMs) && Date.now() >= expiresMs - 2000) {
-        const expiredId = presigned.mediaId;
-        presigned = null;
-        void apiClient.deleteMedia(expiredId).catch(() => {});
-        lastError = new ApiError('Upload URL expired before upload could start.', 410);
-        if (attempt < maxRetries) continue;
-        throw lastError;
+      if (!reusingExisting) {
+        const expiresMs = Date.parse(presigned.expiresAt);
+        if (Number.isFinite(expiresMs) && Date.now() >= expiresMs - 2000) {
+          const expiredId = presigned.mediaId;
+          presigned = null;
+          void apiClient.deleteMedia(expiredId).catch(() => {});
+          lastError = new ApiError('Upload URL expired before upload could start.', 410);
+          if (attempt < maxRetries) continue;
+          throw lastError;
+        }
       }
 
       try {
-        const putRes = await putToR2(presigned.uploadUrl, presigned.requiredHeaders);
-        throwIfAborted();
-        if (putRes.status < 200 || putRes.status >= 300) {
-          const isExpired =
-            putRes.status === 403 && /expired/i.test(putRes.bodyText);
-          if (isExpired) {
-            const expiredId = presigned.mediaId;
-            presigned = null;
-            void apiClient.deleteMedia(expiredId).catch(() => {});
-            lastError = new ApiError('Upload URL expired. Please retry.', 410);
-            if (attempt < maxRetries) continue;
-            throw lastError;
+        if (!reusingExisting) {
+          const putRes = await putToR2(presigned.uploadUrl, presigned.requiredHeaders);
+          throwIfAborted();
+          if (putRes.status < 200 || putRes.status >= 300) {
+            const isExpired =
+              putRes.status === 403 && /expired/i.test(putRes.bodyText);
+            if (isExpired) {
+              const expiredId = presigned.mediaId;
+              presigned = null;
+              void apiClient.deleteMedia(expiredId).catch(() => {});
+              lastError = new ApiError('Upload URL expired. Please retry.', 410);
+              if (attempt < maxRetries) continue;
+              throw lastError;
+            }
+            // Never auto-retry permanent 4xx errors; only retry 5xx.
+            const err = new ApiError(
+              `Storage rejected upload (HTTP ${putRes.status}).`,
+              putRes.status
+            );
+            if (putRes.status >= 500 && attempt < maxRetries) {
+              lastError = err;
+              await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
+              continue;
+            }
+            throw err;
           }
-          // Never auto-retry permanent 4xx errors; only retry 5xx.
-          const err = new ApiError(
-            `Storage rejected upload (HTTP ${putRes.status}).`,
-            putRes.status
-          );
-          if (putRes.status >= 500 && attempt < maxRetries) {
-            lastError = err;
-            await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
-            continue;
-          }
-          throw err;
         }
         options?.onProgress?.(100);
 
-        try {
-          return await request<{
+        const isImageUpload = file.type.startsWith('image/');
+        const runComplete = () =>
+          request<{
             media: {
               id: string;
               publicUrl: string | null;
@@ -1302,25 +1380,65 @@ export const apiClient = {
               objectKey: string;
               variants?: any;
             };
-          }>(`/api/media/${encodeURIComponent(presigned.mediaId)}/complete`, {
+          }>(`/api/media/${encodeURIComponent(presigned!.mediaId)}/complete`, {
             method: 'POST',
             signal,
           });
-        } catch (err) {
-          if (err instanceof DOMException && err.name === 'AbortError') throw err;
-          if (err instanceof ApiError && err.status === 410 && attempt < maxRetries) {
-            const expiredId = presigned.mediaId;
-            presigned = null;
-            void apiClient.deleteMedia(expiredId).catch(() => {});
-            lastError = err;
-            continue;
+
+        const completionDeadline = Date.now() + COMPLETION_DEADLINE_MS;
+        for (let compAttempt = 0; ; compAttempt++) {
+          throwIfAborted();
+          try {
+            return isImageUpload
+              ? await sharedImageCompletionScheduler.schedule(runComplete, signal)
+              : await runComplete();
+          } catch (err) {
+            if (err instanceof DOMException && err.name === 'AbortError') throw err;
+            if (
+              isImageUpload &&
+              isRetryableImageCompletionError(err) &&
+              compAttempt < MAX_COMPLETION_RETRIES
+            ) {
+              const waitMs = parseRetryAfterMs(
+                err instanceof ApiError ? err.retryAfter : null,
+                compAttempt
+              );
+              if (Date.now() + waitMs <= completionDeadline) {
+                await sleepWithAbort(waitMs, signal);
+                continue;
+              }
+            }
+            if (
+              err instanceof ApiError &&
+              (err.status === 410 || (reusingExisting && err.status === 404)) &&
+              attempt < maxRetries
+            ) {
+              const expiredId = presigned.mediaId;
+              presigned = null;
+              reusingExisting = false;
+              void apiClient.deleteMedia(expiredId).catch(() => {});
+              lastError = err;
+              break;
+            }
+            const errStatus = err instanceof ApiError ? err.status : 0;
+            const mediaReusable =
+              errStatus === 0 || errStatus === 408 || errStatus === 429 || errStatus >= 500;
+            const msg = err instanceof Error ? err.message : 'Upload verification failed.';
+            throw new ApiError(
+              `Upload verification failed: ${msg}`,
+              errStatus,
+              err instanceof ApiError
+                ? {
+                    code: err.code,
+                    retryAfter: err.retryAfter,
+                    mediaId: mediaReusable ? presigned.mediaId : undefined,
+                    mediaReusable,
+                  }
+                : { mediaId: mediaReusable ? presigned.mediaId : undefined, mediaReusable }
+            );
           }
-          const msg = err instanceof Error ? err.message : 'Upload verification failed.';
-          throw new ApiError(
-            `Upload verification failed: ${msg}`,
-            err instanceof ApiError ? err.status : 0
-          );
         }
+        if (!presigned) continue;
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') throw err;
         // Retry transient network/CORS=0 failures only if presigned URL is still valid.
@@ -1337,11 +1455,15 @@ export const apiClient = {
       ? lastError
       : new ApiError('Upload failed after retry.', 0);
   },
-  getMediaAccessUrl(mediaId: string, variant: 'original' | 'feed' | 'thumb' = 'original') {
+  async getMediaAccessUrl(mediaId: string, variant: 'original' | 'feed' | 'thumb' = 'original') {
+    const scoped = scopedMediaPath(mediaId);
+    if (scoped) return opaqueMedia(scoped, variant);
     const qs = variant !== 'original' ? `?variant=${encodeURIComponent(variant)}` : '';
-    return request<{ url: string; expiresInSeconds: number | null; expiresAt: string | null }>(
+    const response = await request<{ url: string; expiresInSeconds: number | null; expiresAt: string | null }>(
       `/api/media/${encodeURIComponent(mediaId)}/access${qs}`
     );
+    if (protectedPostMedia(response.url)) return opaqueMedia(response.url, variant);
+    return response;
   },
   deleteMedia(mediaId: string) {
     privateMedia.invalidate(mediaId);
@@ -1349,12 +1471,41 @@ export const apiClient = {
   },
 };
 
-const privateMedia = createPrivateMediaCache((id, variant) => apiClient.getMediaAccessUrl(id, variant), isSecureUrl);
+const ownedMediaBlobs = new Set<string>();
+function protectedPostMedia(src: string) {
+  return /^\/api\/posts\/[^/?#]+\/(media|legacy-media)\/[^/?#]+\/access(?:\?|$)/.test(src);
+}
+function scopedMediaPath(asset: string): string | undefined {
+  const parts = asset.split('|');
+  if (parts.length !== 4 || parts[0] !== 'post-media' || !['media', 'legacy-media'].includes(parts[2])) return;
+  return `/api/posts/${encodeURIComponent(parts[1])}/${parts[2]}/${encodeURIComponent(parts[3])}/access`;
+}
+async function opaqueMedia(path: string, variant: 'original' | 'feed' | 'thumb') {
+  const owner = sessionBoundary.capture();
+  const uri = path.split('?')[0] + '?variant=' + variant;
+  const content = await request<Blob>(uri, { responseType: 'blob' });
+  requireCurrentSession(owner.signal);
+  const url = URL.createObjectURL(content);
+  ownedMediaBlobs.add(url);
+  return { url, expiresInSeconds: 60, expiresAt: null,
+    dispose: () => { ownedMediaBlobs.delete(url); URL.revokeObjectURL(url); } };
+}
+const privateMedia = createPrivateMediaCache((id, variant) => apiClient.getMediaAccessUrl(id, variant),
+  value => isSecureUrl(value) || ownedMediaBlobs.has(value));
 
 export const subscribePrivateMediaDenial = privateMedia.subscribe;
-export const revokePrivateMedia = (asset: string) => privateMedia.invalidate(asset, undefined, true);
+export const revokePrivateMedia = (asset: string) => {
+  privateMedia.invalidate(asset, undefined, true);
+  const parts = asset.split('|');
+  if (parts.length === 4 && parts[0] === 'post-media' && parts[2] === 'media') privateMedia.invalidate(parts[3], undefined, true);
+};
 
 export function isPrivateMediaAccessPath(src: string): string | null {
+  const scoped = src.match(/^\/api\/posts\/([^/?#]+)\/(media|legacy-media)\/([^/?#]+)\/access(?:\?|$)/);
+  if (scoped) {
+    try { return ['post-media', decodeURIComponent(scoped[1]), scoped[2], decodeURIComponent(scoped[3])].join('|'); }
+    catch { return null; }
+  }
   const match = src.match(/^\/api\/media\/([^/?#]+)\/access/);
   return match ? decodeURIComponent(match[1]) : null;
 }

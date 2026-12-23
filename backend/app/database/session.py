@@ -10,7 +10,7 @@ from urllib.parse import parse_qs, urlparse
 
 import anyio
 from fastapi import HTTPException, status
-from sqlalchemy import create_engine, event, text
+from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
@@ -163,7 +163,7 @@ async def _admit() -> asyncio.Semaphore:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Database capacity temporarily saturated; please retry.",
-            headers={"Retry-After": "1"},
+            headers={"Retry-After": "1", "X-DLink-Error-Code": "DATABASE_CAPACITY_BUSY"},
         ) from exc
     return sem
 
@@ -262,9 +262,9 @@ async def run_short_db_tx(fn: Any, *, app: Any = None) -> Any:
         raise
 
 
-def get_pool_stats() -> dict[str, int | float | str]:
+def get_pool_stats(*, initialize: bool = True) -> dict[str, int | float | str]:
     """Return non-blocking SQLAlchemy connection pool utilization metrics."""
-    engine = get_engine()
+    engine = get_engine() if initialize else _engine
     if engine is None:
         return {"status": "not_configured"}
     pool = engine.pool
@@ -288,7 +288,7 @@ def get_pool_stats() -> dict[str, int | float | str]:
     return stats
 
 
-def check_database_readiness(timeout_seconds: float = 2.0) -> Literal["connected", "not_configured", "unreachable"]:
+def check_database_readiness(timeout_seconds: float = 2.0) -> Literal["connected", "not_configured", "unreachable", "schema_incompatible"]:
     """Bounded readiness probe that bypasses the app pool and fails within probe deadlines."""
     settings = get_settings()
     raw_url = settings.database_url.strip()
@@ -302,7 +302,11 @@ def check_database_readiness(timeout_seconds: float = 2.0) -> Literal["connected
         try:
             with engine.connect() as conn:
                 conn.execute(text("SELECT 1"))
-            return "connected"
+                inspector = inspect(conn)
+                actual = {(name, column["name"]) for name in inspector.get_table_names()
+                          for column in inspector.get_columns(name)}
+            required = {(table.name, column.name) for table in Base.metadata.tables.values() for column in table.columns}
+            return "connected" if required.issubset(actual) else "schema_incompatible"
         except Exception as exc:
             logger.warning("Database readiness check failed (%s)", type(exc).__name__)
             return "unreachable"
@@ -318,8 +322,12 @@ def check_database_readiness(timeout_seconds: float = 2.0) -> Literal["connected
         with psycopg.connect(psycopg_url, **connect_args) as conn:
             conn.execute(f"SET LOCAL statement_timeout = {timeout_ms}")
             conn.execute("SELECT 1")
+            actual = set(conn.execute(
+                "SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = 'public'"
+            ).fetchall())
+            required = {(table.name, column.name) for table in Base.metadata.tables.values() for column in table.columns}
             conn.rollback()
-        return "connected"
+        return "connected" if required.issubset(actual) else "schema_incompatible"
     except Exception as exc:
         logger.warning("Database readiness check failed (%s)", type(exc).__name__)
         return "unreachable"

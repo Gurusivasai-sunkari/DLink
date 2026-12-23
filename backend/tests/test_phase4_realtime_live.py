@@ -96,27 +96,43 @@ def test_live_two_user_socketio_and_rest_chat(tmp_path: Path, monkeypatch: pytes
     env["ENVIRONMENT"] = "test"
     env["FRONTEND_URL"] = "http://localhost:5173"
 
-    port = 4019
+    # The child owns its bound ephemeral socket for its entire lifetime. A fixed port can
+    # collide with another isolated suite or accidentally target a developer's service.
+    port_file = tmp_path / "owned_socket_port.txt"
+    startup_log = tmp_path / "owned_socket_server.log"
+    launch = """import socket,sys,uvicorn
+from pathlib import Path
+sock=socket.socket(socket.AF_INET,socket.SOCK_STREAM)
+sock.bind(('127.0.0.1',0))
+assert sock.getsockname()[1] not in (4000,5173)
+Path(sys.argv[1]).write_text(str(sock.getsockname()[1]))
+uvicorn.Server(uvicorn.Config('app.main:app',host='127.0.0.1',port=0)).run(sockets=[sock])
+"""
+    log_handle = startup_log.open("w", encoding="utf-8")
     proc = subprocess.Popen(
-        [sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", str(port)],
+        [sys.executable, "-c", launch, str(port_file)],
         env=env,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+        stdout=log_handle,
+        stderr=subprocess.STDOUT,
     )
 
     try:
+        startup_deadline = time.monotonic() + 60
+        while not port_file.exists() and proc.poll() is None and time.monotonic() < startup_deadline:
+            time.sleep(0.05)
+        assert port_file.exists(), startup_log.read_text(encoding="utf-8", errors="replace")
+        port = int(port_file.read_text())
         base_url = f"http://127.0.0.1:{port}"
-        deadline = time.time() + 10
         ready = False
-        while time.time() < deadline:
+        while time.monotonic() < startup_deadline and proc.poll() is None:
             try:
-                r = httpx.get(f"{base_url}/api/health", timeout=1.0)
-                if r.status_code == 200:
+                r = httpx.get(f"{base_url}/api/health/ready", timeout=1.0)
+                if r.status_code == 200 and r.json().get("database") == "connected":
                     ready = True
                     break
             except Exception:
                 time.sleep(0.2)
-        assert ready, "Uvicorn server failed to start for live Socket.IO test"
+        assert ready, startup_log.read_text(encoding="utf-8", errors="replace")
 
         async def run_live_clients():
             # 1. Unauthenticated and suspended handshakes rejected
@@ -193,4 +209,6 @@ def test_live_two_user_socketio_and_rest_chat(tmp_path: Path, monkeypatch: pytes
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             proc.kill()
+            proc.wait(timeout=5)
+        log_handle.close()
         get_settings.cache_clear()

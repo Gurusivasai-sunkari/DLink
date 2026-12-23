@@ -1,24 +1,26 @@
-import { denialStatus, ownerKey, requireCurrentSession, sessionBoundary, writeBounded } from './sessionBoundary';
+import { denialStatus, ownerKey, requireCurrentSession, sessionBoundary } from './sessionBoundary';
 
 type Variant = 'original' | 'feed' | 'thumb';
-type SignedMedia = { url: string; expiresAt: string | null; expiresInSeconds: number | null };
+type SignedMedia = { url: string; expiresAt: string | null; expiresInSeconds: number | null; dispose?: () => void };
 
 export function createPrivateMediaCache(
   load: (asset: string, variant: Variant) => Promise<SignedMedia>,
   isAllowedUrl: (url: string) => boolean,
   now = Date.now,
 ) {
-  const entries = new Map<string, { url: string; until: number }>();
+  const entries = new Map<string, { url: string; until: number; dispose?: () => void }>();
   const inFlight = new Map<string, Promise<string>>();
   const listeners = new Set<(asset: string) => void>();
   let owner: AbortSignal | undefined;
+  function remove(key: string) { entries.get(key)?.dispose?.(); entries.delete(key); }
+  function clear() { for (const key of entries.keys()) remove(key); }
 
   function invalidate(asset: string, variant?: Variant, denied = false) {
     const session = sessionBoundary.capture();
     const variants: Variant[] = variant ? [variant] : ['original', 'feed', 'thumb'];
     for (const kind of variants) {
       const key = ownerKey(session, JSON.stringify([asset, kind]));
-      entries.delete(key);
+      remove(key);
       inFlight.delete(key);
     }
     if (denied) listeners.forEach((notify) => notify(asset));
@@ -28,11 +30,11 @@ export function createPrivateMediaCache(
     const session = sessionBoundary.capture();
     if (!session.viewer) throw new DOMException('No authenticated media viewer.', 'AbortError');
     if (owner !== session.signal) {
-      entries.clear();
+      clear();
       inFlight.clear();
       owner = session.signal;
       owner.addEventListener('abort', () => {
-        entries.clear();
+        clear();
         inFlight.clear();
         owner = undefined;
       }, { once: true });
@@ -40,21 +42,25 @@ export function createPrivateMediaCache(
     const key = ownerKey(session, JSON.stringify([asset, variant]));
     const cached = entries.get(key);
     if (cached && cached.until > now()) return cached.url;
-    entries.delete(key);
+    remove(key);
     const pending = inFlight.get(key);
     if (pending) return pending;
 
     const startedAt = now();
     const request = load(asset, variant).then((result) => {
-      requireCurrentSession(session.signal);
-      if (inFlight.get(key) !== request) throw new DOMException('Media request invalidated.', 'AbortError');
-      if (!isAllowedUrl(result.url)) throw new Error('Refusing insecure media URL.');
+      try {
+        requireCurrentSession(session.signal);
+        if (inFlight.get(key) !== request) throw new DOMException('Media request invalidated.', 'AbortError');
+        if (!isAllowedUrl(result.url)) throw new Error('Refusing insecure media URL.');
+      } catch (error) { result.dispose?.(); throw error; }
       const expiry = result.expiresAt ? Date.parse(result.expiresAt) : NaN;
       const relativeExpiry = result.expiresInSeconds === null ? Infinity : startedAt + result.expiresInSeconds * 1000;
       const endsAt = Math.min(Number.isFinite(expiry) ? expiry : Infinity, relativeExpiry);
-      if (endsAt <= now()) throw new Error('Media URL expired.');
+      if (endsAt <= now()) { result.dispose?.(); throw new Error('Media URL expired.'); }
       if (Number.isFinite(endsAt)) {
-        writeBounded(entries, key, { url: result.url, until: endsAt - 30_000 }, 128);
+        remove(key);
+        entries.set(key, { url: result.url, until: endsAt - 30_000, dispose: result.dispose });
+        if (entries.size > 128) remove(entries.keys().next().value!);
       }
       return result.url;
     }).catch((error: unknown) => {

@@ -71,17 +71,40 @@ class FeedRanker(ABC):
     def rank(self, posts: list[Post], ctx: RankingContext) -> list[Post]: ...
 
 
+_LOG1P_6 = math.log1p(6.0)
+_LOG1P_30 = math.log1p(30.0)
+
+
 def compute_candidate_score(
     item: CandidateItem,
     ctx: RankingContext,
     now: datetime,
+    *,
+    _explicit_interests: set[str] | None = None,
+    _comm_interests: set[str] | None = None,
+    _joined: set[str] | None = None,
+    _item_tags: set[str] | None = None,
+    _cat_lower: str | None = None,
+    _user_dept_lower: str | None = None,
 ) -> float:
     w = ctx.weights
-    explicit_interests = {i.strip().lower() for i in ctx.user_interests if i.strip()}
-    comm_interests = {i.strip().lower() for i in ctx.community_interest_tags if i.strip()}
-    joined = set(ctx.joined_community_ids)
-    item_tags = {t.strip().lstrip("#").lower() for t in item.tags if t.strip()}
-    cat_lower = item.category.strip().lower()
+    explicit_interests = (
+        _explicit_interests
+        if _explicit_interests is not None
+        else {i.strip().lower() for i in ctx.user_interests if i.strip()}
+    )
+    comm_interests = (
+        _comm_interests
+        if _comm_interests is not None
+        else {i.strip().lower() for i in ctx.community_interest_tags if i.strip()}
+    )
+    joined = _joined if _joined is not None else set(ctx.joined_community_ids)
+    item_tags = (
+        _item_tags
+        if _item_tags is not None
+        else {t.strip().lstrip("#").lower() for t in item.tags if t.strip()}
+    )
+    cat_lower = _cat_lower if _cat_lower is not None else item.category.strip().lower()
 
     # 1. Interest match (30%)
     has_signal = bool(explicit_interests or ctx.topic_affinities or comm_interests)
@@ -94,7 +117,7 @@ def compute_candidate_score(
         # A single accidental view (~0.5) stays gentle; repeated engagement builds strong signal.
         affinity_sum = sum(ctx.topic_affinities.get(t, 0.0) for t in item_tags)
         affinity_sum += ctx.topic_affinities.get(f"cat:{cat_lower}", 0.0) * 0.5
-        learned_score = min(1.0, math.log1p(max(0.0, affinity_sum)) / math.log1p(6.0))
+        learned_score = min(1.0, math.log1p(max(0.0, affinity_sum)) / _LOG1P_6)
 
         explicit_score = min(1.0, (tag_hits * 0.45) + (comm_tag_hits * 0.25) + (cat_hit * 0.6))
         interest_score = min(1.0, max(explicit_score, learned_score * 0.85 + explicit_score * 0.35))
@@ -108,7 +131,7 @@ def compute_candidate_score(
     if created.tzinfo is None:
         created = created.replace(tzinfo=timezone.utc)
     age_hours = max(0.0, (now - created).total_seconds() / 3600.0)
-    engagement_norm = min(1.0, math.log1p(max(0.0, item.engagement_raw)) / math.log1p(30.0))
+    engagement_norm = min(1.0, math.log1p(max(0.0, item.engagement_raw)) / _LOG1P_30)
     age_damp = 1.0 / (1.0 + age_hours / 168.0)  # gentle 7-day damping
     engagement_score = engagement_norm * (0.65 + 0.35 * age_damp)
 
@@ -121,7 +144,8 @@ def compute_candidate_score(
         relevance_score += 0.45
     elif item.is_shared_to_campus:
         relevance_score += 0.10
-    if ctx.user_department and item.department and item.department.lower() == ctx.user_department.lower():
+    user_dept_lower = _user_dept_lower if _user_dept_lower is not None else (ctx.user_department.lower() if ctx.user_department else "")
+    if user_dept_lower and item.department and item.department.lower() == user_dept_lower:
         relevance_score += 0.25
     if item_tags:
         relevance_score += 0.15
@@ -146,8 +170,32 @@ def diversify_ranked_items(
     raw_now = datetime.now(timezone.utc)
     # Quantize to 5-minute buckets so repeated For You fetches/pagination within a session stay stable.
     now = raw_now.replace(minute=(raw_now.minute // 5) * 5, second=0, microsecond=0)
+
+    explicit_interests = {i.strip().lower() for i in ctx.user_interests if i.strip()}
+    comm_interests = {i.strip().lower() for i in ctx.community_interest_tags if i.strip()}
+    joined = set(ctx.joined_community_ids)
+    user_dept_lower = ctx.user_department.lower() if ctx.user_department else ""
+    cat_lower_by_id: dict[str, str] = {it.id: it.category.strip().lower() for it in items}
+    norm_tags_by_id: dict[str, set[str]] = {
+        it.id: {t.strip().lstrip("#").lower() for t in it.tags if t.strip()}
+        for it in items
+    }
     scored: list[tuple[float, CandidateItem]] = [
-        (compute_candidate_score(it, ctx, now), it) for it in items
+        (
+            compute_candidate_score(
+                it,
+                ctx,
+                now,
+                _explicit_interests=explicit_interests,
+                _comm_interests=comm_interests,
+                _joined=joined,
+                _item_tags=norm_tags_by_id[it.id],
+                _cat_lower=cat_lower_by_id[it.id],
+                _user_dept_lower=user_dept_lower,
+            ),
+            it,
+        )
+        for it in items
     ]
     scored.sort(key=lambda pair: (pair[0], pair[1].created_at.timestamp(), pair[1].id), reverse=True)
 
@@ -165,10 +213,10 @@ def diversify_ranked_items(
         best_idx = 0
         best_total = -1.0
         last_item = selected[-1] if selected else None
-        last_cat = last_item.category.lower() if last_item else None
+        last_cat = cat_lower_by_id.get(last_item.id) if last_item else None
         last_source = last_item.source_type if last_item else None
         last_author = last_item.author_id if last_item else None
-        last_tags = {t.strip().lstrip("#").lower() for t in last_item.tags if t.strip()} if last_item else set()
+        last_tags = norm_tags_by_id.get(last_item.id, set()) if last_item else set()
         total_so_far = max(1, len(selected))
 
         # Bounded lookahead for O(N) performance
@@ -178,12 +226,12 @@ def diversify_ranked_items(
             if cand.id in seen_ids:
                 continue
             div_bonus = 1.0
-            if last_cat and cand.category.lower() == last_cat:
+            if last_cat and cat_lower_by_id.get(cand.id) == last_cat:
                 div_bonus -= 0.35
             if last_author and cand.author_id and cand.author_id == last_author:
                 div_bonus -= 0.35
             if last_tags:
-                cand_tags = {t.strip().lstrip("#").lower() for t in cand.tags if t.strip()}
+                cand_tags = norm_tags_by_id.get(cand.id, set())
                 if cand_tags & last_tags:
                     div_bonus -= 0.25
             if last_source and cand.source_type == last_source and cand.source_type != "post":

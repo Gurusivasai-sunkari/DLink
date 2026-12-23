@@ -37,6 +37,7 @@ from app.models.entities import (
     StudyDoubt,
     StudyNote,
     User,
+    UserSession,
 )
 from app.models.enums import (
     CommunityCategory,
@@ -50,6 +51,7 @@ from app.models.enums import (
 
 __all__ = [
     "User",
+    "UserSession",
     "PollVote",
     "CommentLike",
     "DailyQuestion",

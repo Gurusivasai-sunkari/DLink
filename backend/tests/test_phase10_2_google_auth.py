@@ -372,3 +372,126 @@ def test_session_security_role_escalation_and_privacy(
     assert "Secret Official One" not in feed_text
     assert "2004-03-15" not in feed_text
     assert "Public One Renamed" not in feed_text
+
+
+@pytest.mark.parametrize(
+    "bad_email",
+    [
+        "",
+        "   ",
+        "student@gmail.com",
+        "student@yahoo.com",
+        "student@srmapu.edu.in",
+        "student@srmap.in",
+        "student@students.srmap.edu.in",
+        "student@srmap.edu.in.example.com",
+        "student@fakesrmap.edu.in",
+        "student@srmap.edu.in.com",
+        "student@srmap.edu",
+        "@srmap.edu.in",
+        "student@@srmap.edu.in",
+        "student@srmap.edu.in,other@srmap.edu.in",
+        "stu dent@srmap.edu.in",
+    ],
+)
+def test_onboarding_rejects_invalid_and_lookalike_college_emails(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, bad_email: str
+):
+    _mock_google_payload(monkeypatch, sub="sub_bad_email_check", email="valid.workspace@acme.org")
+    res = client.post("/api/auth/google", json={"idToken": "tok-workspace-12345"})
+    assert res.status_code == 200
+    token = res.json()["token"]
+
+    bad = client.post(
+        "/api/auth/onboarding",
+        headers={"Authorization": f"Bearer {token}"},
+        json={
+            "collegeEmail": bad_email,
+            "registrationNumber": "AP23110010501",
+            "officialName": "Workspace Student",
+            "displayName": "Workspace Student",
+            "dateOfBirth": "2004-06-15",
+            "termsAccepted": True,
+            "termsVersion": "v1.0",
+        },
+    )
+    assert bad.status_code == 400, f"Expected 400 for {bad_email!r}, got {bad.status_code}: {bad.text}"
+
+
+def test_onboarding_normalizes_valid_institutional_email_and_handles_missing_google_email(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+):
+    # Missing Google email is rejected
+    _mock_google_payload(monkeypatch, sub="sub_no_email", email="", email_verified=True)
+    assert client.post("/api/auth/google", json={"idToken": "tok-no-email-12345"}).status_code == 403
+
+    # Verified Google Workspace identity with uppercase + surrounding whitespace college email
+    _mock_google_payload(monkeypatch, sub="sub_norm_1", email="alice.smith@company.org", email_verified=True)
+    tok_1 = client.post("/api/auth/google", json={"idToken": "tok-norm-1-12345"}).json()["token"]
+    ok = client.post(
+        "/api/auth/onboarding",
+        headers={"Authorization": f"Bearer {tok_1}"},
+        json={
+            "collegeEmail": "  Alice_Smith@SRMAP.EDU.IN  ",
+            "registrationNumber": "  ap23110010601  ",
+            "officialName": "Alice Smith",
+            "displayName": "Alice",
+            "dateOfBirth": "2004-07-01",
+            "termsAccepted": True,
+            "termsVersion": "v1.0",
+        },
+    )
+    assert ok.status_code == 200, ok.text
+    user = ok.json()["user"]
+    assert user["email"] == "alice.smith@company.org"
+    assert user["collegeEmail"] == "alice_smith@srmap.edu.in"
+    assert user["registrationNumber"] == "AP23110010601"
+
+    # Case/whitespace duplicate college email rejected
+    _mock_google_payload(monkeypatch, sub="sub_norm_2", email="bob.smith@gmail.com", email_verified=True)
+    tok_2 = client.post("/api/auth/google", json={"idToken": "tok-norm-2-12345"}).json()["token"]
+    dup = client.post(
+        "/api/auth/onboarding",
+        headers={"Authorization": f"Bearer {tok_2}"},
+        json={
+            "collegeEmail": "alice_smith@srmap.edu.in",
+            "registrationNumber": "AP23110010602",
+            "officialName": "Bob Smith",
+            "displayName": "Bob",
+            "dateOfBirth": "2004-07-02",
+            "termsAccepted": True,
+            "termsVersion": "v1.0",
+        },
+    )
+    assert dup.status_code == 409
+
+
+def test_onboarding_integrity_error_returns_conflict(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+):
+    from sqlalchemy.exc import IntegrityError
+
+    _mock_google_payload(monkeypatch, sub="sub_race_1", email="race1@gmail.com", email_verified=True)
+    tok = client.post("/api/auth/google", json={"idToken": "tok-race-1-12345"}).json()["token"]
+
+    orig_commit = Session.commit
+
+    def _boom(self):
+        raise IntegrityError("INSERT", {}, Exception("UNIQUE constraint failed"))
+
+    monkeypatch.setattr(Session, "commit", _boom)
+    res = client.post(
+        "/api/auth/onboarding",
+        headers={"Authorization": f"Bearer {tok}"},
+        json={
+            "collegeEmail": "race.student@srmap.edu.in",
+            "registrationNumber": "AP23110010777",
+            "officialName": "Race Student",
+            "displayName": "Race",
+            "dateOfBirth": "2004-08-08",
+            "termsAccepted": True,
+            "termsVersion": "v1.0",
+        },
+    )
+    monkeypatch.setattr(Session, "commit", orig_commit)
+    assert res.status_code == 409

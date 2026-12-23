@@ -303,7 +303,7 @@ def _issue_pink_slip_tx(
     report: Report | None = None,
     target_type: str | None = None,
     target_id: str | None = None,
-) -> tuple[PinkSlip, int, bool]:
+) -> tuple[PinkSlip, int, bool, list[Notification]]:
     if target.role in {UserRole.ADMIN, UserRole.SUPER_ADMIN}:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -392,15 +392,16 @@ def _issue_pink_slip_tx(
     target.strikeCount = next_num
     escalated_to_super_admin = next_num >= 3
 
-    db.add(
-        Notification(
-            userId=target.id,
-            category="moderation",
-            title=f"Pink Slip #{next_num} Issued",
-            body=f"A moderation notice was issued: {reason}",
-            targetSection="settings",
-        )
+    created_notifications: list[Notification] = []
+    student_notif = Notification(
+        userId=target.id,
+        category="moderation",
+        title=f"Pink Slip #{next_num} Issued",
+        body=f"A moderation notice was issued: {reason}",
+        targetSection="settings",
     )
+    db.add(student_notif)
+    created_notifications.append(student_notif)
     db.add(
         AuditLog(
             adminId=actor.user_id,
@@ -430,15 +431,15 @@ def _issue_pink_slip_tx(
             .all()
         )
         for sa in super_admins:
-            db.add(
-                Notification(
-                    userId=sa.id,
-                    category="moderation_escalation",
-                    title="High-Priority: 3 Pink Slips Reached",
-                    body=f"{target.displayName} ({target.registrationNumber or target.handle}) has reached 3 active Pink Slips and requires Super Admin suspension review.",
-                    targetSection="admin",
-                )
+            sa_notif = Notification(
+                userId=sa.id,
+                category="moderation_escalation",
+                title="High-Priority: 3 Pink Slips Reached",
+                body=f"{target.displayName} ({target.registrationNumber or target.handle}) has reached 3 active Pink Slips and requires Super Admin suspension review.",
+                targetSection="admin",
             )
+            db.add(sa_notif)
+            created_notifications.append(sa_notif)
         db.add(
             AuditLog(
                 adminId=actor.user_id,
@@ -455,7 +456,30 @@ def _issue_pink_slip_tx(
             )
         )
 
-    return slip, next_num, escalated_to_super_admin
+    return slip, next_num, escalated_to_super_admin, created_notifications
+
+
+def _emit_created_notifications(notifications: list[Notification]) -> None:
+    """Deliver committed notification rows to each recipient's private user room."""
+    for notif in notifications:
+        try:
+            emit_realtime_sync(
+                "notification:created",
+                {
+                    "notification": {
+                        "id": notif.id,
+                        "category": notif.category,
+                        "title": notif.title,
+                        "body": notif.body,
+                        "targetSection": notif.targetSection,
+                        "read": notif.read,
+                        "createdAt": notif.createdAt.isoformat() if notif.createdAt else datetime.now(timezone.utc).isoformat(),
+                    }
+                },
+                rooms=[f"user:{notif.userId}"],
+            )
+        except Exception:
+            pass
 
 
 @router.get("/overview")
@@ -855,6 +879,7 @@ def moderate_report_action(
     cleanup_ids: list[str] = []
     content_deleted = False
     issued_slip: PinkSlip | None = None
+    slip_notifs: list[Notification] = []
     escalated_to_super_admin = False
 
     if body.action == "DISMISS":
@@ -923,7 +948,7 @@ def moderate_report_action(
             if target_user is None:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Reported student not found.")
 
-            issued_slip, _slip_num, escalated_to_super_admin = _issue_pink_slip_tx(
+            issued_slip, _slip_num, escalated_to_super_admin, slip_notifs = _issue_pink_slip_tx(
                 db,
                 target=target_user,
                 actor=auth,
@@ -960,21 +985,9 @@ def moderate_report_action(
                         rooms=_post_rooms(parent_post),
                     )
     if reporter_notif is not None:
-        emit_realtime_sync(
-            "notification:created",
-            {
-                "notification": {
-                    "id": reporter_notif.id,
-                    "category": reporter_notif.category,
-                    "title": reporter_notif.title,
-                    "body": reporter_notif.body,
-                    "targetSection": reporter_notif.targetSection,
-                    "read": reporter_notif.read,
-                    "createdAt": reporter_notif.createdAt.isoformat(),
-                }
-            },
-            rooms=[f"user:{reporter_notif.userId}"],
-        )
+        _emit_created_notifications([reporter_notif])
+    if slip_notifs:
+        _emit_created_notifications(slip_notifs)
     report_payload = {
         "id": report.id,
         "status": report.status.value,
@@ -1864,7 +1877,7 @@ def issue_pink_slip(
             )
 
     reason = require_text(body.reason, max_length=500)
-    slip, _slip_num, escalated = _issue_pink_slip_tx(
+    slip, _slip_num, escalated, slip_notifs = _issue_pink_slip_tx(
         db,
         target=target,
         actor=auth,
@@ -1875,6 +1888,16 @@ def issue_pink_slip(
     )
     db.commit()
     db.refresh(slip)
+    _emit_created_notifications(slip_notifs)
+    if escalated:
+        try:
+            emit_realtime_sync(
+                "moderation:enforcement_updated",
+                {"userId": slip.userId, "strikeCount": slip.slipNumber, "escalatedToSuperAdmin": True},
+                rooms=["role:super_admin"],
+            )
+        except Exception:
+            pass
     return {
         "pinkSlip": {
             "id": slip.id,
