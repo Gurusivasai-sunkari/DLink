@@ -1105,6 +1105,73 @@ export const apiClient = {
       '/api/admin/moderation/queue'
     );
   },
+  listMlModerationLogs(params?: {
+    status?: 'pending' | 'approved' | 'removed_strike' | 'all';
+    minScore?: number;
+    source?: 'trie' | 'ml' | 'hybrid' | 'all';
+    limit?: number;
+  }) {
+    const qs = new URLSearchParams();
+    if (params?.status) qs.set('status', params.status);
+    if (typeof params?.minScore === 'number' && params.minScore > 0) {
+      qs.set('minScore', String(params.minScore));
+    }
+    if (params?.source && params.source !== 'all') qs.set('source', params.source);
+    if (params?.limit) qs.set('limit', String(params.limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<{
+      logs: Array<{
+        id: string;
+        contentId: string;
+        contentType: 'post' | 'comment';
+        authorId: string;
+        authorName: string;
+        authorHandle: string | null;
+        rawText: string;
+        mlScore: number;
+        source: 'trie' | 'ml' | 'hybrid';
+        matchedTerms: string[];
+        adminDecision: 'pending' | 'approved' | 'removed_strike';
+        finalLabel: number | null;
+        reviewedBy: string | null;
+        reviewedByName: string | null;
+        reviewedAt: string | null;
+        createdAt: string;
+        authorRejectionCount: number;
+        authorRejectedHistory: Array<{
+          id: string;
+          contentId: string;
+          contentType: string;
+          rawText: string;
+          mlScore: number;
+          source: string;
+          reviewedBy: string | null;
+          reviewedByName: string | null;
+          reviewedAt: string | null;
+        }>;
+      }>;
+    }>(`/api/admin/moderation/ml-logs${suffix}`);
+  },
+  decideMlModerationLog(
+    logId: string,
+    payload: { decision: 'approved' | 'removed_strike'; reason?: string }
+  ) {
+    return request<{
+      log: {
+        id: string;
+        contentId: string;
+        contentType: string;
+        adminDecision: string;
+        finalLabel: number | null;
+        reviewedBy: string | null;
+        reviewedAt: string | null;
+      };
+      contentRemoved: boolean;
+    }>(`/api/admin/moderation/ml-logs/${encodeURIComponent(logId)}/decision`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
   moderatePost(postId: string, status: ModerationStatus) {
     return request<{ post: { id: string; moderationStatus: string } }>(
       `/api/admin/moderation/posts/${encodeURIComponent(postId)}`,

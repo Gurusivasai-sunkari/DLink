@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { AlertTriangle, ChevronLeft, ChevronRight, Search, ShieldAlert, SlidersHorizontal, Trash2 } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Search, ShieldAlert, SlidersHorizontal, Trash2 } from 'lucide-react';
 import type { Community, ModerationReport } from '../types';
 import { apiClient, isBackendConfigured } from '../services/api';
 import { mapBackendReport } from '../services/mappers';
@@ -61,6 +61,45 @@ export const ReportModerationSection: React.FC<ReportModerationSectionProps> = (
   const [overrideTarget, setOverrideTarget] = useState<ModerationReport | null>(null);
   const [overrideStatus, setOverrideStatus] = useState<'REVIEWED' | 'RESOLVED' | 'DISMISSED'>('RESOLVED');
   const [overrideReason, setOverrideReason] = useState('');
+
+  type MlLogItem = Awaited<ReturnType<typeof apiClient.listMlModerationLogs>>['logs'][number];
+  const [mlLogs, setMlLogs] = useState<MlLogItem[]>([]);
+  const [mlBusyId, setMlBusyId] = useState<string | null>(null);
+  const [expandedHistoryIds, setExpandedHistoryIds] = useState<Record<string, boolean>>({});
+
+  const loadMlLogs = useCallback(async () => {
+    if (!isBackendConfigured()) {
+      setMlLogs([]);
+      return;
+    }
+    try {
+      const res = await apiClient.listMlModerationLogs({
+        status: 'pending',
+        minScore: variant === 'governance' ? 0.8 : 0,
+      });
+      setMlLogs(res.logs ?? []);
+    } catch {
+      // Keep reports view usable if ML queue endpoint is unavailable
+    }
+  }, [variant]);
+
+  useEffect(() => {
+    void loadMlLogs();
+  }, [loadMlLogs]);
+
+  const handleMlDecision = async (logId: string, decision: 'approved' | 'removed_strike') => {
+    setMlBusyId(logId);
+    setError(null);
+    try {
+      await apiClient.decideMlModerationLog(logId, { decision });
+      setMlLogs((prev) => prev.filter((item) => item.id !== logId));
+      onReportUpdated?.();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to apply moderation decision.');
+    } finally {
+      setMlBusyId(null);
+    }
+  };
 
   const loadReports = useCallback(async () => {
     if (!isBackendConfigured()) {
@@ -198,7 +237,8 @@ export const ReportModerationSection: React.FC<ReportModerationSectionProps> = (
           {variant === 'governance' ? (
             <>
               {[
-                { key: 'ACTIVE', label: 'Pending', match: statusFilter !== 'ESCALATED' && statusFilter !== 'HISTORY' && statusFilter !== 'RESOLVED' && statusFilter !== 'DISMISSED' },
+                { key: 'ACTIVE', label: 'Pending', match: statusFilter !== 'ESCALATED' && statusFilter !== 'HISTORY' && statusFilter !== 'RESOLVED' && statusFilter !== 'DISMISSED' && statusFilter !== 'ML_FLAGGED' },
+                { key: 'ML_FLAGGED', label: `ML Flagged (${mlLogs.length})`, match: statusFilter === 'ML_FLAGGED' },
                 { key: 'ESCALATED', label: 'Escalated', match: statusFilter === 'ESCALATED' },
                 { key: 'HISTORY', label: 'Resolved', match: statusFilter === 'HISTORY' || statusFilter === 'RESOLVED' || statusFilter === 'DISMISSED' },
               ].map((t) => (
@@ -368,6 +408,7 @@ export const ReportModerationSection: React.FC<ReportModerationSectionProps> = (
             }}
             options={[
               { value: 'ACTIVE', label: 'Active Queue' },
+              { value: 'ML_FLAGGED', label: `ML Flagged (${mlLogs.length})` },
               { value: 'PENDING', label: 'Pending' },
               { value: 'REVIEWED', label: 'In Review' },
               { value: 'ESCALATED', label: 'Escalated' },
@@ -446,7 +487,163 @@ export const ReportModerationSection: React.FC<ReportModerationSectionProps> = (
         </div>
       )}
 
-      {loading ? (
+      {/* Hybrid ML & Trie Flagged Queue */}
+      {mlLogs.length > 0 &&
+        (statusFilter === 'ML_FLAGGED' ||
+          statusFilter === 'ACTIVE' ||
+          statusFilter === 'PENDING' ||
+          statusFilter === 'ALL') && (
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-xs font-bold uppercase tracking-wider text-rose-700">
+                {variant === 'governance'
+                  ? `High-Risk ML Flagged (${mlLogs.length})`
+                  : `ML Flagged for Review (${mlLogs.length})`}
+              </p>
+            </div>
+            {mlLogs
+              .filter((item) => {
+                const q = searchQuery.trim().toLowerCase();
+                if (!q) return true;
+                return (
+                  item.rawText.toLowerCase().includes(q) ||
+                  item.authorName.toLowerCase().includes(q) ||
+                  item.matchedTerms.some((t) => t.toLowerCase().includes(q))
+                );
+              })
+              .map((item) => {
+                const pct = Math.round(Math.max(0, Math.min(1, item.mlScore)) * 100);
+                const histOpen = Boolean(expandedHistoryIds[item.id]);
+                const isBusy = mlBusyId === item.id;
+                return (
+                  <div
+                    key={item.id}
+                    className="rounded-2xl border border-rose-200/80 bg-rose-50/40 p-4 space-y-2.5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="inline-flex items-center gap-1 rounded-full bg-rose-600 px-2.5 py-0.5 text-[10px] font-bold text-white">
+                          <AlertTriangle className="h-3 w-3" />
+                          ML Flagged • ML: {pct}%
+                        </span>
+                        <span className="rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-semibold uppercase text-slate-600">
+                          {item.source} • {item.contentType}
+                        </span>
+                        <span
+                          className={cn(
+                            'rounded-full px-2 py-0.5 text-[10px] font-bold',
+                            item.authorRejectionCount > 0
+                              ? 'bg-amber-100 text-amber-800 border border-amber-300'
+                              : 'bg-slate-100 text-slate-600'
+                          )}
+                        >
+                          {item.authorRejectionCount} prior removal
+                          {item.authorRejectionCount === 1 ? '' : 's'}
+                        </span>
+                      </div>
+                      <span className="text-[11px] font-medium text-slate-600">
+                        Author: <strong className="text-slate-900">{item.authorName}</strong>
+                      </span>
+                    </div>
+
+                    <p className="rounded-xl border border-rose-100 bg-white px-3 py-2 text-xs text-slate-800 whitespace-pre-wrap break-words">
+                      {item.rawText}
+                    </p>
+
+                    {item.matchedTerms.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1">
+                        <span className="text-[10px] font-semibold uppercase text-slate-500 mr-1">
+                          Matched terms:
+                        </span>
+                        {item.matchedTerms.map((term) => (
+                          <span
+                            key={term}
+                            className="rounded-md border border-rose-200 bg-white px-2 py-0.5 text-[10px] font-semibold text-rose-700"
+                          >
+                            {term}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                      <div>
+                        {item.authorRejectedHistory.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedHistoryIds((prev) => ({
+                                ...prev,
+                                [item.id]: !prev[item.id],
+                              }))
+                            }
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                          >
+                            {histOpen ? (
+                              <ChevronUp className="h-3.5 w-3.5" />
+                            ) : (
+                              <ChevronDown className="h-3.5 w-3.5" />
+                            )}
+                            Rejected history ({item.authorRejectedHistory.length})
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void handleMlDecision(item.id, 'approved')}
+                          className="inline-flex items-center gap-1 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-50 cursor-pointer"
+                        >
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                          Approve / Keep
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void handleMlDecision(item.id, 'removed_strike')}
+                          className="inline-flex items-center gap-1 rounded-xl bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-50 cursor-pointer"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          Remove + Strike
+                        </button>
+                      </div>
+                    </div>
+
+                    {histOpen && item.authorRejectedHistory.length > 0 && (
+                      <div className="mt-2 space-y-1.5 rounded-xl border border-amber-200 bg-amber-50/70 p-3">
+                        <p className="text-[10px] font-bold uppercase tracking-wider text-amber-900">
+                          Previously Rejected Content
+                        </p>
+                        {item.authorRejectedHistory.map((h) => (
+                          <div
+                            key={h.id}
+                            className="rounded-lg border border-amber-200/80 bg-white px-2.5 py-2 text-[11px] space-y-1"
+                          >
+                            <p className="text-slate-800 break-words">{h.rawText}</p>
+                            <p className="text-[10px] text-slate-500">
+                              ML: {Math.round(h.mlScore * 100)}% • Reviewed by{' '}
+                              {h.reviewedByName ?? h.reviewedBy ?? 'Admin'}
+                              {h.reviewedAt ? ` • ${new Date(h.reviewedAt).toLocaleString()}` : ''}
+                            </p>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+          </div>
+        )}
+
+      {statusFilter === 'ML_FLAGGED' ? (
+        mlLogs.length === 0 ? (
+          <div className="rounded-2xl border border-[#E7E3DC] bg-white p-8 text-center text-xs text-[#77766F]">
+            No pending ML-flagged items.
+          </div>
+        ) : null
+      ) : loading ? (
         <div className="rounded-2xl border border-[#E7E3DC] bg-white p-8 text-center text-xs text-[#77766F]">
           Loading moderation reports...
         </div>
