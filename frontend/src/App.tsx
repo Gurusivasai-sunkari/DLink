@@ -65,7 +65,6 @@ import {
   parseProfileUserIdFromLocation,
   parseSectionFromLocation,
 } from './features/auth/roleAccess';
-import { checkContentModeration } from './utils/moderationEngine';
 import {
   ApiError,
   apiClient,
@@ -1974,8 +1973,6 @@ function SessionApp({ initialNotice, resetView }: {
     ].map((post) => [post.id, post])).values()]
     : visiblePosts, [activeSection, hiddenPostIds, canShowPost, projectBookmark, visiblePosts, postInteractionVersion]);
 
-  const enabledKeywordWords = useMemo(() => keywords.filter((k) => k.isEnabled).map((k) => k.word), [keywords]);
-
   const handleToggleLike = (postId: string) => handleReactPost(postId, 'like');
 
   const handleReactPost = (postId: string, reaction: ReactionType) => {
@@ -2032,15 +2029,11 @@ function SessionApp({ initialNotice, resetView }: {
                 : p
             )
           );
-          showToast(
-            res.heldForReview ? 'Updated post held for moderation review.' : 'Post updated!',
-            res.heldForReview ? 'warning' : 'success'
-          );
+          showToast('Post updated!', 'success');
         })
         .catch((err) => showToast(err instanceof Error ? err.message : 'Failed to edit post', 'warning'));
       return;
     }
-    const modCheck = checkContentModeration(`${nextTitle ?? ''} ${nextContent}`, enabledKeywordWords);
     setPosts((prev) =>
       prev.map((p) =>
         p.id === postId
@@ -2048,15 +2041,12 @@ function SessionApp({ initialNotice, resetView }: {
               ...p,
               title: nextTitle,
               content: nextContent,
-              moderationStatus: modCheck.flagged ? 'pending_review' : 'published',
+              moderationStatus: 'published',
             }
           : p
       )
     );
-    showToast(
-      modCheck.flagged ? 'Updated post held for moderation review.' : 'Post updated!',
-      modCheck.flagged ? 'warning' : 'success'
-    );
+    showToast('Post updated!', 'success');
   };
 
   const handleDeletePost = async (postId: string, supplied?: CommunityPost) => {
@@ -2378,7 +2368,6 @@ function SessionApp({ initialNotice, resetView }: {
       const rootParent = parentId
         ? post.comments.find((comment) => comment.id === parentId || findComment(comment.replies ?? [], parentId))?.id ?? parentId
         : undefined;
-      const held = response?.heldForReview ?? checkContentModeration(content, enabledKeywordWords).flagged;
       const comment: PostComment = {
         id: raw?.id ?? crypto.randomUUID(), isAnonymous, isOwnComment: true,
         author: isAnonymous ? undefined : {
@@ -2387,15 +2376,14 @@ function SessionApp({ initialNotice, resetView }: {
           department: user.department, year: user.year, verified: true,
         },
         content: raw?.content ?? content, timestamp: 'Just now', likes: Number(raw?.likes ?? 0),
-        replyToAuthor, moderationStatus: held ? 'pending_review' : 'published', reportedBy: [],
+        replyToAuthor, moderationStatus: 'published', reportedBy: [],
         attachments: raw?.attachments ?? attachments, replies: [],
       };
       updatePostInteraction(postId, (item) => ({
         ...item, comments: insertConfirmedComment(item.comments, comment, raw?.parentId ?? rootParent),
       }));
       void savedCollection.rehydrate(postId, 'comment-created:' + comment.id);
-      showToast(held ? 'Held for moderation review.' : parentId ? 'Reply posted' : 'Comment posted',
-        held ? 'warning' : 'success');
+      showToast(parentId ? 'Reply posted' : 'Comment posted', 'success');
       return true;
     } catch (error) {
       if (op.owns()) showToast(error instanceof Error ? error.message : 'Could not post reply', 'warning');
@@ -2520,12 +2508,7 @@ function SessionApp({ initialNotice, resetView }: {
             return [createdPost, ...prev];
           });
         }
-        showToast(
-          res.heldForReview
-            ? 'Content matched restricted terms and was held for Admin Review.'
-            : 'Published',
-          res.heldForReview ? 'warning' : 'success'
-        );
+        showToast('Published', 'success');
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Failed to publish post';
         showToast(msg, 'warning');
@@ -2534,26 +2517,13 @@ function SessionApp({ initialNotice, resetView }: {
       return;
     }
 
-    const modCheck = checkContentModeration(
-      `${newPost.title ?? ''} ${newPost.content}`,
-      enabledKeywordWords
-    );
-
     const postWithMod: CommunityPost = {
       ...newPost,
-      moderationStatus: modCheck.flagged ? 'pending_review' : 'published',
+      moderationStatus: 'published',
     };
 
     setPosts((prev) => [postWithMod, ...prev]);
-
-    if (modCheck.flagged) {
-      showToast(
-        'Content matched restricted terms and was held for Admin Review.',
-        'warning'
-      );
-    } else {
-      showToast('Published');
-    }
+    showToast('Published');
   };
 
   const handleSubmitReport = (post: CommunityPost, reason: string) => {
@@ -2772,11 +2742,6 @@ function SessionApp({ initialNotice, resetView }: {
         try {
           const res = await apiClient.sendCommunityMessage(communityId, sendPayload);
           if (epoch !== sessionEpoch.current || !canCommit()) return;
-          if (res.heldForReview) {
-            setCommunityMessages((prev) => prev.filter((m) => m.id !== tempId));
-            showToast('Message matched restricted terms and was held for review.', 'warning');
-            return;
-          }
           setCommunityMessages((prev) => {
             if (prev.some((m) => m.id === res.id)) {
               return prev.filter((m) => m.id !== tempId);
@@ -2814,7 +2779,6 @@ function SessionApp({ initialNotice, resetView }: {
       return;
     }
 
-    const modCheck = checkContentModeration(text, enabledKeywordWords);
     const msg: CommunityMessage = {
       id: `msg-${Date.now()}`,
       communityId,
@@ -2833,15 +2797,12 @@ function SessionApp({ initialNotice, resetView }: {
       fileName,
       replyTo,
       reactions: {},
-      moderationStatus: modCheck.flagged ? 'pending_review' : 'published',
+      moderationStatus: 'published',
       reportedBy: [],
       timestamp: 'Just now',
     };
 
     setCommunityMessages((prev) => [...prev, msg]);
-    if (modCheck.flagged) {
-      showToast('Message matched restricted terms and was held for review.', 'warning');
-    }
   };
 
   const handleReactCommunityMessage = (messageId: string, emoji: string) => {

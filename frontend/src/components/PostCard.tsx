@@ -13,14 +13,17 @@ import {
   Lock,
   MessageCircle,
   MoreHorizontal,
+  Plus,
   Send,
   Share2,
   ShieldAlert,
-  SmilePlus,
   Trash2,
   UserX,
   Flag,
 } from 'lucide-react';
+import { UserAvatar } from './UserAvatar';
+import { Modal } from './Modal';
+import { apiClient, isBackendConfigured } from '../services/api';
 import type {
   CommunityPost,
   MediaAttachmentItem,
@@ -778,6 +781,53 @@ const PostCardContent: React.FC<PostCardProps> = ({
   const [menuOpen, setMenuOpen] = useState(false);
   const [reactionTrayOpen, setReactionTrayOpen] = useState(false);
   const [poppingReaction, setPoppingReaction] = useState<string | null>(null);
+  const [reactorsOpen, setReactorsOpen] = useState(false);
+  const [reactorsLoading, setReactorsLoading] = useState(false);
+  const [reactorsList, setReactorsList] = useState<
+    Array<{
+      userId: string;
+      type: ReactionType;
+      displayName: string;
+      handle: string;
+      avatarId?: string | null;
+      initials: string;
+    }>
+  >([]);
+
+  const openReactorsModal = async () => {
+    setReactorsOpen(true);
+    const fallback = post.recentReactors ?? [];
+    setReactorsList(fallback);
+    if (!isBackendConfigured()) return;
+    setReactorsLoading(true);
+    try {
+      const res = await apiClient.getPostReactions(post.id);
+      setReactorsList(
+        res.reactors.map((r) => {
+          const name = r.displayName || 'Student';
+          const initials =
+            name
+              .split(/\s+/)
+              .filter(Boolean)
+              .slice(0, 2)
+              .map((part) => part[0]?.toUpperCase() || '')
+              .join('') || 'ST';
+          return {
+            userId: r.userId,
+            type: r.type,
+            displayName: name,
+            handle: r.handle || '',
+            avatarId: r.avatarId,
+            initials,
+          };
+        })
+      );
+    } catch {
+      // Keep fallback recentReactors list
+    } finally {
+      setReactorsLoading(false);
+    }
+  };
 
   // Inline edit state for author's own posts
   const [editing, setEditing] = useState(false);
@@ -1604,10 +1654,48 @@ const PostCardContent: React.FC<PostCardProps> = ({
         </div>
       )}
 
-      {/* Compact Single-Row Action Footer */}
+      {/* Modern Reaction Bar: Overlapping Avatar Stack + Count | Multi-Emoji Pills | + Picker | Comment & Share */}
       {!previewMode && (
-        <div className="relative mt-3 flex flex-nowrap items-center justify-between gap-1.5 border-t border-slate-100 pt-2">
-          {/* Scrollable Reaction Pills (never wraps or overflows card) */}
+        <div className="relative mt-3 flex flex-nowrap items-center justify-between gap-2 border-t border-slate-100 pt-2.5">
+          {/* Left: Overlapping Reactor Avatars + Clickable Total Count */}
+          {(() => {
+            const stack = (post.recentReactors ?? []).slice(0, 4);
+            const totalCount =
+              post.likes > 0
+                ? post.likes
+                : Object.values(reactionCounts).reduce((sum, n) => sum + (n ?? 0), 0);
+            if (totalCount <= 0 && stack.length === 0) return null;
+            const label = totalCount > 99 ? '99+' : `${totalCount}`;
+            return (
+              <button
+                type="button"
+                onClick={() => void openReactorsModal()}
+                className="group flex shrink-0 items-center gap-1.5 rounded-full py-0.5 pr-1.5 transition hover:bg-black/[0.04] cursor-pointer"
+                title="View who reacted"
+                aria-label={`${totalCount} reactions — view who reacted`}
+              >
+                {stack.length > 0 && (
+                  <span className="flex items-center -space-x-2">
+                    {stack.map((r) => (
+                      <UserAvatar
+                        key={r.userId}
+                        avatarId={r.avatarId}
+                        initials={r.initials}
+                        alt={r.displayName}
+                        size="xs"
+                        className="h-6 w-6 text-[9px] ring-2 ring-white shadow-2xs"
+                      />
+                    ))}
+                  </span>
+                )}
+                <span className="text-[11px] font-bold tabular-nums text-[#55544E] group-hover:text-[#20211F]">
+                  {label}
+                </span>
+              </button>
+            );
+          })()}
+
+          {/* Middle: Scrollable Multi-Emoji Reaction Pills */}
           <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
             {isConfession ? (
               <>
@@ -1740,23 +1828,23 @@ const PostCardContent: React.FC<PostCardProps> = ({
             )}
           </div>
 
-          {/* Fixed Right Action Cluster: Picker + Comment + Share + Bookmark */}
+          {/* Fixed Right Action Cluster: + Picker + Comment + Share + Bookmark */}
           <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
-            {!isConfession && onReactPost && (
+            {onReactPost && (
               <div className="relative">
                 <button
                   type="button"
                   onClick={() => setReactionTrayOpen((v) => !v)}
                   className={cn(
-                    'flex h-7 w-7 items-center justify-center rounded-full border transition active:scale-95',
+                    'flex h-7 w-7 items-center justify-center rounded-full border transition active:scale-95 cursor-pointer',
                     reactionTrayOpen
                       ? 'border-[#20211F] bg-[#20211F] text-white'
                       : 'border-[#E7E3DC] bg-white text-[#55544E] hover:bg-[#F5F2EC]'
                   )}
-                  aria-label="React to post"
-                  title="React"
+                  aria-label="Add reaction"
+                  title="Add reaction"
                 >
-                  <SmilePlus className="h-3.5 w-3.5" />
+                  <Plus className="h-3.5 w-3.5 stroke-[2.2]" />
                 </button>
 
                 {reactionTrayOpen && (
@@ -1957,6 +2045,49 @@ const PostCardContent: React.FC<PostCardProps> = ({
           )}
         </div>
       )}
+      <Modal
+        open={reactorsOpen}
+        onClose={() => setReactorsOpen(false)}
+        title="Reacted by"
+        subtitle={`${reactorsList.length} ${reactorsList.length === 1 ? 'student' : 'students'} reacted`}
+        maxWidthClass="max-w-sm"
+      >
+        <div className="max-h-72 overflow-y-auto divide-y divide-slate-100">
+          {reactorsLoading && reactorsList.length === 0 ? (
+            <p className="py-6 text-center text-xs text-[#77766F]">Loading reactions...</p>
+          ) : reactorsList.length === 0 ? (
+            <p className="py-6 text-center text-xs text-[#77766F]">No reactions yet.</p>
+          ) : (
+            reactorsList.map((r) => {
+              const def = getReactionDef(r.type);
+              return (
+                <div key={`${r.userId}-${r.type}`} className="flex items-center justify-between gap-2.5 py-2.5">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <UserAvatar
+                      avatarId={r.avatarId}
+                      initials={r.initials}
+                      alt={r.displayName}
+                      size="sm"
+                      className="h-8 w-8 shrink-0"
+                    />
+                    <div className="min-w-0">
+                      <p className="truncate text-xs font-semibold text-[#20211F]">
+                        {r.displayName}
+                      </p>
+                      {r.handle && (
+                        <p className="truncate text-[11px] text-[#77766F]">@{r.handle}</p>
+                      )}
+                    </div>
+                  </div>
+                  <span className="shrink-0 text-base" title={def?.label ?? r.type}>
+                    {def?.emoji ?? '❤️'}
+                  </span>
+                </div>
+              );
+            })
+          )}
+        </div>
+      </Modal>
     </article>
   );
 };

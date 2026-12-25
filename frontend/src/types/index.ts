@@ -111,6 +111,16 @@ export interface PollData {
   endsIn: string;
 }
 
+export interface PostReactor {
+  userId: string;
+  type: ReactionType;
+  displayName: string;
+  handle: string;
+  avatarId?: string | null;
+  initials: string;
+  avatarColor?: string;
+}
+
 export interface CommunityPost {
   id: string;
   communityId?: string;
@@ -118,6 +128,7 @@ export interface CommunityPost {
   category: PostCategory;
   isAnonymous: boolean;
   isOwnDoubt?: boolean;
+  recentReactors?: PostReactor[];
   isArchived?: boolean;
   /** Only populated for authorized admin moderation or author's own edit check */
   realAuthorId?: string;
