@@ -16,7 +16,11 @@ from sqlalchemy.orm import Session, defer, joinedload, load_only, selectinload
 
 from app.core.config import get_settings
 from app.database.session import get_db, run_short_db_tx
-from app.middleware.rate_limit import content_write_rate_limiter, report_rate_limiter
+from app.middleware.rate_limit import (
+    content_write_rate_limiter,
+    public_read_rate_limiter,
+    report_rate_limiter,
+)
 from app.models import (
     Bookmark,
     CampusBattle,
@@ -244,13 +248,39 @@ class CreateCommentRequest(BaseModel):
         return self
 
 
-class ReactRequest(BaseModel):
-    type: str = Field(default="like", max_length=30)
+ALLOWED_REACTION_TYPES = (
+    "love",
+    "laugh",
+    "fire",
+    "skull",
+    "cry",
+    "wow",
+    "clap",
+    "hundred",
+    "win",
+    "think",
+    "like",
+    "interesting",
+    "support",
+)
 
-    @field_validator("type")
-    @classmethod
-    def _clean_type(cls, v: str) -> str:
-        return clean_name(v, max_length=30)
+
+class ReactRequest(BaseModel):
+    type: Literal[
+        "love",
+        "laugh",
+        "fire",
+        "skull",
+        "cry",
+        "wow",
+        "clap",
+        "hundred",
+        "win",
+        "think",
+        "like",
+        "interesting",
+        "support",
+    ] = "like"
 
 
 class ReportRequest(BaseModel):
@@ -463,7 +493,8 @@ def _load_reactions_for_posts(
             PostReaction.userId,
             PostReaction.type,
             User.displayName,
-            User.handle,
+            User.department,
+            User.year,
             User.avatarId,
         )
         .outerjoin(User, User.id == PostReaction.userId)
@@ -471,7 +502,7 @@ def _load_reactions_for_posts(
         .all()
     )
     out: dict[str, list[dict[str, Any]]] = {}
-    for pid, uid, rtype, dname, handle, avatar_id in rows:
+    for pid, uid, rtype, dname, dept, yr, avatar_id in rows:
         bucket = out.get(pid)
         if bucket is None:
             bucket = []
@@ -481,7 +512,8 @@ def _load_reactions_for_posts(
                 "userId": uid,
                 "type": rtype,
                 "displayName": dname or "Student",
-                "handle": handle or "",
+                "department": dept or "",
+                "year": yr or "",
                 "avatarId": avatar_id,
             }
         )
@@ -905,7 +937,7 @@ _HEAVY_FEED_SEMAPHORE = threading.BoundedSemaphore(6)
 _HEAVY_FEED_WAIT_SECONDS = 0.75
 
 
-@router.get("")
+@router.get("", dependencies=[Depends(public_read_rate_limiter)])
 def list_posts(
     request: Request,
     page: int = Query(default=1, ge=1),
@@ -2270,7 +2302,8 @@ def list_post_reactions(
             "userId": r.userId,
             "type": r.type,
             "displayName": u.displayName if u else "Student",
-            "handle": u.handle if u else "",
+            "department": u.department if u else "",
+            "year": u.year if u else "",
             "avatarId": u.avatarId if u else None,
             "createdAt": r.createdAt.isoformat() if r.createdAt else None,
         }

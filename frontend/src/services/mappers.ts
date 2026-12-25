@@ -115,7 +115,8 @@ export function mapBackendPost(raw: any, currentUserId?: string): CommunityPost 
           userId: String(r.userId),
           type: t,
           displayName,
-          handle: String(r.handle || ''),
+          department: String(r.department || ''),
+          year: String(r.year || ''),
           avatarId: r.avatarId ?? null,
           initials,
         });

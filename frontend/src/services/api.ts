@@ -490,7 +490,8 @@ export const apiClient = {
         userId: string;
         type: ReactionType;
         displayName: string;
-        handle: string;
+        department?: string;
+        year?: string;
         avatarId: string | null;
         createdAt: string | null;
       }>;

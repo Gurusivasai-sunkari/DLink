@@ -71,6 +71,18 @@ class Settings(BaseSettings):
     redis_operation_timeout_seconds: float = 1.5
     realtime_manager: str = "memory"  # "memory" | "redis"
     rate_limit_backend: str = "memory"  # "memory" | "redis"
+    rate_limit_auth_max: int = 20
+    rate_limit_auth_window_seconds: int = 900
+    rate_limit_auth_backoff_base_seconds: int = 15
+    rate_limit_auth_backoff_max_seconds: int = 900
+    rate_limit_public_max: int = 120
+    rate_limit_public_window_seconds: int = 60
+    rate_limit_write_max: int = 20
+    rate_limit_write_window_seconds: int = 60
+    rate_limit_report_max: int = 15
+    rate_limit_report_window_seconds: int = 900
+    rate_limit_upload_max: int = 30
+    rate_limit_upload_window_seconds: int = 900
     multi_instance_mode: bool = False
     socketio_max_connections: int = 0  # 0 = unlimited; set e.g. 600 per instance in prod
     auth_revalidate_interval_seconds: int = 120

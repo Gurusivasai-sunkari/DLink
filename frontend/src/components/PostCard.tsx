@@ -17,6 +17,7 @@ import {
   Send,
   Share2,
   ShieldAlert,
+  ThumbsUp,
   Trash2,
   UserX,
   Flag,
@@ -788,7 +789,8 @@ const PostCardContent: React.FC<PostCardProps> = ({
       userId: string;
       type: ReactionType;
       displayName: string;
-      handle: string;
+      department?: string;
+      year?: string;
       avatarId?: string | null;
       initials: string;
     }>
@@ -816,7 +818,8 @@ const PostCardContent: React.FC<PostCardProps> = ({
             userId: r.userId,
             type: r.type,
             displayName: name,
-            handle: r.handle || '',
+            department: r.department || '',
+            year: r.year || '',
             avatarId: r.avatarId,
             initials,
           };
@@ -1775,6 +1778,35 @@ const PostCardContent: React.FC<PostCardProps> = ({
                 if (!def) return null;
                 const isMine = post.myReaction === type;
                 const isPopping = poppingReaction === type;
+                if (type === 'like') {
+                  return (
+                    <button
+                      key={type}
+                      type="button"
+                      onClick={() => {
+                        setPoppingReaction(type);
+                        setTimeout(() => setPoppingReaction(null), 240);
+                        if (onReactPost) {
+                          onReactPost(post.id, def.type);
+                        } else {
+                          onToggleLike(post.id);
+                        }
+                      }}
+                      className={cn(
+                        'inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition active:scale-95 cursor-pointer',
+                        isMine
+                          ? 'border-blue-600 bg-blue-600 text-white shadow-xs'
+                          : 'border-slate-200 bg-white text-slate-700 hover:border-blue-300 hover:bg-blue-50/60 hover:text-blue-700',
+                        isPopping && 'scale-105'
+                      )}
+                      title={def.label}
+                      aria-label={`${def.label}: ${count}`}
+                    >
+                      <ThumbsUp className="h-3.5 w-3.5 stroke-[1.75]" />
+                      <span className="tabular-nums">{count}</span>
+                    </button>
+                  );
+                }
                 return (
                   <button
                     key={type}
@@ -1789,7 +1821,7 @@ const PostCardContent: React.FC<PostCardProps> = ({
                       }
                     }}
                     className={cn(
-                      'inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-bold transition-transform active:scale-90',
+                      'inline-flex h-8 shrink-0 items-center gap-1 rounded-full border px-2.5 text-xs font-bold transition-transform active:scale-90 cursor-pointer',
                       isMine
                         ? def.activeClass
                         : 'border-[#E7E3DC] bg-[#F5F2EC] text-[#55544E] hover:bg-[#EDE8DF]',
@@ -1808,21 +1840,21 @@ const PostCardContent: React.FC<PostCardProps> = ({
                 type="button"
                 onClick={() => {
                   if (onReactPost) {
-                    onReactPost(post.id, 'love');
+                    onReactPost(post.id, 'like');
                   } else {
                     onToggleLike(post.id);
                   }
                 }}
                 className={cn(
-                  'inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold transition active:scale-95',
+                  'inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition active:scale-95 cursor-pointer',
                   post.likedByMe
-                    ? 'border-rose-300 bg-rose-50 text-rose-700'
-                    : 'border-[#E7E3DC] bg-[#F5F2EC] text-[#55544E] hover:bg-[#EDE8DF]'
+                    ? 'border-blue-600 bg-blue-600 text-white shadow-xs'
+                    : 'border-slate-200 bg-white text-slate-700 hover:border-blue-300 hover:bg-blue-50/60 hover:text-blue-700'
                 )}
                 aria-label={`Like post: ${post.likes}`}
                 title="Like"
               >
-                <span className="leading-none">❤️</span>
+                <ThumbsUp className="h-3.5 w-3.5 stroke-[1.75]" />
                 <span className="tabular-nums">{post.likes}</span>
               </button>
             )}
@@ -2074,8 +2106,10 @@ const PostCardContent: React.FC<PostCardProps> = ({
                       <p className="truncate text-xs font-semibold text-[#20211F]">
                         {r.displayName}
                       </p>
-                      {r.handle && (
-                        <p className="truncate text-[11px] text-[#77766F]">@{r.handle}</p>
+                      {(r.department || r.year) && (
+                        <p className="truncate text-[11px] text-[#77766F]">
+                          {[r.department, r.year].filter(Boolean).join(' • ')}
+                        </p>
                       )}
                     </div>
                   </div>

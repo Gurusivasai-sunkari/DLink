@@ -115,7 +115,8 @@ export interface PostReactor {
   userId: string;
   type: ReactionType;
   displayName: string;
-  handle: string;
+  department?: string;
+  year?: string;
   avatarId?: string | null;
   initials: string;
   avatarColor?: string;
