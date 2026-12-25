@@ -1,11 +1,14 @@
+import { getInspiredAvatarUrl } from './inspiredAvatars';
+
 export type DiceBearStyle =
   | 'croodles'
   | 'open-peeps'
   | 'micah'
   | 'big-smile'
-  | 'notionists';
+  | 'notionists'
+  | 'inspired';
 
-export type AvatarCategory = 'doodles' | 'characters' | 'editorial';
+export type AvatarCategory = 'doodles' | 'characters' | 'editorial' | 'inspired';
 
 export interface CuratedAvatar {
   id: string;
@@ -21,6 +24,7 @@ export const AVATAR_CATEGORY_TABS: { id: 'all' | AvatarCategory; label: string }
   { id: 'doodles', label: 'Doodles' },
   { id: 'characters', label: 'Characters' },
   { id: 'editorial', label: 'Editorial' },
+  { id: 'inspired', label: 'Inspired' },
 ];
 
 // 34 curated avatars shown in the selector (10 Doodles, 12 Characters, 12 Editorial)
@@ -64,6 +68,14 @@ export const CURATED_AVATARS: CuratedAvatar[] = [
   { id: 'avatar_38', label: 'Late Espresso', category: 'editorial', style: 'notionists', seed: 'late-espresso-cup', bgHex: 'fef3c7' },
   { id: 'avatar_39', label: 'Quad Stroll', category: 'editorial', style: 'notionists', seed: 'quad-stroll-walk', bgHex: 'f5f2eb' },
   { id: 'avatar_40', label: 'Design Note', category: 'editorial', style: 'notionists', seed: 'design-note-grid', bgHex: 'e8efea' },
+
+  // 6 Inspired (copyright-safe minimalist inline SVG vectors)
+  { id: 'avatar_41', label: 'Crimson Web', category: 'inspired', style: 'inspired', seed: 'crimson-web', bgHex: '1e293b' },
+  { id: 'avatar_42', label: 'Gilded Armor', category: 'inspired', style: 'inspired', seed: 'gilded-armor', bgHex: '27272a' },
+  { id: 'avatar_43', label: 'Orbit Watch', category: 'inspired', style: 'inspired', seed: 'orbit-watch', bgHex: 'ecfdf5' },
+  { id: 'avatar_44', label: 'Aero Bot', category: 'inspired', style: 'inspired', seed: 'aero-bot', bgHex: 'e0f2fe' },
+  { id: 'avatar_45', label: 'Petal Bob', category: 'inspired', style: 'inspired', seed: 'petal-bob', bgHex: 'fdf2f8' },
+  { id: 'avatar_46', label: 'Mustache Cap', category: 'inspired', style: 'inspired', seed: 'mustache-cap', bgHex: 'fef3c7' },
 ];
 
 // Preserved legacy IDs so existing users' saved selections continue rendering identically
@@ -96,6 +108,11 @@ export function getAvatarUrl(avatarId?: string | null): string | null {
   if (!avatarId) return null;
   const trimmed = avatarId.trim();
   if (!trimmed || trimmed === 'none' || trimmed === 'initials') return null;
+
+  const inspiredUrl = getInspiredAvatarUrl(trimmed);
+  if (inspiredUrl) {
+    return inspiredUrl;
+  }
 
   const curated = AVATAR_BY_ID.get(trimmed);
   if (curated) {

@@ -5,6 +5,7 @@ import threading
 import time
 import uuid
 from collections import deque
+from typing import Callable
 
 import redis
 from fastapi import HTTPException, Request, status
@@ -114,6 +115,8 @@ class SlidingWindowRateLimiter:
         scope: str = "default",
         fail_closed_on_redis_error: bool = False,
         fallback_divisor: int = 2,
+        exponential_backoff: bool = False,
+        limit_resolver: Callable[[], tuple[int, int]] | None = None,
     ):
         self.max_requests = max_requests
         self.window_seconds = window_seconds
@@ -122,9 +125,21 @@ class SlidingWindowRateLimiter:
         self.scope = scope
         self.fail_closed_on_redis_error = fail_closed_on_redis_error
         self.fallback_divisor = max(1, int(fallback_divisor))
+        self.exponential_backoff = exponential_backoff
+        self._limit_resolver = limit_resolver
         self._hits: dict[str, deque[float]] = {}
+        self._strikes: dict[str, tuple[int, float]] = {}  # key -> (strike_count, blocked_until_monotonic)
         self._lock = threading.Lock()
         self._lua_sha: str | None = None
+
+    def _effective_limits(self) -> tuple[int, int]:
+        if self._limit_resolver is not None:
+            try:
+                max_req, win_sec = self._limit_resolver()
+                return max(1, int(max_req)), max(1, int(win_sec))
+            except Exception:
+                pass
+        return self.max_requests, self.window_seconds
 
     def _purge(self, cutoff: float) -> None:
         stale = [k for k, q in self._hits.items() if not q or q[-1] <= cutoff]
@@ -133,9 +148,23 @@ class SlidingWindowRateLimiter:
 
     def _check_memory(self, key: str, *, max_override: int | None = None) -> None:
         now = time.monotonic()
-        cutoff = now - self.window_seconds
-        limit = max_override if max_override is not None else self.max_requests
+        eff_max, eff_window = self._effective_limits()
+        cutoff = now - eff_window
+        limit = max_override if max_override is not None else eff_max
+        settings = get_settings()
         with self._lock:
+            if self.exponential_backoff and key in self._strikes:
+                strikes, blocked_until = self._strikes[key]
+                if now < blocked_until:
+                    retry_after = max(1, math.ceil(blocked_until - now))
+                    raise HTTPException(
+                        status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                        detail=self.message,
+                        headers={"Retry-After": str(retry_after)},
+                    )
+                if now - blocked_until > eff_window:
+                    del self._strikes[key]
+
             if len(self._hits) >= MAX_TRACKED_KEYS:
                 self._purge(cutoff)
             q = self._hits.get(key)
@@ -145,7 +174,16 @@ class SlidingWindowRateLimiter:
             while q and q[0] <= cutoff:
                 q.popleft()
             if len(q) >= limit:
-                retry_after = max(1, math.ceil(q[0] + self.window_seconds - now))
+                retry_after = max(1, math.ceil(q[0] + eff_window - now))
+                if self.exponential_backoff:
+                    prev_strikes = self._strikes.get(key, (0, 0.0))[0]
+                    next_strikes = prev_strikes + 1
+                    backoff_sec = min(
+                        settings.rate_limit_auth_backoff_max_seconds,
+                        settings.rate_limit_auth_backoff_base_seconds * (2 ** min(next_strikes - 1, 8)),
+                    )
+                    self._strikes[key] = (next_strikes, now + backoff_sec)
+                    retry_after = max(retry_after, int(backoff_sec))
                 raise HTTPException(
                     status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                     detail=self.message,
@@ -247,6 +285,22 @@ auth_rate_limiter = SlidingWindowRateLimiter(
     prefer_user=False,
     scope="auth",
     fail_closed_on_redis_error=True,
+    exponential_backoff=True,
+    limit_resolver=lambda: (
+        get_settings().rate_limit_auth_max,
+        get_settings().rate_limit_auth_window_seconds,
+    ),
+)
+public_read_rate_limiter = SlidingWindowRateLimiter(
+    120,
+    60,
+    "Too many requests. Please slow down briefly.",
+    prefer_user=False,
+    scope="public_read",
+    limit_resolver=lambda: (
+        get_settings().rate_limit_public_max,
+        get_settings().rate_limit_public_window_seconds,
+    ),
 )
 report_rate_limiter = SlidingWindowRateLimiter(
     15,
@@ -255,6 +309,10 @@ report_rate_limiter = SlidingWindowRateLimiter(
     prefer_user=True,
     scope="report",
     fail_closed_on_redis_error=True,
+    limit_resolver=lambda: (
+        get_settings().rate_limit_report_max,
+        get_settings().rate_limit_report_window_seconds,
+    ),
 )
 content_write_rate_limiter = SlidingWindowRateLimiter(
     20,
@@ -263,6 +321,10 @@ content_write_rate_limiter = SlidingWindowRateLimiter(
     prefer_user=True,
     scope="content_write",
     fallback_divisor=4,
+    limit_resolver=lambda: (
+        get_settings().rate_limit_write_max,
+        get_settings().rate_limit_write_window_seconds,
+    ),
 )
 upload_rate_limiter = SlidingWindowRateLimiter(
     30,
@@ -271,4 +333,8 @@ upload_rate_limiter = SlidingWindowRateLimiter(
     prefer_user=True,
     scope="upload",
     fail_closed_on_redis_error=True,
+    limit_resolver=lambda: (
+        get_settings().rate_limit_upload_max,
+        get_settings().rate_limit_upload_window_seconds,
+    ),
 )

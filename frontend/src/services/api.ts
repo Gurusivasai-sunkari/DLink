@@ -483,6 +483,20 @@ export const apiClient = {
       { method: 'DELETE' }
     );
   },
+  getPostReactions(postId: string) {
+    return request<{
+      total: number;
+      reactors: Array<{
+        userId: string;
+        type: ReactionType;
+        displayName: string;
+        department?: string;
+        year?: string;
+        avatarId: string | null;
+        createdAt: string | null;
+      }>;
+    }>(`/api/posts/${encodeURIComponent(postId)}/reactions`);
+  },
   reactPost(postId: string, type: ReactionType) {
     return request<{ reacted: ReactionType | null; reactions: Partial<Record<ReactionType, number>>; likes: number }>(`/api/posts/${encodeURIComponent(postId)}/react`, {
       method: 'POST',

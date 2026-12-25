@@ -16,7 +16,11 @@ from sqlalchemy.orm import Session, defer, joinedload, load_only, selectinload
 
 from app.core.config import get_settings
 from app.database.session import get_db, run_short_db_tx
-from app.middleware.rate_limit import content_write_rate_limiter, report_rate_limiter
+from app.middleware.rate_limit import (
+    content_write_rate_limiter,
+    public_read_rate_limiter,
+    report_rate_limiter,
+)
 from app.models import (
     Bookmark,
     CampusBattle,
@@ -244,13 +248,39 @@ class CreateCommentRequest(BaseModel):
         return self
 
 
-class ReactRequest(BaseModel):
-    type: str = Field(default="like", max_length=30)
+ALLOWED_REACTION_TYPES = (
+    "love",
+    "laugh",
+    "fire",
+    "skull",
+    "cry",
+    "wow",
+    "clap",
+    "hundred",
+    "win",
+    "think",
+    "like",
+    "interesting",
+    "support",
+)
 
-    @field_validator("type")
-    @classmethod
-    def _clean_type(cls, v: str) -> str:
-        return clean_name(v, max_length=30)
+
+class ReactRequest(BaseModel):
+    type: Literal[
+        "love",
+        "laugh",
+        "fire",
+        "skull",
+        "cry",
+        "wow",
+        "clap",
+        "hundred",
+        "win",
+        "think",
+        "like",
+        "interesting",
+        "support",
+    ] = "like"
 
 
 class ReportRequest(BaseModel):
@@ -453,22 +483,40 @@ class _ProjectedComment:
 def _load_reactions_for_posts(
     db: Session,
     post_ids: list[str],
-) -> dict[str, list[dict[str, str]]]:
-    """Batch-load post reactions as plain dicts without ORM object materialization."""
+) -> dict[str, list[dict[str, Any]]]:
+    """Batch-load post reactions with reactor avatar metadata without ORM materialization."""
     if not post_ids:
         return {}
     rows = (
-        db.query(PostReaction.postId, PostReaction.userId, PostReaction.type)
+        db.query(
+            PostReaction.postId,
+            PostReaction.userId,
+            PostReaction.type,
+            User.displayName,
+            User.department,
+            User.year,
+            User.avatarId,
+        )
+        .outerjoin(User, User.id == PostReaction.userId)
         .filter(PostReaction.postId.in_(post_ids))
         .all()
     )
-    out: dict[str, list[dict[str, str]]] = {}
-    for pid, uid, rtype in rows:
+    out: dict[str, list[dict[str, Any]]] = {}
+    for pid, uid, rtype, dname, dept, yr, avatar_id in rows:
         bucket = out.get(pid)
         if bucket is None:
             bucket = []
             out[pid] = bucket
-        bucket.append({"userId": uid, "type": rtype})
+        bucket.append(
+            {
+                "userId": uid,
+                "type": rtype,
+                "displayName": dname or "Student",
+                "department": dept or "",
+                "year": yr or "",
+                "avatarId": avatar_id,
+            }
+        )
     return out
 
 
@@ -889,7 +937,7 @@ _HEAVY_FEED_SEMAPHORE = threading.BoundedSemaphore(6)
 _HEAVY_FEED_WAIT_SECONDS = 0.75
 
 
-@router.get("")
+@router.get("", dependencies=[Depends(public_read_rate_limiter)])
 def list_posts(
     request: Request,
     page: int = Query(default=1, ge=1),
@@ -2226,6 +2274,42 @@ def delete_comment(
         rooms=_post_target_rooms(post),
     )
     return {"ok": True}
+
+
+@router.get("/{post_id}/reactions")
+def list_post_reactions(
+    post_id: str,
+    auth: AuthPayload = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    post = _get_published_post(db, post_id, auth)
+    rows = (
+        db.query(PostReaction, User)
+        .outerjoin(User, User.id == PostReaction.userId)
+        .filter(PostReaction.postId == post.id)
+        .order_by(PostReaction.createdAt.desc())
+        .limit(200)
+        .all()
+    )
+    total = (
+        db.query(func.count(PostReaction.id))
+        .filter(PostReaction.postId == post.id)
+        .scalar()
+        or 0
+    )
+    reactors = [
+        {
+            "userId": r.userId,
+            "type": r.type,
+            "displayName": u.displayName if u else "Student",
+            "department": u.department if u else "",
+            "year": u.year if u else "",
+            "avatarId": u.avatarId if u else None,
+            "createdAt": r.createdAt.isoformat() if r.createdAt else None,
+        }
+        for r, u in rows
+    ]
+    return {"total": int(total), "reactors": reactors}
 
 
 @router.post("/{post_id}/react")

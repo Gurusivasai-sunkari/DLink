@@ -391,19 +391,20 @@ def test_posts_comments_reactions_bookmarks_reports_and_moderation(client: TestC
     )
     assert flagged.status_code == 201
     flagged_post = flagged.json()["post"]
-    assert flagged_post["moderationStatus"] == "PENDING_REVIEW"
+    assert flagged_post["moderationStatus"] == "PUBLISHED"
+    assert flagged.json()["heldForReview"] is True
 
-    queue = client.get("/api/admin/moderation/queue", headers=admin_headers)
+    queue = client.get("/api/admin/moderation/ml-logs", headers=admin_headers)
     assert queue.status_code == 200
-    assert any(p["id"] == flagged_post["id"] for p in queue.json()["flaggedPosts"])
+    ml_item = next(p for p in queue.json()["logs"] if p["contentId"] == flagged_post["id"])
 
-    approve = client.patch(
-        f"/api/admin/moderation/posts/{flagged_post['id']}",
+    approve = client.post(
+        f"/api/admin/moderation/ml-logs/{ml_item['id']}/decision",
         headers=admin_headers,
-        json={"status": "PUBLISHED"},
+        json={"decision": "approved"},
     )
     assert approve.status_code == 200
-    assert approve.json()["post"]["moderationStatus"] == "PUBLISHED"
+    assert approve.json()["log"]["finalLabel"] == 0
 
 
 def test_communities_study_events_and_appeals(client: TestClient, db_session: Session):

@@ -93,6 +93,7 @@ export function mapBackendOpenMic(raw: any): OpenMicEntry {
 
 export function mapBackendPost(raw: any, currentUserId?: string): CommunityPost {
   const reactions: Partial<Record<ReactionType, number>> = {};
+  const recentReactors: NonNullable<CommunityPost['recentReactors']> = [];
   let myReaction: ReactionType | null = (raw.myReaction || null) as ReactionType | null;
   if (Array.isArray(raw.reactions)) {
     for (const r of raw.reactions) {
@@ -101,6 +102,24 @@ export function mapBackendPost(raw: any, currentUserId?: string): CommunityPost 
       reactions[t] = (reactions[t] ?? 0) + 1;
       if (currentUserId && r.userId === currentUserId) {
         myReaction = t;
+      }
+      if (r.userId && recentReactors.length < 4 && !recentReactors.some((x) => x.userId === r.userId)) {
+        const displayName = String(r.displayName || 'Student');
+        const initials = displayName
+          .split(/\s+/)
+          .filter(Boolean)
+          .slice(0, 2)
+          .map((part: string) => part[0]?.toUpperCase() || '')
+          .join('') || 'ST';
+        recentReactors.push({
+          userId: String(r.userId),
+          type: t,
+          displayName,
+          department: String(r.department || ''),
+          year: String(r.year || ''),
+          avatarId: r.avatarId ?? null,
+          initials,
+        });
       }
     }
   } else if (raw.reactions && typeof raw.reactions === 'object') {
@@ -129,6 +148,7 @@ export function mapBackendPost(raw: any, currentUserId?: string): CommunityPost 
     likedByMe: Boolean(myReaction),
     reactions,
     myReaction,
+    recentReactors,
     bookmarked: Boolean(raw.bookmarked),
     bookmarkId: typeof raw.bookmarkId === 'string' ? raw.bookmarkId : undefined,
     bookmarkedAt: typeof raw.bookmarkedAt === 'string' ? raw.bookmarkedAt : undefined,
