@@ -42,6 +42,7 @@ from app.models import (
     UserRole,
 )
 from app.moderation.pipeline import moderation_pipeline
+from app.services.notifications import notify_admins_on_ml_flag, record_moderation_flag
 from app.services.media_attachments import (
     MAX_ATTACHMENTS_PER_ITEM,
     attach_media_assets,
@@ -1886,12 +1887,23 @@ def create_post(
     )
     try:
         db.add(post)
-        if body.tags or claimed_assets:
+        if body.tags or claimed_assets or decision.flagged:
             db.flush()
         if body.tags:
             _sync_post_hashtags(db, post, body.tags)
         if claimed_assets:
             attach_media_assets(db, claimed_assets, target_type="post", target_id=post.id)
+        if decision.flagged:
+            mod_log = record_moderation_flag(
+                db,
+                content_id=post.id,
+                content_type="post",
+                author_id=post.authorId,
+                raw_text=moderated_text,
+                decision=decision,
+            )
+            if mod_log is not None:
+                notify_admins_on_ml_flag(db, mod_log)
         db.commit()
     except IntegrityError:
         db.rollback()
@@ -2117,9 +2129,21 @@ def create_comment(
         moderationEvidence=decision.evidence,
     )
     db.add(comment)
-    if claimed_assets:
+    if claimed_assets or decision.flagged:
         db.flush()
+    if claimed_assets:
         attach_media_assets(db, claimed_assets, target_type="comment", target_id=comment.id)
+    if decision.flagged:
+        mod_log = record_moderation_flag(
+            db,
+            content_id=comment.id,
+            content_type="comment",
+            author_id=comment.authorId,
+            raw_text=body.content,
+            decision=decision,
+        )
+        if mod_log is not None:
+            notify_admins_on_ml_flag(db, mod_log)
     db.commit()
     serialized_attachments = protect_attachments([serialize_media_asset(a) for a in claimed_assets], post.id, comment.authorId, comment.isAnonymous)
     if comment.moderationStatus == ModerationStatus.PUBLISHED:

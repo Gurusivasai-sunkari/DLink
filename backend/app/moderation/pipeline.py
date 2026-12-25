@@ -1,7 +1,9 @@
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import hashlib
+import logging
+from pathlib import Path
 import random
 import threading
 import time
@@ -12,7 +14,13 @@ from sqlalchemy.orm import Session
 from app.models import ModerationKeyword, ModerationStatus
 from app.moderation.engine import ModerationConfig, check_text_moderation
 
+logger = logging.getLogger("dlink.moderation")
+
 ModeratedTargetType = Literal["post", "comment", "reply", "community_message"]
+
+ML_FLAG_THRESHOLD = 0.45
+ML_HIGH_RISK_THRESHOLD = 0.80
+DEFAULT_MODEL_PATH = Path(__file__).resolve().parents[2] / "ml" / "moderation_model.joblib"
 
 
 @dataclass
@@ -20,6 +28,10 @@ class ModerationDecision:
     status: ModerationStatus
     flagged: bool
     evidence: dict[str, Any] | None
+    ml_score: float = 0.0
+    source: str | None = None  # "trie" | "ml" | "hybrid" | None
+    matched_terms: list[str] = field(default_factory=list)
+    high_risk: bool = False
 
 
 class ModerationClassifier(ABC):
@@ -91,6 +103,10 @@ class DictionaryModerationClassifier(ModerationClassifier):
                 status=ModerationStatus.PUBLISHED,
                 flagged=False,
                 evidence=None,
+                ml_score=0.0,
+                source=None,
+                matched_terms=[],
+                high_risk=False,
             )
 
         # Optional custom rules flag for human review only; never auto-blocks or auto-punishes.
@@ -104,7 +120,161 @@ class DictionaryModerationClassifier(ModerationClassifier):
                 "pipelineVersion": "aho-corasick-py-v1",
                 "flaggedAt": datetime.now(timezone.utc).isoformat(),
             },
+            ml_score=0.0,
+            source="trie",
+            matched_terms=list(result.matched_words),
+            high_risk=False,
         )
 
 
-moderation_pipeline: ModerationClassifier = DictionaryModerationClassifier()
+def _extract_top_ml_tokens(model: Any, text: str, top_k: int = 5) -> list[str]:
+    """Return top positive contributing TF-IDF n-grams for a LogisticRegression pipeline."""
+    try:
+        vectorizer = model.named_steps.get("tfidf")
+        clf = model.named_steps.get("clf")
+        if vectorizer is None or clf is None:
+            return []
+        vec = vectorizer.transform([text])
+        if vec.nnz == 0:
+            return []
+        coefs = clf.coef_[0]
+        feature_names = vectorizer.get_feature_names_out()
+        contributions: list[tuple[float, str]] = []
+        for idx, val in zip(vec.indices, vec.data):
+            score = float(val * coefs[idx])
+            if score > 0:
+                contributions.append((score, str(feature_names[idx])))
+        contributions.sort(key=lambda item: item[0], reverse=True)
+        return [tok for _, tok in contributions[:top_k]]
+    except Exception:
+        return []
+
+
+class HybridModerationClassifier(ModerationClassifier):
+    """Hybrid Aho-Corasick trie + scikit-learn TF-IDF/LogReg classifier.
+
+    Always publishes content immediately (``ModerationStatus.PUBLISHED``) so
+    students are never blocked, while flagging items with ``ml_score >= 0.45``
+    or a trie match for human Admin review. Falls back cleanly to trie-only
+    mode if the model artifact is missing or fails to load.
+    """
+
+    def __init__(
+        self,
+        model_path: Path | str | None = None,
+        *,
+        config: ModerationConfig | None = None,
+        flag_threshold: float = ML_FLAG_THRESHOLD,
+        high_risk_threshold: float = ML_HIGH_RISK_THRESHOLD,
+    ):
+        self._trie = DictionaryModerationClassifier(config=config)
+        self._model_path = Path(model_path) if model_path is not None else DEFAULT_MODEL_PATH
+        self._flag_threshold = flag_threshold
+        self._high_risk_threshold = high_risk_threshold
+        self._model: Any = None
+        self._model_load_attempted = False
+        self._load_lock = threading.Lock()
+
+    def _get_model(self) -> Any:
+        if self._model_load_attempted:
+            return self._model
+        with self._load_lock:
+            if self._model_load_attempted:
+                return self._model
+            self._model_load_attempted = True
+            if not self._model_path.exists():
+                logger.warning(
+                    "ML moderation model not found at %s; falling back to trie-only moderation.",
+                    self._model_path,
+                )
+                return None
+            try:
+                import joblib
+
+                self._model = joblib.load(self._model_path)
+                logger.info("Loaded ML moderation model from %s", self._model_path)
+            except Exception as exc:
+                logger.warning(
+                    "Failed to load ML moderation model from %s (%s); falling back to trie-only moderation.",
+                    self._model_path,
+                    type(exc).__name__,
+                )
+                self._model = None
+            return self._model
+
+    def evaluate(
+        self,
+        db: Session,
+        text: str,
+        target_type: ModeratedTargetType,
+    ) -> ModerationDecision:
+        # 1. Always run existing Aho-Corasick trie first (preserves Indic/Telugu/Hindi normalization)
+        trie_decision = self._trie.evaluate(db, text, target_type)
+        trie_flagged = bool(trie_decision.flagged)
+        trie_words = list(trie_decision.matched_terms)
+
+        # 2. Run lightweight ML classifier if available
+        ml_score = 0.0
+        ml_tokens: list[str] = []
+        model = self._get_model()
+        clean_text = (text or "").strip()
+        if model is not None and clean_text:
+            try:
+                proba = model.predict_proba([clean_text])[0]
+                ml_score = round(float(proba[1]), 4)
+                if ml_score >= self._flag_threshold:
+                    ml_tokens = _extract_top_ml_tokens(model, clean_text, top_k=5)
+            except Exception as exc:
+                logger.warning(
+                    "ML moderation inference failed (%s); using trie result only.",
+                    type(exc).__name__,
+                )
+                ml_score = 0.0
+
+        ml_flagged = ml_score >= self._flag_threshold
+        flagged = trie_flagged or ml_flagged
+        high_risk = ml_score >= self._high_risk_threshold
+
+        if trie_flagged and ml_flagged:
+            source: str | None = "hybrid"
+        elif trie_flagged:
+            source = "trie"
+        elif ml_flagged:
+            source = "ml"
+        else:
+            source = None
+
+        matched_terms: list[str] = []
+        seen_terms: set[str] = set()
+        for term in [*trie_words, *ml_tokens]:
+            norm = term.lower()
+            if norm not in seen_terms:
+                seen_terms.add(norm)
+                matched_terms.append(term)
+
+        evidence: dict[str, Any] | None = None
+        if flagged:
+            evidence = {
+                "matchedWords": trie_words,
+                "matchedTerms": matched_terms,
+                "mlScore": ml_score,
+                "source": source,
+                "highRisk": high_risk,
+                "targetType": target_type,
+                "pipelineVersion": "hybrid-trie-tfidf-lr-v1",
+                "flaggedAt": datetime.now(timezone.utc).isoformat(),
+            }
+
+        # Always publish immediately; flagged items are recorded in ModerationLog for human review.
+        return ModerationDecision(
+            status=ModerationStatus.PUBLISHED,
+            flagged=flagged,
+            evidence=evidence,
+            ml_score=ml_score,
+            source=source,
+            matched_terms=matched_terms,
+            high_risk=high_risk,
+        )
+
+
+moderation_pipeline: ModerationClassifier = HybridModerationClassifier()

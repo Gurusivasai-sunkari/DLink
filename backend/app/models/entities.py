@@ -966,3 +966,33 @@ class PostView(Base):
         Index("PostView_userId_createdAt_idx", "userId", "createdAt"),
         Index("PostView_postId_idx", "postId"),
     )
+
+
+class ModerationLog(Base):
+    __tablename__ = "ModerationLog"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_id)
+    contentId: Mapped[str] = mapped_column(String(64), nullable=False)
+    contentType: Mapped[str] = mapped_column(String(24), nullable=False)  # "post" | "comment"
+    authorId: Mapped[str] = mapped_column(ForeignKey("User.id", ondelete="CASCADE"), nullable=False)
+    rawText: Mapped[str] = mapped_column(Text, nullable=False)
+    mlScore: Mapped[float] = mapped_column(Float, default=0.0, server_default="0", nullable=False)
+    source: Mapped[str] = mapped_column(String(16), nullable=False)  # "trie" | "ml" | "hybrid"
+    matchedTerms: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+    adminDecision: Mapped[str] = mapped_column(
+        String(24), default="pending", server_default="pending", nullable=False
+    )  # "pending" | "approved" | "removed_strike"
+    finalLabel: Mapped[int | None] = mapped_column(Integer, nullable=True)  # None=pending, 0=approved, 1=removed
+    reviewedBy: Mapped[str | None] = mapped_column(ForeignKey("User.id", ondelete="SET NULL"), nullable=True)
+    reviewedAt: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    createdAt: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
+
+    author: Mapped["User"] = relationship(foreign_keys=[authorId])
+    reviewer: Mapped["User | None"] = relationship(foreign_keys=[reviewedBy])
+
+    __table_args__ = (
+        Index("ModerationLog_contentId_contentType_idx", "contentId", "contentType"),
+        Index("ModerationLog_authorId_adminDecision_idx", "authorId", "adminDecision"),
+        Index("ModerationLog_adminDecision_mlScore_idx", "adminDecision", "mlScore"),
+        Index("ModerationLog_createdAt_idx", "createdAt"),
+    )

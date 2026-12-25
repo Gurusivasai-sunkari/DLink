@@ -15,6 +15,7 @@ from app.integrations.realtime.socketio_server import (
     run_async_from_thread,
 )
 from app.moderation.pipeline import invalidate_moderation_keyword_cache
+from app.services.notifications import notify_author_on_removal
 from app.models import (
     Announcement,
     Appeal,
@@ -32,6 +33,7 @@ from app.models import (
     Hashtag,
     KeywordSeverity,
     ModerationKeyword,
+    ModerationLog,
     ModerationStatus,
     Notification,
     PinkSlip,
@@ -102,6 +104,11 @@ class OverrideReportRequest(BaseModel):
 
 class ModeratePostRequest(BaseModel):
     status: Literal["PUBLISHED", "REMOVED"]
+    reason: str | None = Field(default=None, max_length=500)
+
+
+class MlModerationDecisionRequest(BaseModel):
+    decision: Literal["approved", "removed_strike"]
     reason: str | None = Field(default=None, max_length=500)
 
 
@@ -1202,6 +1209,229 @@ def get_moderation_queue(
     }
 
 
+@router.get("/moderation/ml-logs")
+def list_ml_moderation_logs(
+    decision_filter: str = Query(default="pending", alias="status", max_length=32),
+    min_score: float = Query(default=0.0, alias="minScore", ge=0.0, le=1.0),
+    source_filter: str | None = Query(default=None, alias="source", max_length=24),
+    limit: int = Query(default=100, ge=1, le=250),
+    auth: AuthPayload = Depends(require_roles(*ADMIN_ROLES)),
+    db: Session = Depends(get_db),
+):
+    q = db.query(ModerationLog)
+    norm_decision = decision_filter.strip().lower()
+    if norm_decision and norm_decision != "all":
+        q = q.filter(ModerationLog.adminDecision == norm_decision)
+    if min_score > 0.0:
+        q = q.filter(ModerationLog.mlScore >= min_score)
+    if source_filter and source_filter.strip().lower() != "all":
+        q = q.filter(ModerationLog.source == source_filter.strip().lower())
+
+    rows = q.order_by(ModerationLog.createdAt.desc()).limit(limit).all()
+    if not rows:
+        return {"logs": []}
+
+    author_ids = list({r.authorId for r in rows if r.authorId})
+    reviewer_ids = {r.reviewedBy for r in rows if r.reviewedBy}
+
+    # Dynamic author rejection counts & previously rejected history from DB
+    rejection_counts: dict[str, int] = {}
+    history_by_author: dict[str, list[ModerationLog]] = {}
+    if author_ids:
+        count_rows = (
+            db.query(ModerationLog.authorId, func.count(ModerationLog.id))
+            .filter(
+                ModerationLog.authorId.in_(author_ids),
+                ModerationLog.adminDecision == "removed_strike",
+            )
+            .group_by(ModerationLog.authorId)
+            .all()
+        )
+        rejection_counts = {uid: int(cnt) for uid, cnt in count_rows}
+
+        rejected_rows = (
+            db.query(ModerationLog)
+            .filter(
+                ModerationLog.authorId.in_(author_ids),
+                ModerationLog.adminDecision == "removed_strike",
+            )
+            .order_by(ModerationLog.reviewedAt.desc(), ModerationLog.createdAt.desc())
+            .all()
+        )
+        for rr in rejected_rows:
+            if rr.reviewedBy:
+                reviewer_ids.add(rr.reviewedBy)
+            bucket = history_by_author.setdefault(rr.authorId, [])
+            if len(bucket) < 10:
+                bucket.append(rr)
+
+    all_user_ids = list(set(author_ids) | reviewer_ids)
+    users_by_id = (
+        {u.id: u for u in db.query(User).filter(User.id.in_(all_user_ids)).all()}
+        if all_user_ids
+        else {}
+    )
+
+    items = []
+    for r in rows:
+        author = users_by_id.get(r.authorId)
+        reviewer = users_by_id.get(r.reviewedBy) if r.reviewedBy else None
+        hist = [
+            {
+                "id": h.id,
+                "contentId": h.contentId,
+                "contentType": h.contentType,
+                "rawText": h.rawText,
+                "mlScore": round(float(h.mlScore), 4),
+                "source": h.source,
+                "reviewedBy": h.reviewedBy,
+                "reviewedByName": (
+                    users_by_id[h.reviewedBy].displayName
+                    if h.reviewedBy and h.reviewedBy in users_by_id
+                    else None
+                ),
+                "reviewedAt": h.reviewedAt.isoformat() if h.reviewedAt else None,
+            }
+            for h in history_by_author.get(r.authorId, [])
+            if h.id != r.id
+        ]
+        items.append(
+            {
+                "id": r.id,
+                "contentId": r.contentId,
+                "contentType": r.contentType,
+                "authorId": r.authorId,
+                "authorName": author.displayName if author else "Unknown User",
+                "authorHandle": author.handle if author else None,
+                "rawText": r.rawText,
+                "mlScore": round(float(r.mlScore), 4),
+                "source": r.source,
+                "matchedTerms": list(r.matchedTerms or []),
+                "adminDecision": r.adminDecision,
+                "finalLabel": r.finalLabel,
+                "reviewedBy": r.reviewedBy,
+                "reviewedByName": reviewer.displayName if reviewer else None,
+                "reviewedAt": r.reviewedAt.isoformat() if r.reviewedAt else None,
+                "createdAt": r.createdAt.isoformat(),
+                "authorRejectionCount": rejection_counts.get(r.authorId, 0),
+                "authorRejectedHistory": hist,
+            }
+        )
+    return {"logs": items}
+
+
+@router.post("/moderation/ml-logs/{log_id}/decision")
+def decide_ml_moderation_log(
+    log_id: str,
+    body: MlModerationDecisionRequest,
+    auth: AuthPayload = Depends(require_roles(*ADMIN_ROLES)),
+    db: Session = Depends(get_db),
+):
+    log = db.query(ModerationLog).filter(ModerationLog.id == log_id).first()
+    if log is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Moderation log entry not found.",
+        )
+    if log.adminDecision != "pending":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This moderation log entry has already been reviewed.",
+        )
+
+    now = datetime.now(timezone.utc)
+    clean_reason = clean_text(body.reason or "", max_length=500)
+    log.adminDecision = body.decision
+    log.finalLabel = 0 if body.decision == "approved" else 1
+    log.reviewedBy = auth.user_id
+    log.reviewedAt = now
+
+    cleanup_ids: list[str] = []
+    content_removed = False
+    author_notif: Notification | None = None
+    deleted_post: Post | None = None
+    deleted_comment: Comment | None = None
+
+    if body.decision == "removed_strike":
+        if log.contentType == "post":
+            post = db.query(Post).filter(Post.id == log.contentId).first()
+            if post is not None and post.moderationStatus != ModerationStatus.REMOVED:
+                post.moderationStatus = ModerationStatus.REMOVED
+                content_removed = True
+                deleted_post = post
+                if post.imageUrls:
+                    cleanup_ids = prepare_media_cleanup(db, post.imageUrls, exclude_post_id=post.id)
+        elif log.contentType == "comment":
+            comment = db.query(Comment).filter(Comment.id == log.contentId).first()
+            if comment is not None and comment.moderationStatus != ModerationStatus.REMOVED:
+                comment.moderationStatus = ModerationStatus.REMOVED
+                content_removed = True
+                deleted_comment = comment
+
+        author_notif = notify_author_on_removal(
+            db,
+            author_id=log.authorId,
+            content_type=log.contentType,
+            raw_text=log.rawText,
+            reason=clean_reason,
+        )
+
+    db.add(
+        AuditLog(
+            adminId=auth.user_id,
+            action="ML_FLAG_APPROVED" if body.decision == "approved" else "ML_FLAG_REMOVED_STRIKE",
+            targetId=log.contentId,
+            details=(
+                f"{'Approved' if body.decision == 'approved' else 'Removed with strike'} "
+                f"{log.contentType} {log.contentId} (ML: {int(round(log.mlScore * 100))}%, source={log.source})"
+                + (f" — {clean_reason}" if clean_reason else "")
+            ),
+            metadataJson={
+                "moderationLogId": log.id,
+                "contentId": log.contentId,
+                "contentType": log.contentType,
+                "targetStudentId": log.authorId,
+                "mlScore": round(float(log.mlScore), 4),
+                "source": log.source,
+                "adminDecision": log.adminDecision,
+                "finalLabel": log.finalLabel,
+                "reviewedBy": log.reviewedBy,
+                "reviewedAt": log.reviewedAt.isoformat() if log.reviewedAt else None,
+                "reason": clean_reason or None,
+            },
+        )
+    )
+    db.commit()
+
+    if cleanup_ids:
+        execute_media_cleanup(db, cleanup_ids)
+    if deleted_post is not None:
+        emit_realtime_sync("post:deleted", {"id": deleted_post.id}, rooms=_post_rooms(deleted_post))
+    elif deleted_comment is not None:
+        parent_post = db.query(Post).filter(Post.id == deleted_comment.postId).first()
+        if parent_post is not None:
+            emit_realtime_sync(
+                "comment:deleted",
+                {"postId": parent_post.id, "commentId": deleted_comment.id},
+                rooms=_post_rooms(parent_post),
+            )
+    if author_notif is not None:
+        _emit_created_notifications([author_notif])
+
+    return {
+        "log": {
+            "id": log.id,
+            "contentId": log.contentId,
+            "contentType": log.contentType,
+            "adminDecision": log.adminDecision,
+            "finalLabel": log.finalLabel,
+            "reviewedBy": log.reviewedBy,
+            "reviewedAt": log.reviewedAt.isoformat() if log.reviewedAt else None,
+        },
+        "contentRemoved": content_removed,
+    }
+
+
 @router.patch("/moderation/posts/{post_id}")
 def moderate_post(
     post_id: str,
@@ -1689,6 +1919,10 @@ def _enrich_audit_logs(db: Session, rows: list[AuditLog]) -> list[dict[str, Any]
                 "targetId": l.targetId,
                 "details": l.details,
                 "metadata": l.metadataJson,
+                "reviewedBy": meta.get("reviewedBy"),
+                "reviewedAt": meta.get("reviewedAt"),
+                "adminDecision": meta.get("adminDecision"),
+                "finalLabel": meta.get("finalLabel"),
                 "createdAt": l.createdAt.isoformat(),
             }
         )
