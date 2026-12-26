@@ -1,4 +1,5 @@
 import logging
+from datetime import datetime, timezone
 
 from typing import Literal
 
@@ -26,6 +27,7 @@ from app.models import (
     UserRole,
 )
 from app.moderation.pipeline import moderation_pipeline
+from app.services.fun_zone_lifecycle import sync_scheduled_fun_zone
 from app.services.media_attachments import (
     MAX_ATTACHMENTS_PER_ITEM,
     attach_media_assets,
@@ -136,6 +138,7 @@ def _suggested_by_label(is_anonymous: bool, suggester: User | None) -> str:
 
 
 def _ensure_default_qotd(db: Session, avoid_prompt: str | None = None) -> DailyQuestion:
+    sync_scheduled_fun_zone(db)
     q = (
         db.query(DailyQuestion)
         .options(selectinload(DailyQuestion.suggestedBy))
@@ -149,6 +152,8 @@ def _ensure_default_qotd(db: Session, avoid_prompt: str | None = None) -> DailyQ
         q = DailyQuestion(
             prompt=alternate_prompt if avoid_prompt == default_prompt else default_prompt,
             isActive=True,
+            status="live",
+            wentLiveAt=datetime.now(timezone.utc),
         )
         db.add(q)
         db.commit()
@@ -156,6 +161,7 @@ def _ensure_default_qotd(db: Session, avoid_prompt: str | None = None) -> DailyQ
 
 
 def _ensure_default_battles(db: Session) -> list[CampusBattle]:
+    sync_scheduled_fun_zone(db)
     battles = (
         db.query(CampusBattle)
         .options(selectinload(CampusBattle.suggestedBy))
@@ -164,19 +170,25 @@ def _ensure_default_battles(db: Session) -> list[CampusBattle]:
         .all()
     )
     if not battles:
+        now = datetime.now(timezone.utc)
         b1 = CampusBattle(
             title="Which is better?",
             leftLabel="Morning Labs (8:30 AM)",
             rightLabel="Afternoon Labs (2:00 PM)",
+            isActive=True,
+            status="live",
+            wentLiveAt=now,
         )
         b2 = CampusBattle(
             title="Exam Night Fuel?",
             leftLabel="Hostel Maggi + Chai",
             rightLabel="Iced Americano",
+            isActive=False,
+            status="pending",
         )
         db.add_all([b1, b2])
         db.commit()
-        battles = [b1, b2]
+        battles = [b1]
     return battles
 
 
@@ -358,6 +370,7 @@ def suggest_qotd(
         suggestedById=auth.user_id,
         isAnonymous=body.isAnonymous,
         isActive=False,
+        status="pending",
     )
     db.add(q)
     db.commit()
@@ -589,6 +602,7 @@ def suggest_battle(
         suggestedById=auth.user_id,
         isAnonymous=body.isAnonymous,
         isActive=False,
+        status="pending",
     )
     db.add(b)
     db.commit()

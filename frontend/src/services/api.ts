@@ -1229,6 +1229,10 @@ export const apiClient = {
         id: string;
         prompt: string;
         isActive: boolean;
+        status: 'pending' | 'scheduled' | 'live' | 'past';
+        scheduledAt: string | null;
+        wentLiveAt: string | null;
+        endedAt: string | null;
         responseCount: number;
         createdAt: string;
       }>;
@@ -1238,6 +1242,10 @@ export const apiClient = {
         leftLabel: string;
         rightLabel: string;
         isActive: boolean;
+        status: 'pending' | 'scheduled' | 'live' | 'past';
+        scheduledAt: string | null;
+        wentLiveAt: string | null;
+        endedAt: string | null;
         leftVotes: number;
         rightVotes: number;
         totalVotes: number;
@@ -1247,9 +1255,24 @@ export const apiClient = {
   },
   activateFunZoneQotd(questionId: string) {
     return request<{
-      question: { id: string; prompt: string; isActive: boolean; createdAt: string };
+      question: {
+        id: string;
+        prompt: string;
+        isActive: boolean;
+        status: string;
+        wentLiveAt: string | null;
+        createdAt: string;
+      };
     }>(`/api/admin/fun-zone/qotd/${encodeURIComponent(questionId)}/activate`, {
       method: 'POST',
+    });
+  },
+  scheduleFunZoneQotd(questionId: string, scheduledAt: string) {
+    return request<{
+      question: { id: string; status: string; isActive: boolean; scheduledAt: string | null };
+    }>(`/api/admin/fun-zone/qotd/${encodeURIComponent(questionId)}/schedule`, {
+      method: 'POST',
+      body: JSON.stringify({ scheduledAt }),
     });
   },
   deleteFunZoneQotd(questionId: string) {
@@ -1266,10 +1289,20 @@ export const apiClient = {
         leftLabel: string;
         rightLabel: string;
         isActive: boolean;
+        status: string;
+        wentLiveAt: string | null;
         createdAt: string;
       };
     }>(`/api/admin/fun-zone/battles/${encodeURIComponent(battleId)}/activate`, {
       method: 'POST',
+    });
+  },
+  scheduleFunZoneBattle(battleId: string, scheduledAt: string) {
+    return request<{
+      battle: { id: string; status: string; isActive: boolean; scheduledAt: string | null };
+    }>(`/api/admin/fun-zone/battles/${encodeURIComponent(battleId)}/schedule`, {
+      method: 'POST',
+      body: JSON.stringify({ scheduledAt }),
     });
   },
   deleteFunZoneBattle(battleId: string) {

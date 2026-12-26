@@ -188,6 +188,13 @@ export interface ForYouHighlight {
   author?: PublicAuthor | null;
   createdAt: string;
   slotIndex?: number;
+  responseCount?: number;
+  leftLabel?: string;
+  rightLabel?: string;
+  leftVotes?: number;
+  rightVotes?: number;
+  totalVotes?: number;
+  voted?: '' | 'left' | 'right';
 }
 
 export interface CommunityMember {

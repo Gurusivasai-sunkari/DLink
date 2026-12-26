@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse, Response
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field, field_validator, model_validator, model_validator
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy import and_, case, func, literal, select, union_all
+from sqlalchemy import String, and_, case, func, literal, select, union_all
 from sqlalchemy.orm import Session, defer, joinedload, load_only, selectinload
 
 from app.core.config import get_settings
@@ -31,6 +31,7 @@ from app.models import (
     Community,
     CommunityMember,
     DailyQuestion,
+    DailyQuestionResponse,
     DoubtAnswer,
     Hashtag,
     ModerationStatus,
@@ -46,6 +47,7 @@ from app.models import (
     UserRole,
 )
 from app.moderation.pipeline import moderation_pipeline
+from app.services.fun_zone_lifecycle import sync_scheduled_fun_zone
 from app.services.notifications import notify_admins_on_ml_flag, record_moderation_flag
 from app.services.media_attachments import (
     MAX_ATTACHMENTS_PER_ITEM,
@@ -1213,6 +1215,7 @@ def _list_posts_inner(
 
         highlights_out = []
         if not communityId and not category and page == 1:
+            sync_scheduled_fun_zone(db)
             # Softly include eligible Study & Fun Zone highlights (~20% Study, ~20% Fun Zone) on page 1 in 1 query
             answer_counts = (
                 select(DoubtAnswer.doubtId.label("doubt_id"), func.count(DoubtAnswer.id).label("cnt"))
@@ -1264,6 +1267,15 @@ def _list_posts_inner(
                 .limit(8)
                 .subquery()
             )
+            qotd_resp_counts = (
+                select(
+                    DailyQuestionResponse.questionId.label("q_id"),
+                    func.count(DailyQuestionResponse.id).label("cnt"),
+                )
+                .where(DailyQuestionResponse.moderationStatus == ModerationStatus.PUBLISHED)
+                .group_by(DailyQuestionResponse.questionId)
+                .subquery()
+            )
             qotd_sq = (
                 select(
                     literal("daily_question").label("src"),
@@ -1274,19 +1286,26 @@ def _list_posts_inner(
                     literal("Question of the Day").label("title"),
                     DailyQuestion.prompt.label("summary_raw"),
                     literal(False).label("is_anon"),
-                    literal(5).label("eng"),
+                    func.coalesce(qotd_resp_counts.c.cnt, 0).label("eng"),
                     DailyQuestion.createdAt.label("created_at"),
                     literal(None).label("auth_id"),
                     literal(None).label("auth_name"),
                     literal(None).label("auth_avatar"),
                 )
                 .select_from(DailyQuestion)
+                .outerjoin(qotd_resp_counts, DailyQuestion.id == qotd_resp_counts.c.q_id)
+                .where(DailyQuestion.isActive.is_(True))
                 .order_by(DailyQuestion.createdAt.desc())
                 .limit(1)
                 .subquery()
             )
             vote_counts = (
-                select(CampusBattleVote.battleId.label("battle_id"), func.count(CampusBattleVote.id).label("cnt"))
+                select(
+                    CampusBattleVote.battleId.label("battle_id"),
+                    func.coalesce(func.sum(case((CampusBattleVote.side == "left", 1), else_=0)), 0).label("left_cnt"),
+                    func.coalesce(func.sum(case((CampusBattleVote.side == "right", 1), else_=0)), 0).label("right_cnt"),
+                    func.count(CampusBattleVote.id).label("cnt"),
+                )
                 .group_by(CampusBattleVote.battleId)
                 .subquery()
             )
@@ -1298,7 +1317,11 @@ def _list_posts_inner(
                     CampusBattle.leftLabel.label("extra1"),
                     CampusBattle.rightLabel.label("extra2"),
                     CampusBattle.title.label("title"),
-                    literal("").label("summary_raw"),
+                    (
+                        func.cast(func.coalesce(vote_counts.c.left_cnt, 0), String)
+                        + literal(":")
+                        + func.cast(func.coalesce(vote_counts.c.right_cnt, 0), String)
+                    ).label("summary_raw"),
                     literal(False).label("is_anon"),
                     func.coalesce(vote_counts.c.cnt, 0).label("eng"),
                     CampusBattle.createdAt.label("created_at"),
@@ -1310,7 +1333,7 @@ def _list_posts_inner(
                 .outerjoin(vote_counts, CampusBattle.id == vote_counts.c.battle_id)
                 .where(CampusBattle.isActive.is_(True))
                 .order_by(CampusBattle.createdAt.desc())
-                .limit(5)
+                .limit(1)
                 .subquery()
             )
             meme_sq = (
@@ -1401,6 +1424,7 @@ def _list_posts_inner(
                         )
                     )
                 elif row.src == "daily_question":
+                    resp_count = int(row.eng or 0)
                     pool_items.append(
                         CandidateItem(
                             id=f"daily_question:{row.item_id}",
@@ -1410,7 +1434,7 @@ def _list_posts_inner(
                             tags=["qotd", "campus"],
                             community_id=None,
                             department=None,
-                            engagement_raw=5.0,
+                            engagement_raw=float(max(5, resp_count)),
                             created_at=row.created_at,
                             payload={
                                 "id": row.item_id,
@@ -1419,6 +1443,7 @@ def _list_posts_inner(
                                 "title": "Question of the Day",
                                 "summary": row.summary_raw,
                                 "category": "Fun Zone",
+                                "responseCount": resp_count,
                                 "isAnonymous": False,
                                 "author": None,
                                 "createdAt": row.created_at.isoformat(),
@@ -1426,6 +1451,18 @@ def _list_posts_inner(
                         )
                     )
                 elif row.src == "campus_battle":
+                    parts = str(row.summary_raw or "0:0").split(":", 1)
+                    left_votes = int(parts[0]) if parts[0].isdigit() else 0
+                    right_votes = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0
+                    total_votes = int(row.eng or (left_votes + right_votes))
+                    my_vote_row = (
+                        db.query(CampusBattleVote.side)
+                        .filter(
+                            CampusBattleVote.battleId == row.item_id,
+                            CampusBattleVote.userId == auth.user_id,
+                        )
+                        .first()
+                    )
                     pool_items.append(
                         CandidateItem(
                             id=f"campus_battle:{row.item_id}",
@@ -1435,7 +1472,7 @@ def _list_posts_inner(
                             tags=["battle", "fun"],
                             community_id=None,
                             department=None,
-                            engagement_raw=float(row.eng),
+                            engagement_raw=float(total_votes),
                             created_at=row.created_at,
                             payload={
                                 "id": row.item_id,
@@ -1443,6 +1480,12 @@ def _list_posts_inner(
                                 "targetSection": "fun-zone",
                                 "title": row.title,
                                 "summary": f"{row.extra1} vs {row.extra2}",
+                                "leftLabel": row.extra1,
+                                "rightLabel": row.extra2,
+                                "leftVotes": left_votes,
+                                "rightVotes": right_votes,
+                                "totalVotes": total_votes,
+                                "voted": my_vote_row[0] if my_vote_row else "",
                                 "category": "Campus Battle",
                                 "isAnonymous": False,
                                 "author": None,

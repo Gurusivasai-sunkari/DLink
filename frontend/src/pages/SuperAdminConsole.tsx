@@ -217,8 +217,20 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
   const [auditFilter, setAuditFilter] = useState('');
 
   // Fun Zone Queue (QOTD & Campus Battles)
+  type FunZoneStatus = 'pending' | 'scheduled' | 'live' | 'past';
+  const [funZoneStatusFilter, setFunZoneStatusFilter] = useState<'all' | FunZoneStatus>('all');
   const [funZoneQotds, setFunZoneQotds] = useState<
-    Array<{ id: string; prompt: string; isActive: boolean; responseCount: number; createdAt: string }>
+    Array<{
+      id: string;
+      prompt: string;
+      isActive: boolean;
+      status: FunZoneStatus;
+      scheduledAt: string | null;
+      wentLiveAt: string | null;
+      endedAt: string | null;
+      responseCount: number;
+      createdAt: string;
+    }>
   >([]);
   const [funZoneBattles, setFunZoneBattles] = useState<
     Array<{
@@ -227,6 +239,10 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
       leftLabel: string;
       rightLabel: string;
       isActive: boolean;
+      status: FunZoneStatus;
+      scheduledAt: string | null;
+      wentLiveAt: string | null;
+      endedAt: string | null;
       leftVotes: number;
       rightVotes: number;
       totalVotes: number;
@@ -234,6 +250,12 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
     }>
   >([]);
   const [funZoneLoading, setFunZoneLoading] = useState(false);
+  const [scheduleTarget, setScheduleTarget] = useState<{
+    kind: 'qotd' | 'battle';
+    id: string;
+    label: string;
+  } | null>(null);
+  const [scheduleDateTime, setScheduleDateTime] = useState('');
 
   // Official hashtags
   const [hashtagsList, setHashtagsList] = useState<OfficialHashtag[]>([]);
@@ -418,12 +440,33 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
     }
   };
 
+  const formatQueueDateTime = (iso: string | null | undefined) => {
+    if (!iso) return '';
+    return new Date(iso).toLocaleString(undefined, {
+      month: 'short',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+    });
+  };
+
   const handleActivateQotd = async (id: string) => {
     if (busyIds.has(id)) return;
     setItemBusy(id, true);
     try {
-      await apiClient.activateFunZoneQotd(id);
-      setFunZoneQotds((prev) => prev.map((q) => ({ ...q, isActive: q.id === id })));
+      const res = await apiClient.activateFunZoneQotd(id);
+      const nowIso = res.question.wentLiveAt ?? new Date().toISOString();
+      setFunZoneQotds((prev) =>
+        prev.map((q) => {
+          if (q.id === id) {
+            return { ...q, isActive: true, status: 'live', wentLiveAt: nowIso, endedAt: null };
+          }
+          if (q.isActive || q.status === 'live') {
+            return { ...q, isActive: false, status: 'past', endedAt: nowIso };
+          }
+          return q;
+        })
+      );
       setFeedback('Question of the Day is now live in Fun Zone.');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to activate QOTD.');
@@ -450,13 +493,60 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
     if (busyIds.has(id)) return;
     setItemBusy(id, true);
     try {
-      await apiClient.activateFunZoneBattle(id);
+      const res = await apiClient.activateFunZoneBattle(id);
+      const nowIso = res.battle.wentLiveAt ?? new Date().toISOString();
       setFunZoneBattles((prev) =>
-        prev.map((b) => (b.id === id ? { ...b, isActive: true } : b))
+        prev.map((b) => {
+          if (b.id === id) {
+            return { ...b, isActive: true, status: 'live', wentLiveAt: nowIso, endedAt: null };
+          }
+          if (b.isActive || b.status === 'live') {
+            return { ...b, isActive: false, status: 'past', endedAt: nowIso };
+          }
+          return b;
+        })
       );
       setFeedback('Campus Battle is now live in Fun Zone.');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to activate Campus Battle.');
+    } finally {
+      setItemBusy(id, false);
+    }
+  };
+
+  const handleScheduleConfirm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!scheduleTarget || !scheduleDateTime) return;
+    const { kind, id } = scheduleTarget;
+    if (busyIds.has(id)) return;
+    setItemBusy(id, true);
+    try {
+      const iso = new Date(scheduleDateTime).toISOString();
+      if (kind === 'qotd') {
+        await apiClient.scheduleFunZoneQotd(id, iso);
+        setFunZoneQotds((prev) =>
+          prev.map((q) =>
+            q.id === id
+              ? { ...q, isActive: false, status: 'scheduled', scheduledAt: iso, endedAt: null }
+              : q
+          )
+        );
+        setFeedback('Scheduled Question of the Day.');
+      } else {
+        await apiClient.scheduleFunZoneBattle(id, iso);
+        setFunZoneBattles((prev) =>
+          prev.map((b) =>
+            b.id === id
+              ? { ...b, isActive: false, status: 'scheduled', scheduledAt: iso, endedAt: null }
+              : b
+          )
+        );
+        setFeedback('Scheduled Campus Battle.');
+      }
+      setScheduleTarget(null);
+      setScheduleDateTime('');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to schedule item.');
     } finally {
       setItemBusy(id, false);
     }
@@ -868,11 +958,35 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
           )}
 
           {/* 3. FUN ZONE QUEUE */}
-          {activeModule === 'fun-zone' && (
+          {activeModule === 'fun-zone' && (() => {
+            const visibleQotds =
+              funZoneStatusFilter === 'all'
+                ? funZoneQotds
+                : funZoneQotds.filter((q) => q.status === funZoneStatusFilter);
+            const visibleBattles =
+              funZoneStatusFilter === 'all'
+                ? funZoneBattles
+                : funZoneBattles.filter((b) => b.status === funZoneStatusFilter);
+
+            const statusBadge = (status: FunZoneStatus) => {
+              if (status === 'live') return { label: 'Live', tone: 'mint' as const };
+              if (status === 'scheduled') return { label: 'Scheduled', tone: 'sun' as const };
+              if (status === 'past') return { label: 'Past', tone: 'neutral' as const };
+              return { label: 'Pending', tone: 'sun' as const };
+            };
+
+            const defaultLocalSchedule = () => {
+              const d = new Date(Date.now() + 24 * 60 * 60 * 1000);
+              d.setMinutes(0, 0, 0);
+              const pad = (n: number) => String(n).padStart(2, '0');
+              return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:00`;
+            };
+
+            return (
             <div className="space-y-5">
               <SectionHeader
                 title="Fun Zone queue"
-                subtitle="Review campus submissions and manage live activities."
+                subtitle="Manage single-live activities and schedule upcoming QOTDs & Campus Battles."
                 action={
                   <button
                     type="button"
@@ -885,6 +999,72 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
                 }
               />
 
+              {/* Status Filter Pills: All | Live | Scheduled | Pending | Past */}
+              <div className="flex flex-wrap items-center gap-2">
+                {(
+                  [
+                    { id: 'all', label: 'All' },
+                    { id: 'live', label: 'Live' },
+                    { id: 'scheduled', label: 'Scheduled' },
+                    { id: 'pending', label: 'Pending' },
+                    { id: 'past', label: 'Past' },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setFunZoneStatusFilter(tab.id)}
+                    className={cn(
+                      'rounded-full px-3.5 py-1.5 text-[12px] font-bold transition cursor-pointer',
+                      funZoneStatusFilter === tab.id
+                        ? 'sa-ink-btn'
+                        : 'border border-[#CFDBD6] bg-white text-[#103E38] hover:bg-[#E1FAEC]'
+                    )}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+
+              {scheduleTarget && (
+                <form
+                  onSubmit={(e) => void handleScheduleConfirm(e)}
+                  className="sa-panel p-4 flex flex-wrap items-end justify-between gap-3 border border-[#00564C]/30 bg-[#E1FAEC]/40"
+                >
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-[#00564C]">
+                      Schedule {scheduleTarget.kind === 'qotd' ? 'Question of the Day' : 'Campus Battle'}
+                    </p>
+                    <p className="text-[13px] font-bold text-[#103E38] truncate">
+                      {scheduleTarget.label}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      type="datetime-local"
+                      value={scheduleDateTime}
+                      onChange={(e) => setScheduleDateTime(e.target.value)}
+                      required
+                      className="rounded-xl border border-[#CFDBD6] bg-white px-3 py-2 text-[12px] font-semibold text-[#103E38]"
+                    />
+                    <button
+                      type="submit"
+                      disabled={!scheduleDateTime || busyIds.has(scheduleTarget.id)}
+                      className="sa-ink-btn px-3.5 py-2 text-[12px] font-bold cursor-pointer disabled:opacity-50"
+                    >
+                      Save schedule
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setScheduleTarget(null)}
+                      className="rounded-xl border border-[#CFDBD6] bg-white px-3 py-2 text-[12px] font-bold text-[#5B726E] cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </form>
+              )}
+
               <GovernancePanel
                 title="Question of the day"
                 headerAction={
@@ -893,40 +1073,60 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
                   </span>
                 }
               >
-                {funZoneLoading && funZoneQotds.length === 0 ? (
+                {funZoneLoading && visibleQotds.length === 0 ? (
                   <LoadingSkeleton rows={2} />
-                ) : funZoneQotds.length === 0 ? (
+                ) : visibleQotds.length === 0 ? (
                   <EmptyState
                     icon={Sparkles}
-                    title="No QOTD submissions"
-                    description="Student-submitted Questions of the Day will appear here."
+                    title="No QOTD items"
+                    description="No Questions of the Day match the selected status filter."
                   />
                 ) : (
                   <div className="divide-y divide-[#DDE4DE]">
-                    {funZoneQotds.map((q) => (
+                    {visibleQotds.map((q) => {
+                      const badge = statusBadge(q.status);
+                      const dateMeta =
+                        q.status === 'live'
+                          ? `Live since ${formatQueueDate(q.wentLiveAt ?? q.createdAt)}`
+                          : q.status === 'scheduled'
+                            ? `Scheduled for ${formatQueueDateTime(q.scheduledAt)}`
+                            : q.status === 'past'
+                              ? `Past • ${formatQueueDate(q.endedAt ?? q.createdAt)}`
+                              : formatQueueDate(q.createdAt);
+                      return (
                       <div key={q.id} className="flex flex-wrap items-center justify-between gap-3 py-3.5 first:pt-1 last:pb-1">
                         <div className="min-w-0 flex-1 space-y-1">
                           <div className="flex flex-wrap items-center gap-2">
-                            <StatusBadge
-                              label={q.isActive ? 'Live' : 'Pending / archived'}
-                              tone={q.isActive ? 'mint' : 'sun'}
-                            />
+                            <StatusBadge label={badge.label} tone={badge.tone} />
                             <span className="text-[12px] text-[#5B726E]">
-                              {formatQueueDate(q.createdAt)} • {q.responseCount} {q.responseCount === 1 ? 'response' : 'responses'}
+                              {dateMeta} • {q.responseCount} {q.responseCount === 1 ? 'response' : 'responses'}
                             </span>
                           </div>
                           <p className="text-[14px] font-bold text-[#103E38]">{q.prompt}</p>
                         </div>
-                        <div className="flex items-center gap-2 shrink-0">
-                          {!q.isActive && (
-                            <button
-                              type="button"
-                              disabled={busyIds.has(q.id)}
-                              onClick={() => void handleActivateQotd(q.id)}
-                              className="sa-ink-btn px-3.5 py-2 text-[12px] font-bold cursor-pointer disabled:opacity-50"
-                            >
-                              Approve &amp; set live
-                            </button>
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          {q.status !== 'live' && (
+                            <>
+                              <button
+                                type="button"
+                                disabled={busyIds.has(q.id)}
+                                onClick={() => void handleActivateQotd(q.id)}
+                                className="sa-ink-btn px-3.5 py-2 text-[12px] font-bold cursor-pointer disabled:opacity-50"
+                              >
+                                Set Live
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busyIds.has(q.id)}
+                                onClick={() => {
+                                  setScheduleTarget({ kind: 'qotd', id: q.id, label: q.prompt });
+                                  setScheduleDateTime(defaultLocalSchedule());
+                                }}
+                                className="rounded-xl border border-[#CFDBD6] bg-white px-3.5 py-2 text-[12px] font-bold text-[#103E38] hover:bg-[#E1FAEC] transition cursor-pointer disabled:opacity-50"
+                              >
+                                Schedule
+                              </button>
+                            </>
                           )}
                           <button
                             type="button"
@@ -938,7 +1138,8 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
                           </button>
                         </div>
                       </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </GovernancePanel>
@@ -947,35 +1148,45 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
                 title="Campus battles"
                 headerAction={
                   <StatusBadge
-                    label={`${funZoneBattles.filter((b) => b.isActive).length} live`}
+                    label={`${funZoneBattles.filter((b) => b.status === 'live').length} live`}
                     tone="mint"
                   />
                 }
               >
-                {funZoneLoading && funZoneBattles.length === 0 ? (
+                {funZoneLoading && visibleBattles.length === 0 ? (
                   <LoadingSkeleton rows={2} />
-                ) : funZoneBattles.length === 0 ? (
+                ) : visibleBattles.length === 0 ? (
                   <EmptyState
                     icon={Sparkles}
-                    title="No Campus Battle submissions"
-                    description="Submitted and active This-or-That campus battles will appear here."
+                    title="No Campus Battles"
+                    description="No Campus Battles match the selected status filter."
                   />
                 ) : (
                   <div className="divide-y divide-[#DDE4DE]">
-                    {funZoneBattles.map((b) => (
+                    {visibleBattles.map((b) => {
+                      const badge = statusBadge(b.status);
+                      const dateMeta =
+                        b.status === 'live'
+                          ? `Live since ${formatQueueDate(b.wentLiveAt ?? b.createdAt)}`
+                          : b.status === 'scheduled'
+                            ? `Scheduled for ${formatQueueDateTime(b.scheduledAt)}`
+                            : b.status === 'past'
+                              ? `Past • ${formatQueueDate(b.endedAt ?? b.createdAt)}`
+                              : formatQueueDate(b.createdAt);
+                      return (
                       <div key={b.id} className="flex flex-wrap items-center justify-between gap-3 py-3.5 first:pt-1 last:pb-1">
                         <div className="flex items-start gap-3 min-w-0 flex-1">
                           <div
-                            style={{ backgroundColor: b.isActive ? '#FFFF9C' : '#F1BBFC' }}
+                            style={{ backgroundColor: b.status === 'live' ? '#FFFF9C' : '#F1BBFC' }}
                             className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-[#00564C]"
                           >
                             <Sparkles className="h-[18px] w-[18px]" />
                           </div>
                           <div className="min-w-0 flex-1 space-y-0.5">
                             <div className="flex flex-wrap items-center gap-2">
-                              <StatusBadge label={b.isActive ? 'Live' : 'Pending'} tone={b.isActive ? 'mint' : 'sun'} />
+                              <StatusBadge label={badge.label} tone={badge.tone} />
                               <span className="text-[12px] text-[#5B726E]">
-                                {formatQueueDate(b.createdAt)} • {b.totalVotes} votes ({b.leftVotes} vs {b.rightVotes})
+                                {dateMeta} • {b.totalVotes} votes ({b.leftVotes} vs {b.rightVotes})
                               </span>
                             </div>
                             <p className="text-[14px] font-bold text-[#103E38]">
@@ -984,16 +1195,33 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
                             <p className="text-[12px] text-[#5B726E]">{b.title}</p>
                           </div>
                         </div>
-                        <div className="flex items-center gap-2 shrink-0">
-                          {!b.isActive && (
-                            <button
-                              type="button"
-                              disabled={busyIds.has(b.id)}
-                              onClick={() => void handleActivateBattle(b.id)}
-                              className="sa-ink-btn px-3.5 py-2 text-[12px] font-bold cursor-pointer disabled:opacity-50"
-                            >
-                              Approve &amp; set live
-                            </button>
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          {b.status !== 'live' && (
+                            <>
+                              <button
+                                type="button"
+                                disabled={busyIds.has(b.id)}
+                                onClick={() => void handleActivateBattle(b.id)}
+                                className="sa-ink-btn px-3.5 py-2 text-[12px] font-bold cursor-pointer disabled:opacity-50"
+                              >
+                                Set Live
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busyIds.has(b.id)}
+                                onClick={() => {
+                                  setScheduleTarget({
+                                    kind: 'battle',
+                                    id: b.id,
+                                    label: `${b.leftLabel} vs ${b.rightLabel}`,
+                                  });
+                                  setScheduleDateTime(defaultLocalSchedule());
+                                }}
+                                className="rounded-xl border border-[#CFDBD6] bg-white px-3.5 py-2 text-[12px] font-bold text-[#103E38] hover:bg-[#E1FAEC] transition cursor-pointer disabled:opacity-50"
+                              >
+                                Schedule
+                              </button>
+                            </>
                           )}
                           <button
                             type="button"
@@ -1005,12 +1233,14 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
                           </button>
                         </div>
                       </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </GovernancePanel>
             </div>
-          )}
+            );
+          })()}
 
           {/* 4. COMMUNITIES MANAGEMENT */}
           {activeModule === 'communities' && (

@@ -666,6 +666,12 @@ class DailyQuestion(Base):
         Boolean, default=False, server_default="false", nullable=False
     )
     isActive: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(16), default="pending", server_default="pending", nullable=False
+    )  # "pending" | "scheduled" | "live" | "past"
+    scheduledAt: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    wentLiveAt: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    endedAt: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     createdAt: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
 
     suggestedBy: Mapped["User | None"] = relationship(foreign_keys=[suggestedById])
@@ -751,6 +757,12 @@ class CampusBattle(Base):
         Boolean, default=False, server_default="false", nullable=False
     )
     isActive: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(16), default="pending", server_default="pending", nullable=False
+    )  # "pending" | "scheduled" | "live" | "past"
+    scheduledAt: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    wentLiveAt: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    endedAt: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     createdAt: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
 
     suggestedBy: Mapped["User | None"] = relationship(foreign_keys=[suggestedById])

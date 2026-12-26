@@ -15,6 +15,11 @@ from app.integrations.realtime.socketio_server import (
     run_async_from_thread,
 )
 from app.moderation.pipeline import invalidate_moderation_keyword_cache
+from app.services.fun_zone_lifecycle import (
+    activate_battle_now,
+    activate_qotd_now,
+    sync_scheduled_fun_zone,
+)
 from app.services.notifications import notify_author_on_removal
 from app.models import (
     Announcement,
@@ -110,6 +115,10 @@ class ModeratePostRequest(BaseModel):
 class MlModerationDecisionRequest(BaseModel):
     decision: Literal["approved", "removed_strike"]
     reason: str | None = Field(default=None, max_length=500)
+
+
+class ScheduleFunZoneRequest(BaseModel):
+    scheduledAt: str = Field(min_length=10, max_length=64)
 
 
 class ModerateCommentRequest(BaseModel):
@@ -2570,8 +2579,21 @@ def update_governance_settings(
     return {"ok": True}
 
 
+def _parse_schedule_dt(raw: str) -> datetime:
+    dt = _parse_iso_dt(raw, end_of_day=False)
+    if dt is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid scheduledAt ISO datetime.",
+        )
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt
+
+
 @router.get("/fun-zone/queue")
 def list_fun_zone_queue(db: Session = Depends(get_db)):
+    sync_scheduled_fun_zone(db)
     qotds = (
         db.query(DailyQuestion, func.count(DailyQuestionResponse.id))
         .outerjoin(DailyQuestionResponse, DailyQuestionResponse.questionId == DailyQuestion.id)
@@ -2597,6 +2619,10 @@ def list_fun_zone_queue(db: Session = Depends(get_db)):
                 "id": q.id,
                 "prompt": q.prompt,
                 "isActive": q.isActive,
+                "status": "live" if q.isActive else (q.status or "pending"),
+                "scheduledAt": q.scheduledAt.isoformat() if q.scheduledAt else None,
+                "wentLiveAt": q.wentLiveAt.isoformat() if q.wentLiveAt else None,
+                "endedAt": q.endedAt.isoformat() if q.endedAt else None,
                 "responseCount": int(resp_count or 0),
                 "createdAt": q.createdAt.isoformat(),
             }
@@ -2609,6 +2635,10 @@ def list_fun_zone_queue(db: Session = Depends(get_db)):
                 "leftLabel": b.leftLabel,
                 "rightLabel": b.rightLabel,
                 "isActive": b.isActive,
+                "status": "live" if b.isActive else (b.status or "pending"),
+                "scheduledAt": b.scheduledAt.isoformat() if b.scheduledAt else None,
+                "wentLiveAt": b.wentLiveAt.isoformat() if b.wentLiveAt else None,
+                "endedAt": b.endedAt.isoformat() if b.endedAt else None,
                 "leftVotes": int(left_votes or 0),
                 "rightVotes": int(right_votes or 0),
                 "totalVotes": int(total_votes or 0),
@@ -2633,8 +2663,7 @@ def activate_fun_zone_qotd(
     )
     if target is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Question not found.")
-    db.query(DailyQuestion).update({DailyQuestion.isActive: False})
-    target.isActive = True
+    activate_qotd_now(db, target)
     db.add(
         AuditLog(
             adminId=auth.user_id,
@@ -2654,6 +2683,8 @@ def activate_fun_zone_qotd(
         "prompt": target.prompt,
         "suggestedBy": suggested_by,
         "isActive": target.isActive,
+        "status": target.status,
+        "wentLiveAt": target.wentLiveAt.isoformat() if target.wentLiveAt else None,
         "createdAt": target.createdAt.isoformat(),
     }
     emit_realtime_sync(
@@ -2662,6 +2693,45 @@ def activate_fun_zone_qotd(
         rooms=["role:admin", "campus:global"],
     )
     return {"question": q_payload}
+
+
+@router.post("/fun-zone/qotd/{question_id}/schedule")
+def schedule_fun_zone_qotd(
+    question_id: str,
+    body: ScheduleFunZoneRequest,
+    auth: AuthPayload = Depends(require_roles(*ADMIN_ROLES)),
+    db: Session = Depends(get_db),
+):
+    target = db.query(DailyQuestion).filter(DailyQuestion.id == question_id).first()
+    if target is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Question not found.")
+    sched_dt = _parse_schedule_dt(body.scheduledAt)
+    target.isActive = False
+    target.status = "scheduled"
+    target.scheduledAt = sched_dt
+    target.endedAt = None
+    db.add(
+        AuditLog(
+            adminId=auth.user_id,
+            action="FUN_ZONE_QOTD_SCHEDULED",
+            targetId=target.id,
+            details=f"Scheduled QOTD for {sched_dt.isoformat()}: {target.prompt[:100]}",
+        )
+    )
+    db.commit()
+    emit_realtime_sync(
+        "fun_zone:item_updated",
+        {"kind": "qotd", "action": "scheduled", "id": target.id},
+        rooms=["role:admin"],
+    )
+    return {
+        "question": {
+            "id": target.id,
+            "status": target.status,
+            "isActive": target.isActive,
+            "scheduledAt": target.scheduledAt.isoformat() if target.scheduledAt else None,
+        }
+    }
 
 
 @router.delete("/fun-zone/qotd/{question_id}")
@@ -2712,7 +2782,7 @@ def activate_fun_zone_battle(
     )
     if target is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Battle not found.")
-    target.isActive = True
+    activate_battle_now(db, target)
     db.add(
         AuditLog(
             adminId=auth.user_id,
@@ -2734,6 +2804,8 @@ def activate_fun_zone_battle(
         "rightLabel": target.rightLabel,
         "suggestedBy": suggested_by,
         "isActive": target.isActive,
+        "status": target.status,
+        "wentLiveAt": target.wentLiveAt.isoformat() if target.wentLiveAt else None,
         "createdAt": target.createdAt.isoformat(),
     }
     emit_realtime_sync(
@@ -2742,6 +2814,45 @@ def activate_fun_zone_battle(
         rooms=["role:admin", "campus:global"],
     )
     return {"battle": b_payload}
+
+
+@router.post("/fun-zone/battles/{battle_id}/schedule")
+def schedule_fun_zone_battle(
+    battle_id: str,
+    body: ScheduleFunZoneRequest,
+    auth: AuthPayload = Depends(require_roles(*ADMIN_ROLES)),
+    db: Session = Depends(get_db),
+):
+    target = db.query(CampusBattle).filter(CampusBattle.id == battle_id).first()
+    if target is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Battle not found.")
+    sched_dt = _parse_schedule_dt(body.scheduledAt)
+    target.isActive = False
+    target.status = "scheduled"
+    target.scheduledAt = sched_dt
+    target.endedAt = None
+    db.add(
+        AuditLog(
+            adminId=auth.user_id,
+            action="FUN_ZONE_BATTLE_SCHEDULED",
+            targetId=target.id,
+            details=f"Scheduled Campus Battle for {sched_dt.isoformat()}: {target.leftLabel} vs {target.rightLabel}",
+        )
+    )
+    db.commit()
+    emit_realtime_sync(
+        "fun_zone:item_updated",
+        {"kind": "battle", "action": "scheduled", "id": target.id},
+        rooms=["role:admin"],
+    )
+    return {
+        "battle": {
+            "id": target.id,
+            "status": target.status,
+            "isActive": target.isActive,
+            "scheduledAt": target.scheduledAt.isoformat() if target.scheduledAt else None,
+        }
+    }
 
 
 @router.delete("/fun-zone/battles/{battle_id}")
