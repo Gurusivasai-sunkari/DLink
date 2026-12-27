@@ -16,6 +16,7 @@ import type {
 } from '../types';
 import { Modal } from './Modal';
 import { PostCard } from './PostCard';
+import { launchOpinionPaperPlane } from './PaperPlaneLaunch';
 import { cn } from '../utils/cn';
 import { apiClient, isBackendConfigured } from '../services/api';
 import { authStorage } from '../features/auth/mockAuth';
@@ -94,6 +95,7 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
   const uploadCtrlRef = useRef<CreatePostUploadController | null>(null);
   const submitCoordRef = useRef<CreatePostSubmitCoordinator>(new CreatePostSubmitCoordinator());
   const submissionStateRef = useRef<{ sig: string; id: string } | null>(null);
+  const publishBtnRef = useRef<HTMLButtonElement | null>(null);
   if (!uploadCtrlRef.current) {
     uploadCtrlRef.current = new CreatePostUploadController(
       {
@@ -340,6 +342,9 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
     try {
       await onPublish(buildDraftPost());
       if (!submitCoordRef.current.isCurrent(submitToken)) return;
+      if (!isConfession) {
+        launchOpinionPaperPlane(publishBtnRef.current);
+      }
       setTitle('');
       setContent('');
       setConfessionTargetName('');
@@ -718,6 +723,7 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
               )}
 
               <button
+                ref={publishBtnRef}
                 type="submit"
                 disabled={!content.trim() || (isConfession && !confessionTargetName.trim()) || isSubmitting || uploadingImages || (!isConfession && failedImages)}
                 className="inline-flex items-center gap-1.5 rounded-xl bg-[#526457] px-4 py-2 text-xs font-semibold text-white shadow-xs hover:bg-[#435348] disabled:opacity-40 transition"
