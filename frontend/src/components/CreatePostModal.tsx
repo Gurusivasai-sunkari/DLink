@@ -4,7 +4,6 @@ import {
   ImagePlus,
   Lock,
   RotateCw,
-  Sparkles,
   VenetianMask,
   X,
 } from 'lucide-react';
@@ -17,7 +16,6 @@ import type {
 } from '../types';
 import { Modal } from './Modal';
 import { PostCard } from './PostCard';
-import GlassSelect from './ui/GlassSelect';
 import { cn } from '../utils/cn';
 import { apiClient, isBackendConfigured } from '../services/api';
 import { authStorage } from '../features/auth/mockAuth';
@@ -483,7 +481,6 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
                 onClick={(e) => handlePublish(e as unknown as React.FormEvent)}
                 className="inline-flex items-center gap-1.5 rounded-xl bg-[#526457] px-4 py-2 text-xs font-semibold text-white hover:bg-[#435348] disabled:opacity-40"
               >
-                <Sparkles className="h-3.5 w-3.5" />
                 Publish Now
               </button>
             </div>
@@ -511,8 +508,8 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
               </div>
             )}
 
-            {/* Destination Selector OR Confession "Name of the person" field */}
-            {isConfession ? (
+            {/* Confession "Name of the person" field */}
+            {isConfession && (
               <div>
                 <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#77766F] mb-1">
                   Name of the person
@@ -529,46 +526,6 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
                   className="w-full rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3.5 py-2 text-sm text-[#20211F] placeholder:text-[#77766F] focus:border-[#526457] focus:bg-white focus:outline-none"
                   required
                 />
-              </div>
-            ) : (
-              <div className="space-y-2">
-                <div>
-                  <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#77766F] mb-1">
-                    Post to Community
-                  </label>
-                  <GlassSelect
-                    size="md"
-                    className="w-full"
-                    value={communityId}
-                    onValueChange={(nextId) => {
-                      setCommunityId(nextId);
-                      if (!nextId) setIsSharedToCampus(false);
-                    }}
-                    options={[
-                      { value: '', label: 'General SRM AP Feed' },
-                      ...joinedCommunities.map((c) => ({ value: c.id, label: c.name })),
-                    ]}
-                  />
-                </div>
-
-                {Boolean(communityId) && (
-                  <label className="flex items-center justify-between gap-3 rounded-xl border border-[#E7E3DC] bg-[#F5F2EC]/70 px-3 py-2 cursor-pointer">
-                    <div className="min-w-0">
-                      <p className="text-xs font-semibold text-[#20211F]">
-                        Also share to Campus Feed
-                      </p>
-                      <p className="text-[11px] text-[#55544E]">
-                        Keep OFF for community-only visibility.
-                      </p>
-                    </div>
-                    <input
-                      type="checkbox"
-                      checked={isSharedToCampus}
-                      onChange={(e) => setIsSharedToCampus(e.target.checked)}
-                      className="h-4 w-4 rounded border-[#D4CFC5] accent-[#526457]"
-                    />
-                  </label>
-                )}
               </div>
             )}
 
@@ -765,7 +722,6 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
                 disabled={!content.trim() || (isConfession && !confessionTargetName.trim()) || isSubmitting || uploadingImages || (!isConfession && failedImages)}
                 className="inline-flex items-center gap-1.5 rounded-xl bg-[#526457] px-4 py-2 text-xs font-semibold text-white shadow-xs hover:bg-[#435348] disabled:opacity-40 transition"
               >
-                <Sparkles className="h-3.5 w-3.5" />
                 {isSubmitting
                   ? 'Publishing...'
                   : isConfession || isAnonymous
