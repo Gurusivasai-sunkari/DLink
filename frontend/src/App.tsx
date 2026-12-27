@@ -15,7 +15,7 @@ import {
   type FeedBoundary,
 } from './services/feedReconciliation';
 import type { ForYouHighlight } from './types';
-import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { Suspense, lazy, startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   CURRENT_USER,
   INITIAL_AUDIT_LOGS as DEMO_AUDIT_LOGS,
@@ -1507,10 +1507,14 @@ function SessionApp({ initialNotice, resetView }: {
       }, 12);
     }
     feedSelectionRef.current = feed;
-    setFeedFilter(filter);
-    setActiveTagFilter(tag);
-    setPendingFeedPosts([]);
-    if (!hasBackendAuth()) return;
+    if (!hasBackendAuth()) {
+      startTransition(() => {
+        setFeedFilter(filter);
+        setActiveTagFilter(tag);
+        setPendingFeedPosts([]);
+      });
+      return;
+    }
 
     const nextGeneration = ++feedRequestSeqRef.current;
     invalidateFeedReads(generation);
@@ -1518,16 +1522,21 @@ function SessionApp({ initialNotice, resetView }: {
     const cached = feedCacheRef.current.get(key);
     const cachedPosts = cached?.posts.filter(canRetainPost) ?? [];
     feedBoundaryRef.current = cached?.boundary ?? emptyFeedBoundary;
-    setRenderedBoundary(feedBoundaryRef.current);
     pageReadRef.current = null;
-    setRenderedFeedGeneration(nextGeneration);
-    setLoadingMorePosts(false);
-    setBackendLoading(false);
-    setBackendError(null);
-    setPosts(cachedPosts);
-    setHomeHighlights(cached?.highlights ?? []);
-    setHasMorePosts(feedBoundaryRef.current.hasMore);
-    setFeedLoading(!cached);
+    startTransition(() => {
+      setFeedFilter(filter);
+      setActiveTagFilter(tag);
+      setPendingFeedPosts([]);
+      setRenderedBoundary(feedBoundaryRef.current);
+      setRenderedFeedGeneration(nextGeneration);
+      setLoadingMorePosts(false);
+      setBackendLoading(false);
+      setBackendError(null);
+      setPosts(cachedPosts);
+      setHomeHighlights(cached?.highlights ?? []);
+      setHasMorePosts(feedBoundaryRef.current.hasMore);
+      setFeedLoading(!cached);
+    });
     const done = loadingProgress.start();
     try {
       await readFeedHead(feed, nextGeneration, currentUserIdRef.current, { cachedPosts });
@@ -1709,16 +1718,6 @@ function SessionApp({ initialNotice, resetView }: {
         loadingProgress.pulse(200);
       }
       activeSectionRef.current = targetSection;
-      if (targetSection === 'fun-zone' && subTab === 'qotd') navigationState.set('fun-zone:tab', 'qotd');
-      if (targetSection === 'study-hub' && (subTab === 'doubts' || subTab === 'experiences')) navigationState.set('study-hub:tab', subTab);
-      setActiveSection(targetSection);
-      void ensureSectionData(targetSection);
-      if (!hasBackendAuth() && !demoActive) window.scrollTo({ top: 0, behavior: 'smooth' });
-      setSubTabHint(targetSection === 'access-denied' ? undefined : subTab);
-      if (targetSection !== 'profile') {
-        setViewingStudent(null);
-      }
-
       const targetPath =
         targetSection === 'access-denied'
           ? '/access-denied'
@@ -1731,6 +1730,17 @@ function SessionApp({ initialNotice, resetView }: {
         } else {
           window.history.pushState(null, '', targetPath);
         }
+      }
+      if (targetSection === 'fun-zone' && subTab === 'qotd') navigationState.set('fun-zone:tab', 'qotd');
+      if (targetSection === 'study-hub' && (subTab === 'doubts' || subTab === 'experiences')) navigationState.set('study-hub:tab', subTab);
+      startTransition(() => {
+        setActiveSection(targetSection);
+      });
+      void ensureSectionData(targetSection);
+      if (!hasBackendAuth() && !demoActive) window.scrollTo({ top: 0, behavior: 'smooth' });
+      setSubTabHint(targetSection === 'access-denied' ? undefined : subTab);
+      if (targetSection !== 'profile') {
+        setViewingStudent(null);
       }
     },
     [activePostId, demoActive]
@@ -1836,6 +1846,24 @@ function SessionApp({ initialNotice, resetView }: {
     activeSectionRef.current = activeSection;
     imageViewer.routeChanged();
   }, [activeSection]);
+
+  useEffect(() => {
+    const preloadPrimaryRoutes = () => {
+      void import('./pages/CommunitiesPage');
+      void import('./features/study-hub/StudyHubPage');
+      void import('./features/fun-zone/FunZonePage');
+    };
+    const w = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof w.requestIdleCallback === 'function') {
+      const idleId = w.requestIdleCallback(preloadPrimaryRoutes, { timeout: 1500 });
+      return () => w.cancelIdleCallback?.(idleId);
+    }
+    const timer = window.setTimeout(preloadPrimaryRoutes, 600);
+    return () => window.clearTimeout(timer);
+  }, []);
 
   useEffect(() => {
     const syncFromUrl = () => {

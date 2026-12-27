@@ -17,7 +17,7 @@ import { HeaderBrand } from '../components/Dilo';
 import GooeySearch from '../components/ui/GooeySearch';
 import { GlassProfileMenu } from '../components/ui/GlassProfileMenu';
 import { UserAvatar } from '../components/UserAvatar';
-import { isPureAdminRole, isSuperAdminRole } from '../features/auth/roleAccess';
+import { isPureAdminRole, isSuperAdminRole, parseSectionFromLocation } from '../features/auth/roleAccess';
 import { useKeyboardOpen } from '../hooks/useKeyboardOpen';
 import { useScrollNavVisibility } from '../hooks/useScrollNavVisibility';
 import { cn } from '../utils/cn';
@@ -59,6 +59,38 @@ interface AppLayoutProps {
   children: React.ReactNode;
 }
 
+const LOCATION_CHANGE_EVENT = 'dlink:locationchange';
+let historyPatched = false;
+
+function ensureHistoryPatched() {
+  if (historyPatched || typeof window === 'undefined') return;
+  historyPatched = true;
+  const origPush = window.history.pushState.bind(window.history);
+  const origReplace = window.history.replaceState.bind(window.history);
+  window.history.pushState = (...args) => {
+    origPush(...args);
+    window.dispatchEvent(new Event(LOCATION_CHANGE_EVENT));
+  };
+  window.history.replaceState = (...args) => {
+    origReplace(...args);
+    window.dispatchEvent(new Event(LOCATION_CHANGE_EVENT));
+  };
+}
+
+function subscribeLocation(callback: () => void): () => void {
+  ensureHistoryPatched();
+  window.addEventListener('popstate', callback);
+  window.addEventListener(LOCATION_CHANGE_EVENT, callback);
+  return () => {
+    window.removeEventListener('popstate', callback);
+    window.removeEventListener(LOCATION_CHANGE_EVENT, callback);
+  };
+}
+
+function getLocationPathname(): string {
+  return typeof window !== 'undefined' ? window.location.pathname : '/home';
+}
+
 const ScrollNavVisibilityContext = createContext<boolean>(true);
 
 /** Reads the shared AppLayout scroll-aware navigation visibility without adding a second scroll listener. */
@@ -86,6 +118,8 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
   children,
 }) => {
   const prefersReducedMotion = useReducedMotion();
+  const pathname = useSyncExternalStore(subscribeLocation, getLocationPathname, () => '/home');
+  const locationSection = parseSectionFromLocation(pathname, typeof window !== 'undefined' ? window.location.hash : '');
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [searchExpanded, setSearchExpanded] = useState(false);
   const searchOpenRef = useRef(false);
@@ -393,7 +427,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
                     <motion.span
                       layoutId="desktop-nav-active"
                       className="absolute inset-0 rounded-xl border border-slate-100 bg-white/95 backdrop-blur-md shadow-xs"
-                      transition={{ type: 'spring', stiffness: 380, damping: 30 }}
+                      transition={prefersReducedMotion ? { duration: 0 } : { type: 'spring', stiffness: 380, damping: 30 }}
                     />
                   )}
                   <Icon
@@ -475,10 +509,22 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
               : 'translate-y-full pointer-events-none'
         )}
       >
-        <div className="mx-auto grid max-w-md grid-cols-4 h-16 px-1">
+        <div className="relative mx-auto grid max-w-md grid-cols-4 h-16 px-1">
+          {(() => {
+            const activePrimaryIndex = PRIMARY_NAV.findIndex((item) => item.id === locationSection);
+            return activePrimaryIndex >= 0 ? (
+              <div
+                aria-hidden="true"
+                style={{ transform: `translate3d(${activePrimaryIndex * 100}%, 0, 0)` }}
+                className="pointer-events-none absolute top-1 left-1 w-[calc((100%-0.5rem)/4)] flex justify-center will-change-transform transition-transform duration-[220ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none"
+              >
+                <span className="h-1 w-8 rounded-full bg-[#20211F]" />
+              </div>
+            ) : null;
+          })()}
           {PRIMARY_NAV.map((item) => {
             const Icon = item.icon;
-            const active = activeSection === item.id;
+            const active = locationSection === item.id;
             const isFunZone = item.id === 'fun-zone';
 
             return (
@@ -492,13 +538,6 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
                   active ? 'text-[#20211F] font-bold' : 'text-[#77766F] font-medium'
                 )}
               >
-                {active && (
-                  <motion.span
-                    layoutId="mobile-nav-pill"
-                    className="absolute top-1 h-1 w-8 rounded-full bg-[#20211F]"
-                    transition={prefersReducedMotion ? { duration: 0 } : { type: 'spring', stiffness: 420, damping: 32 }}
-                  />
-                )}
                 <span className="relative inline-flex items-center justify-center">
                   <Icon
                     className={cn('h-5 w-5', active ? 'text-[#20211F]' : 'text-[#77766F]')}
