@@ -79,6 +79,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   onAdminLoginNavigate,
   onNavigateTerms,
   onNavigatePrivacy,
+  onEnterDemo,
 }) => {
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [signingIn, setSigningIn] = useState(false);
@@ -542,6 +543,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             : undefined
         }
         onAdminLoginNavigate={onAdminLoginNavigate}
+        onEnterDemo={import.meta.env.DEV ? onEnterDemo : undefined}
         reducedMotion={reducedMotion}
       />
     </div>

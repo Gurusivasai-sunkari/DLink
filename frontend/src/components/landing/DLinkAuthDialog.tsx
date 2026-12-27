@@ -12,6 +12,7 @@ export interface DLinkAuthDialogProps {
   onNavigateTerms?: () => void;
   onNavigatePrivacy?: () => void;
   onAdminLoginNavigate: () => void;
+  onEnterDemo?: () => void;
   reducedMotion?: boolean;
   returnFocusRef?: React.RefObject<HTMLElement | null>;
 }
@@ -28,6 +29,7 @@ export const DLinkAuthDialog: React.FC<DLinkAuthDialogProps> = ({
   onNavigateTerms,
   onNavigatePrivacy,
   onAdminLoginNavigate,
+  onEnterDemo,
   reducedMotion = false,
   returnFocusRef,
 }) => {
@@ -319,6 +321,24 @@ export const DLinkAuthDialog: React.FC<DLinkAuthDialogProps> = ({
                   <span>Staff sign in</span>
                   <span aria-hidden="true">↗</span>
                 </button>
+
+                {import.meta.env.DEV && onEnterDemo && (
+                  <div className="mt-4 w-full rounded-2xl border border-dashed border-[#00584E]/35 bg-[#F5F2EB]/80 px-4 py-3 text-center">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onEnterDemo();
+                      }}
+                      className="inline-flex w-full items-center justify-center rounded-full border border-[#00584E] bg-white px-4 py-2 text-xs font-bold text-[#00584E] shadow-2xs transition hover:bg-[#83EBAB]/30 active:scale-[0.99] cursor-pointer"
+                    >
+                      Dev Preview
+                    </button>
+                    <p className="mt-1.5 text-[10px] font-semibold tracking-wide text-[#00584E]/75">
+                      DEV PREVIEW — local only (no real auth token or backend writes)
+                    </p>
+                  </div>
+                )}
               </motion.div>
             </div>
           </motion.div>

@@ -3166,8 +3166,35 @@ function SessionApp({ initialNotice, resetView }: {
             setOpenMic(INITIAL_OPEN_MIC);
             setNotifications(INITIAL_NOTIFICATIONS);
             setReports(INITIAL_REPORTS);
+            setHomeHighlights([
+              {
+                id: 'demo-battle-1',
+                sourceType: 'campus_battle',
+                targetSection: 'fun-zone',
+                title: 'Which is better?',
+                summary: 'Morning Labs (8:30 AM) vs Afternoon Labs (2:00 PM)',
+                leftLabel: 'Morning Labs (8:30 AM)',
+                rightLabel: 'Afternoon Labs (2:00 PM)',
+                category: 'Campus Battle',
+                isAnonymous: false,
+                author: null,
+                createdAt: new Date().toISOString(),
+              },
+              {
+                id: 'demo-qotd-1',
+                sourceType: 'daily_question',
+                targetSection: 'fun-zone',
+                title: 'Question of the Day',
+                summary: 'If you could add one hidden feature to SRM AP overnight, what would it be?',
+                category: 'Fun Zone',
+                responseCount: 14,
+                isAnonymous: false,
+                author: null,
+                createdAt: new Date().toISOString(),
+              },
+            ]);
             navigate('home', undefined, true);
-            showToast('Dev preview', 'info');
+            showToast('DEV PREVIEW — local only', 'info');
           }}
         />
         <ToastBanner toast={toast} onDismiss={() => setToast(null)} />
