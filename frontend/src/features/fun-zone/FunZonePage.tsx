@@ -6,7 +6,7 @@ import { PrivateMediaImage } from '../../components/PrivateMediaImage';
 import type { MediaAttachmentItem } from '../../types';
 import { mergeRecoveryRecords } from '../../services/feedReconciliation';
 import { clearSubmittedDraft, createMutationLocks, insertConfirmed } from '../../services/mutationOwnership';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { startTransition, useEffect, useMemo, useRef, useState } from 'react';
 import { motion, useReducedMotion } from 'framer-motion';
 import {
   ArrowRight,
@@ -428,6 +428,85 @@ const ImageWithFallback: React.FC<{
   );
 };
 
+type FunZoneMainTab = 'pulse' | 'drops';
+
+const FunZoneTabBar: React.FC<{
+  activeTab: FunZoneMainTab;
+  onSelectTab: (tab: FunZoneMainTab) => void;
+  prefersReducedMotion: boolean;
+}> = React.memo(({ activeTab, onSelectTab, prefersReducedMotion }) => {
+  const [uiTab, setUiTab] = useState<FunZoneMainTab>(activeTab);
+  const lastActiveRef = useRef<FunZoneMainTab>(activeTab);
+  const pendingTapRef = useRef<FunZoneMainTab | null>(null);
+
+  useEffect(() => {
+    if (pendingTapRef.current !== null) {
+      if (activeTab === pendingTapRef.current) {
+        pendingTapRef.current = null;
+        lastActiveRef.current = activeTab;
+      }
+      return;
+    }
+    if (activeTab !== lastActiveRef.current) {
+      lastActiveRef.current = activeTab;
+      setUiTab(activeTab);
+    }
+  }, [activeTab]);
+
+  return (
+    <div className="flex justify-center px-1 will-change-transform" style={{ contain: 'layout paint' }}>
+      <div
+        role="tablist"
+        aria-label="Daily Pulse and Fun Drops"
+        className="relative grid w-full max-w-[340px] sm:max-w-sm mx-auto grid-cols-2 rounded-full border border-black/[0.08] bg-[#F5F3EE] p-1"
+      >
+        {[
+          { id: 'pulse' as const, label: 'Daily Pulse', icon: Flame },
+          { id: 'drops' as const, label: 'Fun Drops', icon: Sparkles },
+        ].map((tab) => {
+          const Icon = tab.icon;
+          const active = uiTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              role="tab"
+              type="button"
+              aria-selected={active}
+              onClick={() => {
+                if (tab.id !== uiTab) {
+                  pendingTapRef.current = tab.id;
+                  setUiTab(tab.id);
+                  startTransition(() => {
+                    onSelectTab(tab.id);
+                  });
+                }
+              }}
+              className={cn(
+                'relative z-10 inline-flex items-center justify-center gap-1.5 rounded-full px-2.5 py-1.5 text-xs sm:text-sm font-semibold transition-colors cursor-pointer motion-reduce:transition-none',
+                active ? 'text-white' : 'text-[#52525B] hover:text-[#18181B]'
+              )}
+            >
+              {active && (
+                <motion.span
+                  layoutId="funzone-main-segment"
+                  transition={
+                    prefersReducedMotion
+                      ? { duration: 0 }
+                      : { type: 'spring', stiffness: 460, damping: 34 }
+                  }
+                  className="absolute inset-0 -z-10 rounded-full bg-[#20211F] shadow-xs will-change-transform"
+                />
+              )}
+              <Icon className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">{tab.label}</span>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+});
+
 export const FunZonePage: React.FC<FunZonePageProps> = ({
   user,
   isDemoMode = false,
@@ -446,7 +525,6 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
   const feedRef = useRef<HTMLDivElement>(null);
   const prefersReducedMotion = useReducedMotion();
 
-  type FunZoneMainTab = 'pulse' | 'drops';
   type PulseFilter = 'all' | 'qotd' | 'battles';
   type DropsFilter = 'all' | 'memes' | 'shots' | 'creativity';
   const [mainTab, setMainTab] = useViewState<FunZoneMainTab>('fun-zone:main-tab', 'pulse');
@@ -1564,51 +1642,14 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
   return (
     <div className="space-y-4 overflow-x-hidden pb-24 text-[#20211F]">
       {/* Compact Dark Sliding Pill/Bubble Toggle: Daily Pulse | Fun Drops */}
-      <div className="flex justify-center px-1">
-        <div
-          role="tablist"
-          aria-label="Daily Pulse and Fun Drops"
-          className="relative grid w-full max-w-[340px] sm:max-w-sm mx-auto grid-cols-2 rounded-full border border-black/[0.08] bg-[#F5F3EE] p-1"
-        >
-          {[
-            { id: 'pulse' as const, label: 'Daily Pulse', icon: Flame },
-            { id: 'drops' as const, label: 'Fun Drops', icon: Sparkles },
-          ].map((tab) => {
-            const Icon = tab.icon;
-            const active = mainTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                role="tab"
-                type="button"
-                aria-selected={active}
-                onClick={() => {
-                  setMainTab(tab.id);
-                  setPostMenuOpen(false);
-                }}
-                className={cn(
-                  'relative z-10 inline-flex items-center justify-center gap-1.5 rounded-full px-2.5 py-1.5 text-xs sm:text-sm font-semibold transition-colors cursor-pointer',
-                  active ? 'text-white' : 'text-[#52525B] hover:text-[#18181B]'
-                )}
-              >
-                {active && (
-                  <motion.span
-                    layoutId="funzone-main-segment"
-                    transition={
-                      prefersReducedMotion
-                        ? { duration: 0 }
-                        : { type: 'spring', stiffness: 460, damping: 34 }
-                    }
-                    className="absolute inset-0 -z-10 rounded-full bg-[#20211F] shadow-xs"
-                  />
-                )}
-                <Icon className="h-3.5 w-3.5 shrink-0" />
-                <span className="truncate">{tab.label}</span>
-              </button>
-            );
-          })}
-        </div>
-      </div>
+      <FunZoneTabBar
+        activeTab={mainTab}
+        onSelectTab={(tab) => {
+          setMainTab(tab);
+          setPostMenuOpen(false);
+        }}
+        prefersReducedMotion={Boolean(prefersReducedMotion)}
+      />
 
       {/* Sub-filter row (Dot • indicator matching Study Hub) */}
       <div className="w-full px-4 py-1 overflow-x-auto whitespace-nowrap no-scrollbar">
@@ -1679,7 +1720,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
 
       {/* TAB 1: DAILY PULSE (Question of the Day & Campus Battle) */}
       {mainTab === 'pulse' && (
-        <div className="space-y-4 animate-fade-up">
+        <div style={{ contain: 'layout paint' }} className="space-y-4 animate-fade-up">
           {(pulseFilter === 'all' || pulseFilter === 'qotd') && (
             <div
               ref={qotdSectionRef}
@@ -2316,7 +2357,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
 
       {/* TAB 2: FUN DROPS (Memes, Shots, Creativity) */}
       {mainTab === 'drops' && (
-        <section className="space-y-4 animate-fade-up">
+        <section style={{ contain: 'layout paint' }} className="space-y-4 animate-fade-up">
           <div className="space-y-4" ref={feedRef}>
             {unifiedFeedItems.length === 0 ? (
               <div className="rounded-2xl border border-[#E2DFD7] bg-[#FDFCFA] p-8 text-center text-xs text-[#6B7280]">
