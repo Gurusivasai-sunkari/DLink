@@ -2,7 +2,7 @@ import { MediaGallery } from '../../components/media/MediaGallery';
 import { accountStorageKey } from '../../services/sessionStoragePolicy';
 import { sessionBoundary } from '../../services/sessionBoundary';
 import { createMutationLocks, clearSubmittedDraft } from '../../services/mutationOwnership';
-import React, { useMemo, useRef, useState } from 'react';
+import React, { startTransition, useEffect, useMemo, useRef, useState } from 'react';
 import { motion, useReducedMotion } from 'framer-motion';
 import {
   ArrowBigUp,
@@ -154,6 +154,91 @@ interface StudyHubPageProps {
   }) => void;
   onAddNote?: (note: StudyNote) => void;
 }
+
+const StudyHubTabBar: React.FC<{
+  activeTab: StudyTab;
+  onSelectTab: (tab: StudyTab) => void;
+  prefersReducedMotion: boolean;
+}> = React.memo(({ activeTab, onSelectTab, prefersReducedMotion }) => {
+  const [uiTab, setUiTab] = useState<StudyTab>(activeTab);
+  const lastActiveRef = useRef<StudyTab>(activeTab);
+  const pendingTapRef = useRef<StudyTab | null>(null);
+
+  useEffect(() => {
+    if (pendingTapRef.current !== null) {
+      if (activeTab === pendingTapRef.current) {
+        pendingTapRef.current = null;
+        lastActiveRef.current = activeTab;
+      }
+      return;
+    }
+    if (activeTab !== lastActiveRef.current) {
+      lastActiveRef.current = activeTab;
+      setUiTab(activeTab);
+    }
+  }, [activeTab]);
+
+  return (
+    <div className="flex justify-center px-1 will-change-transform" style={{ contain: 'layout paint' }}>
+      <div
+        role="tablist"
+        aria-label="Study Experience and Doubt Hub"
+        className="relative grid w-full max-w-[340px] sm:max-w-sm mx-auto grid-cols-2 rounded-full border border-black/[0.08] bg-[#F5F3EE] p-1"
+      >
+        {[
+          {
+            id: 'experiences' as const,
+            label: 'Study Experience',
+            icon: BookOpen,
+          },
+          {
+            id: 'doubts' as const,
+            label: 'Doubt Hub',
+            icon: HelpCircle,
+          },
+        ].map((tab) => {
+          const Icon = tab.icon;
+          const active = uiTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              role="tab"
+              type="button"
+              aria-selected={active}
+              onClick={() => {
+                if (tab.id !== uiTab) {
+                  pendingTapRef.current = tab.id;
+                  setUiTab(tab.id);
+                  startTransition(() => {
+                    onSelectTab(tab.id);
+                  });
+                }
+              }}
+              className={cn(
+                'relative z-10 inline-flex items-center justify-center gap-1.5 rounded-full px-2.5 py-1.5 text-xs sm:text-sm font-semibold transition-colors cursor-pointer motion-reduce:transition-none',
+                active ? 'text-white' : 'text-[#52525B] hover:text-[#18181B]'
+              )}
+            >
+              {active && (
+                <motion.span
+                  layoutId="studyhub-main-segment"
+                  transition={
+                    prefersReducedMotion
+                      ? { duration: 0 }
+                      : { type: 'spring', stiffness: 460, damping: 34 }
+                  }
+                  className="absolute inset-0 -z-10 rounded-full bg-[#20211F] shadow-xs will-change-transform"
+                />
+              )}
+              <Icon className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">{tab.label}</span>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+});
 
 export const StudyHubPage: React.FC<StudyHubPageProps> = ({
   user,
@@ -415,60 +500,15 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
   return (
     <div className="space-y-4 overflow-x-hidden pb-24">
       {/* Compact Dark Sliding Pill/Bubble Toggle: Study Experience | Doubt Hub */}
-      <div className="flex justify-center px-1">
-        <div
-          role="tablist"
-          aria-label="Study Experience and Doubt Hub"
-          className="relative grid w-full max-w-[340px] sm:max-w-sm mx-auto grid-cols-2 rounded-full border border-black/[0.08] bg-[#F5F3EE] p-1"
-        >
-          {[
-            {
-              id: 'experiences' as const,
-              label: 'Study Experience',
-              icon: BookOpen,
-            },
-            {
-              id: 'doubts' as const,
-              label: 'Doubt Hub',
-              icon: HelpCircle,
-            },
-          ].map((tab) => {
-            const Icon = tab.icon;
-            const active = activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                role="tab"
-                type="button"
-                aria-selected={active}
-                onClick={() => setActiveTab(tab.id)}
-                className={cn(
-                  'relative z-10 inline-flex items-center justify-center gap-1.5 rounded-full px-2.5 py-1.5 text-xs sm:text-sm font-semibold transition-colors cursor-pointer',
-                  active ? 'text-white' : 'text-[#52525B] hover:text-[#18181B]'
-                )}
-              >
-                {active && (
-                  <motion.span
-                    layoutId="studyhub-main-segment"
-                    transition={
-                      prefersReducedMotion
-                        ? { duration: 0 }
-                        : { type: 'spring', stiffness: 460, damping: 34 }
-                    }
-                    className="absolute inset-0 -z-10 rounded-full bg-[#20211F] shadow-xs"
-                  />
-                )}
-                <Icon className="h-3.5 w-3.5 shrink-0" />
-                <span className="truncate">{tab.label}</span>
-              </button>
-            );
-          })}
-        </div>
-      </div>
+      <StudyHubTabBar
+        activeTab={activeTab}
+        onSelectTab={setActiveTab}
+        prefersReducedMotion={Boolean(prefersReducedMotion)}
+      />
 
       {/* TAB 1: STUDY EXPERIENCE */}
       {activeTab === 'experiences' && (
-        <div className="space-y-3.5 animate-fade-up">
+        <div style={{ contain: 'layout paint' }} className="space-y-3.5 animate-fade-up">
           <div className="w-full px-4 py-1 overflow-x-auto whitespace-nowrap no-scrollbar">
             <BouncingDotTabs
               labels={['All', ...EXPERIENCE_CATEGORIES]}
@@ -630,7 +670,7 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
 
       {/* TAB 2: DOUBT HUB */}
       {activeTab === 'doubts' && (
-        <div className="space-y-2.5 animate-fade-up">
+        <div style={{ contain: 'layout paint' }} className="space-y-2.5 animate-fade-up">
           {/* 3 Simple Status Filter Chips: All | Unanswered | Solved */}
           <div className="w-full px-3 overflow-x-auto whitespace-nowrap no-scrollbar">
             <BouncingDotTabs

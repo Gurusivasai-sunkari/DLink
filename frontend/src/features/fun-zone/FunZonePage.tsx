@@ -6,22 +6,24 @@ import { PrivateMediaImage } from '../../components/PrivateMediaImage';
 import type { MediaAttachmentItem } from '../../types';
 import { mergeRecoveryRecords } from '../../services/feedReconciliation';
 import { clearSubmittedDraft, createMutationLocks, insertConfirmed } from '../../services/mutationOwnership';
-import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { motion } from 'framer-motion';
+import React, { startTransition, useEffect, useMemo, useRef, useState } from 'react';
+import { motion, useReducedMotion } from 'framer-motion';
 import {
   ArrowRight,
   Camera,
   ChevronDown,
-  ChevronRight,
   ChevronUp,
   Flag,
+  Flame,
   ImagePlus,
   MapPin,
+  MessageCircle,
   MoreHorizontal,
   Plus,
   Send,
   Share2,
   SmilePlus,
+  Sparkles,
   Swords,
   VenetianMask,
   Zap,
@@ -30,7 +32,7 @@ import type { OpenMicEntry, PublicAuthor, ReactionType, UserProfile } from '../.
 import { useLocalStorage } from '../../hooks/useLocalStorage';
 import { IdentitySelectorPill } from '../anonymous-system/IdentityBadge';
 import { Modal } from '../../components/Modal';
-import { QotdHeroCard } from '../../components/QotdHeroCard';
+import BouncingDotTabs from '../../components/ui/BouncingDotTabs';
 import { realtimeClient } from '../../services/realtime';
 import { ShareSheetModal } from '../../components/ShareSheetModal';
 import GlassSelect from '../../components/ui/GlassSelect';
@@ -426,6 +428,85 @@ const ImageWithFallback: React.FC<{
   );
 };
 
+type FunZoneMainTab = 'pulse' | 'drops';
+
+const FunZoneTabBar: React.FC<{
+  activeTab: FunZoneMainTab;
+  onSelectTab: (tab: FunZoneMainTab) => void;
+  prefersReducedMotion: boolean;
+}> = React.memo(({ activeTab, onSelectTab, prefersReducedMotion }) => {
+  const [uiTab, setUiTab] = useState<FunZoneMainTab>(activeTab);
+  const lastActiveRef = useRef<FunZoneMainTab>(activeTab);
+  const pendingTapRef = useRef<FunZoneMainTab | null>(null);
+
+  useEffect(() => {
+    if (pendingTapRef.current !== null) {
+      if (activeTab === pendingTapRef.current) {
+        pendingTapRef.current = null;
+        lastActiveRef.current = activeTab;
+      }
+      return;
+    }
+    if (activeTab !== lastActiveRef.current) {
+      lastActiveRef.current = activeTab;
+      setUiTab(activeTab);
+    }
+  }, [activeTab]);
+
+  return (
+    <div className="flex justify-center px-1 will-change-transform" style={{ contain: 'layout paint' }}>
+      <div
+        role="tablist"
+        aria-label="Daily Pulse and Fun Drops"
+        className="relative grid w-full max-w-[340px] sm:max-w-sm mx-auto grid-cols-2 rounded-full border border-black/[0.08] bg-[#F5F3EE] p-1"
+      >
+        {[
+          { id: 'pulse' as const, label: 'Daily Pulse', icon: Flame },
+          { id: 'drops' as const, label: 'Fun Drops', icon: Sparkles },
+        ].map((tab) => {
+          const Icon = tab.icon;
+          const active = uiTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              role="tab"
+              type="button"
+              aria-selected={active}
+              onClick={() => {
+                if (tab.id !== uiTab) {
+                  pendingTapRef.current = tab.id;
+                  setUiTab(tab.id);
+                  startTransition(() => {
+                    onSelectTab(tab.id);
+                  });
+                }
+              }}
+              className={cn(
+                'relative z-10 inline-flex items-center justify-center gap-1.5 rounded-full px-2.5 py-1.5 text-xs sm:text-sm font-semibold transition-colors cursor-pointer motion-reduce:transition-none',
+                active ? 'text-white' : 'text-[#52525B] hover:text-[#18181B]'
+              )}
+            >
+              {active && (
+                <motion.span
+                  layoutId="funzone-main-segment"
+                  transition={
+                    prefersReducedMotion
+                      ? { duration: 0 }
+                      : { type: 'spring', stiffness: 460, damping: 34 }
+                  }
+                  className="absolute inset-0 -z-10 rounded-full bg-[#20211F] shadow-xs will-change-transform"
+                />
+              )}
+              <Icon className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">{tab.label}</span>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+});
+
 export const FunZonePage: React.FC<FunZonePageProps> = ({
   user,
   isDemoMode = false,
@@ -442,12 +523,16 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
   const qotdSectionRef = useRef<HTMLDivElement>(null);
 
   const feedRef = useRef<HTMLDivElement>(null);
-  const unseenCounts = useSyncExternalStore(funZoneUnseen.subscribe, funZoneUnseen.counts);
+  const prefersReducedMotion = useReducedMotion();
 
-  type FunZoneTab = 'all' | 'memes' | 'shots' | 'creativity' | 'qotd';
-  const [activeTab, setActiveTab] = useViewState<FunZoneTab>('fun-zone:tab',
-    initialFocus === 'qotd' ? 'qotd' : 'all'
+  type PulseFilter = 'all' | 'qotd' | 'battles';
+  type DropsFilter = 'all' | 'memes' | 'shots' | 'creativity';
+  const [mainTab, setMainTab] = useViewState<FunZoneMainTab>('fun-zone:main-tab', 'pulse');
+  const [pulseFilter, setPulseFilter] = useViewState<PulseFilter>(
+    'fun-zone:pulse-filter',
+    initialFocus === 'qotd' ? 'qotd' : initialFocus === 'battle' ? 'battles' : 'all'
   );
+  const [dropsFilter, setDropsFilter] = useViewState<DropsFilter>('fun-zone:drops-filter', 'all');
   const [postMenuOpen, setPostMenuOpen] = useState(false);
   const [openMemeTrayId, setOpenMemeTrayId] = useState<string | null>(null);
   const [extraReactions, setExtraReactions] = useState<
@@ -574,9 +659,14 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
   const hasBackend = isBackendConfigured() && Boolean(authStorage.getToken());
 
   useEffect(() => {
-    if (initialFocus === 'battle') battleSectionRef.current?.scrollIntoView({ block: 'start' });
+    if (initialFocus === 'battle') {
+      setMainTab('pulse');
+      setPulseFilter('battles');
+      battleSectionRef.current?.scrollIntoView({ block: 'start' });
+    }
     if (initialFocus === 'qotd') {
-      setActiveTab('qotd');
+      setMainTab('pulse');
+      setPulseFilter('qotd');
       setQotdExpanded(true);
       qotdSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
@@ -1507,9 +1597,9 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
       item,
     }));
 
-    if (activeTab === 'memes') return memesList;
-    if (activeTab === 'shots') return shotsList;
-    if (activeTab === 'creativity') return creativeList;
+    if (dropsFilter === 'memes') return memesList;
+    if (dropsFilter === 'shots') return shotsList;
+    if (dropsFilter === 'creativity') return creativeList;
 
     // Interleave Memes, Shots, and Creativity cleanly for 'all'
     const merged: UnifiedItem[] = [];
@@ -1520,7 +1610,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
       if (creativeList[i]) merged.push(creativeList[i]);
     }
     return merged;
-  }, [activeTab, orderedMemes, orderedShots, orderedCreative]);
+  }, [dropsFilter, orderedMemes, orderedShots, orderedCreative]);
 
   useEffect(() => {
     const root = feedRef.current;
@@ -1547,77 +1637,170 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
     recheck();
     document.addEventListener('visibilitychange', recheck);
     return () => { presentation.dispose(); observer.disconnect(); document.removeEventListener('visibilitychange', recheck); };
-  }, [unifiedFeedItems, activeTab, memeModalOpen, shotModalOpen, micModalOpen]);
+  }, [unifiedFeedItems, mainTab, dropsFilter, memeModalOpen, shotModalOpen, micModalOpen]);
 
   return (
-    <div className="space-y-4 pb-20 overflow-x-hidden text-[#111827]">
+    <div className="space-y-4 overflow-x-hidden pb-24 text-[#20211F]">
+      {/* Compact Dark Sliding Pill/Bubble Toggle: Daily Pulse | Fun Drops */}
+      <FunZoneTabBar
+        activeTab={mainTab}
+        onSelectTab={(tab) => {
+          setMainTab(tab);
+          setPostMenuOpen(false);
+        }}
+        prefersReducedMotion={Boolean(prefersReducedMotion)}
+      />
+
+      {/* Sub-filter row (Dot • indicator matching Study Hub) */}
+      <div className="w-full px-4 py-1 overflow-x-auto whitespace-nowrap no-scrollbar">
+        {mainTab === 'pulse' ? (
+          <BouncingDotTabs
+            labels={['All', 'QOTD', 'Battles']}
+            activeIndex={Math.max(
+              0,
+              (['all', 'qotd', 'battles'] as const).indexOf(pulseFilter)
+            )}
+            onChange={(idx) => {
+              const keys = ['all', 'qotd', 'battles'] as const;
+              const chosen = keys[idx];
+              if (chosen) setPulseFilter(chosen);
+              setPostMenuOpen(false);
+            }}
+            background="transparent"
+            activeColor="#18181B"
+            inactiveColor="#71717A"
+            dotColor="#3F4E42"
+            size={8}
+            arc={32}
+            advanced={{ wordGap: 14 }}
+            font={{
+              fontFamily: '"Inter", system-ui, sans-serif',
+              fontWeight: 600,
+              fontSize: 13,
+              letterSpacing: '-0.01em',
+              lineHeight: '1.2em',
+            }}
+          />
+        ) : (
+          <BouncingDotTabs
+            labels={['All', 'Memes', 'Shots', 'Creativity']}
+            activeIndex={Math.max(
+              0,
+              (['all', 'memes', 'shots', 'creativity'] as const).indexOf(dropsFilter)
+            )}
+            onChange={(idx) => {
+              const keys = ['all', 'memes', 'shots', 'creativity'] as const;
+              const chosen = keys[idx];
+              if (chosen) setDropsFilter(chosen);
+              setPostMenuOpen(false);
+            }}
+            background="transparent"
+            activeColor="#18181B"
+            inactiveColor="#71717A"
+            dotColor="#3F4E42"
+            size={8}
+            arc={32}
+            advanced={{ wordGap: 14 }}
+            font={{
+              fontFamily: '"Inter", system-ui, sans-serif',
+              fontWeight: 600,
+              fontSize: 13,
+              letterSpacing: '-0.01em',
+              lineHeight: '1.2em',
+            }}
+          />
+        )}
+      </div>
+
       {funZoneError && (
         <div className="rounded-2xl border border-amber-200 bg-amber-50/90 px-4 py-2.5 text-xs font-medium text-amber-800">
           {funZoneError}
         </div>
       )}
 
-      {/* 1. Unified Question of the Day + Connected Blush-Peach Threaded Responses Card */}
-      <div
-        ref={qotdSectionRef}
-        className="rounded-2xl overflow-hidden border border-[#F3CFC4] shadow-sm"
-      >
-        <QotdHeroCard
-          prompt={qotdPrompt}
-          suggestedBy={qotdSuggestedBy || 'Anonymous Student'}
-          responseCount={qotdAnswers.length}
-          onSuggestClick={() => setSuggestQotdOpen(true)}
-          showJoinCta={false}
-          className="rounded-none"
-        />
+      {/* TAB 1: DAILY PULSE (Question of the Day & Campus Battle) */}
+      {mainTab === 'pulse' && (
+        <div style={{ contain: 'layout paint' }} className="space-y-4 animate-fade-up">
+          {(pulseFilter === 'all' || pulseFilter === 'qotd') && (
+            <div
+              ref={qotdSectionRef}
+              className="rounded-2xl border border-[#E7E3DC] bg-white p-4 sm:p-5 space-y-3.5"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5">
+                  <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-[#F5F2EC] text-[#20211F]">
+                    <MessageCircle className="h-4 w-4" />
+                  </span>
+                  <div>
+                    <h2 className="font-display text-sm sm:text-base font-bold text-[#20211F]">
+                      Question of the Day
+                    </h2>
+                    <p className="text-[11px] font-medium text-[#77766F]">
+                      {qotdAnswers.length} {qotdAnswers.length === 1 ? 'response' : 'responses'} • Suggested by {qotdSuggestedBy || 'Anonymous Student'}
+                    </p>
+                  </div>
+                </div>
 
-        {/* Connected Bottom Input & Responses Panel (Soft Warm Blush-Peach #FBEAE4) */}
-        <div className="bg-[#FBEAE4] p-4 space-y-3">
-          <form onSubmit={handleQotdSubmit}>
-            <div className="flex items-center gap-2">
-              <input
-                type="text"
-                value={qotdInput}
-                onChange={(e) => setQotdInput(e.target.value)}
-                placeholder="Share your move on today's question..."
-                className="flex-1 bg-white rounded-xl px-4 py-2.5 text-sm text-slate-800 placeholder-slate-400 border border-[#F0D5CC] focus:border-[#FF5E62] focus:outline-none"
-              />
-              <button
-                type="submit"
-                disabled={!qotdInput.trim() || qotdSubmitting || (hasBackend && !qotdId)}
-                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-[#FF5E62] to-[#FF9966] text-white shadow-xs hover:opacity-95 disabled:opacity-40 transition active:scale-[0.97] cursor-pointer"
-                aria-label="Send QOTD response"
-              >
-                <Send className="h-4 w-4" />
-              </button>
-            </div>
-
-            <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-              <IdentitySelectorPill
-                displayName={user.displayName}
-                isAnonymous={qotdAnon}
-                onChange={setQotdAnon}
-              />
-
-              {qotdAnswers.length > 0 && (
                 <button
                   type="button"
-                  onClick={() => {
-                    setQotdExpanded((prev) => {
-                      const next = !prev;
-                      if (next) setQotdVisibleCount(3);
-                      return next;
-                    });
-                  }}
-                  className="inline-flex items-center gap-1 text-xs font-semibold text-[#312E81] hover:underline cursor-pointer"
+                  onClick={() => setSuggestQotdOpen(true)}
+                  className="inline-flex items-center gap-1 rounded-full border border-[#E7E3DC] bg-[#FCFBF7] px-3 py-1.5 text-xs font-semibold text-[#20211F] hover:bg-[#F5F2EC] transition active:scale-[0.98] cursor-pointer"
                 >
-                  <span>
-                    {qotdExpanded
-                      ? `Hide responses (${qotdAnswers.length})`
-                      : `View responses (${qotdAnswers.length})`}
-                  </span>
-                  {qotdExpanded ? (
-                    <ChevronUp className="h-3.5 w-3.5" />
+                  <span>Suggest Q</span>
+                  <ArrowRight className="h-3 w-3" />
+                </button>
+              </div>
+
+              <p className="text-sm sm:text-base font-semibold text-[#20211F] leading-snug">
+                {qotdPrompt}
+              </p>
+
+              <div className="rounded-xl bg-[#FAF8F4] border border-[#E7E3DC] p-3 space-y-3">
+                <form onSubmit={handleQotdSubmit}>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={qotdInput}
+                      onChange={(e) => setQotdInput(e.target.value)}
+                      placeholder="Share your move on today's question..."
+                      className="flex-1 bg-white rounded-xl px-3.5 py-2 text-sm text-[#20211F] placeholder-[#9CA3AF] border border-[#E7E3DC] focus:border-[#20211F] focus:outline-none"
+                    />
+                    <button
+                      type="submit"
+                      disabled={!qotdInput.trim() || qotdSubmitting || (hasBackend && !qotdId)}
+                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#20211F] text-white hover:bg-[#333532] disabled:opacity-40 transition active:scale-[0.97] cursor-pointer"
+                      aria-label="Send QOTD response"
+                    >
+                      <Send className="h-4 w-4" />
+                    </button>
+                  </div>
+
+                  <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
+                    <IdentitySelectorPill
+                      displayName={user.displayName}
+                      isAnonymous={qotdAnon}
+                      onChange={setQotdAnon}
+                    />
+
+                    {qotdAnswers.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setQotdExpanded((prev) => {
+                            const next = !prev;
+                            if (next) setQotdVisibleCount(3);
+                            return next;
+                          });
+                        }}
+                        className="inline-flex items-center gap-1 text-xs font-semibold text-[#20211F] hover:underline cursor-pointer"
+                      >
+                        <span>
+                          {qotdExpanded
+                            ? `Hide responses (${qotdAnswers.length})`
+                            : `View responses (${qotdAnswers.length})`}
+                        </span>
+                        {qotdExpanded ? (
+                          <ChevronUp className="h-3.5 w-3.5" />
                   ) : (
                     <ChevronDown className="h-3.5 w-3.5" />
                   )}
@@ -2005,281 +2188,176 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
               )}
             </div>
           )}
-        </div>
-      </div>
-
-      {/* 2. Campus Battle — This or That (Standalone Card Below) */}
-      <section ref={battleSectionRef} className="scroll-mt-16 mt-4 rounded-2xl border border-[#EDE6DC] bg-[#FCFBF7] p-4 shadow-2xs space-y-3.5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5">
-            <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-[#FCE8E6] text-[#E11D48]">
-              <Swords className="h-4 w-4" />
-            </span>
-            <h2 className="font-display text-sm sm:text-base font-bold text-[#111827]">
-              Campus Battle — This or That
-            </h2>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => setSuggestBattleOpen(true)}
-            className="inline-flex items-center gap-1 rounded-full border border-[#EDE6DC] bg-white px-3 py-1.5 text-xs font-semibold text-[#111827] hover:bg-[#F3F1EC] transition active:scale-[0.98] cursor-pointer"
-          >
-            <span>Suggest a Battle</span>
-            <ArrowRight className="h-3 w-3" />
-          </button>
-        </div>
-
-        {!activeBattle ? (
-          <div className="rounded-xl border border-[#EDE6DC] bg-[#F3F1EC] p-4 text-center text-xs text-[#6B7280]">
-            No active campus battle right now.
-          </div>
-        ) : (() => {
-          const total = activeBattle.left.votes + activeBattle.right.votes;
-          const leftPct =
-            total > 0 ? Math.round((activeBattle.left.votes / total) * 100) : 50;
-          const rightPct = 100 - leftPct;
-
-          return (
-            <div className="space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <p className="text-xs sm:text-sm font-bold text-[#111827]">
-                  {activeBattle.title}
-                </p>
-                <span className="text-[11px] font-semibold text-[#6B7280]">
-                  {total} votes
-                </span>
-              </div>
-
-              {!activeBattle.voted ? (
-                /* Before Voting: Side-by-side Option A & Option B with Central Coral-Amber VS Badge */
-                <div className="relative grid grid-cols-2 gap-3">
-                  <button
-                    type="button"
-                    disabled={battleVoting}
-                    onClick={() => handleVoteBattle(activeBattle.id, 'left')}
-                    className="flex flex-col justify-between rounded-2xl border border-[#F3C8B9] bg-[#FFF1F2]/70 p-4 text-left transition-all duration-200 hover:border-[#F45D6E] active:scale-[0.98] disabled:opacity-60 cursor-pointer"
-                  >
-                    <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-[#E11D48]">
-                      Option A
-                    </span>
-                    <p className="mt-2 font-display text-xs sm:text-sm font-bold text-[#111827] leading-snug">
-                      {activeBattle.left.label}
-                    </p>
-                    <div className="mt-3 text-[11px] font-semibold text-[#E11D48]">
-                      {activeBattle.left.votes} votes
-                    </div>
-                  </button>
-
-                  {/* Central Coral-to-Amber Gradient VS Badge */}
-                  <div
-                    className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-10 flex h-9 w-9 items-center justify-center rounded-full bg-gradient-to-br from-[#FF5E62] to-[#FF9966] text-[10px] font-extrabold text-white shadow-[0_0_16px_rgba(255,94,98,0.45)] ring-4 ring-[#FCFBF7]"
-                    aria-hidden="true"
-                  >
-                    <Zap className="h-3 w-3 mr-0.5 text-amber-100 fill-amber-100" />
-                    VS
-                  </div>
-
-                  <button
-                    type="button"
-                    disabled={battleVoting}
-                    onClick={() => handleVoteBattle(activeBattle.id, 'right')}
-                    className="flex flex-col justify-between rounded-2xl border border-amber-200 bg-amber-50/70 p-4 text-left transition-all duration-200 hover:border-amber-400 active:scale-[0.98] disabled:opacity-60 cursor-pointer"
-                  >
-                    <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-[#D97706]">
-                      Option B
-                    </span>
-                    <p className="mt-2 font-display text-xs sm:text-sm font-bold text-[#111827] leading-snug">
-                      {activeBattle.right.label}
-                    </p>
-                    <div className="mt-3 text-[11px] font-semibold text-[#D97706]">
-                      {activeBattle.right.votes} votes
-                    </div>
-                  </button>
-                </div>
-              ) : (
-                /* After Voting: Option Boxes Hidden -> Only Sleek Versus (VS) Tug-of-War Bar */
-                <div className="space-y-3 pt-1 animate-fade-up">
-                  <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2">
-                    <div className="min-w-0 text-left">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="font-display text-xs sm:text-sm font-bold text-[#111827] truncate">
-                          {activeBattle.left.label}
-                        </span>
-                        {activeBattle.voted === 'left' && (
-                          <span className="inline-flex items-center rounded-full border border-[#F48996] bg-[#FFF1F2] px-2 py-0.5 text-[10px] font-bold text-[#E11D48]">
-                            ✓ Voted
-                          </span>
-                        )}
-                      </div>
-                      <p className="mt-0.5 font-mono text-xs font-extrabold text-[#E11D48]">
-                        {leftPct}%{' '}
-                        <span className="font-sans font-medium text-[#6B7280]">
-                          ({activeBattle.left.votes} votes)
-                        </span>
-                      </p>
-                    </div>
-
-                    <div
-                      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#FF5E62] to-[#FF9966] text-[10px] font-extrabold text-white shadow-[0_0_14px_rgba(255,94,98,0.4)] ring-4 ring-[#FBEAE4]/80"
-                      aria-hidden="true"
-                    >
-                      VS
-                    </div>
-
-                    <div className="min-w-0 text-right">
-                      <div className="flex flex-wrap items-center justify-end gap-1.5">
-                        {activeBattle.voted === 'right' && (
-                          <span className="inline-flex items-center rounded-full border border-[#F48996] bg-[#FFF1F2] px-2 py-0.5 text-[10px] font-bold text-[#E11D48]">
-                            ✓ Voted
-                          </span>
-                        )}
-                        <span className="font-display text-xs sm:text-sm font-bold text-[#111827] truncate">
-                          {activeBattle.right.label}
-                        </span>
-                      </div>
-                      <p className="mt-0.5 font-mono text-xs font-extrabold text-[#D97706]">
-                        {rightPct}%{' '}
-                        <span className="font-sans font-medium text-[#6B7280]">
-                          ({activeBattle.right.votes} votes)
-                        </span>
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="flex h-3 w-full overflow-hidden rounded-full bg-[#EDE6DC]">
-                    <div
-                      className="h-full bg-[#F45D6E] transition-all duration-500"
-                      style={{ width: `${leftPct}%` }}
-                    />
-                    <div
-                      className="h-full bg-[#F59E0B] transition-all duration-500"
-                      style={{ width: `${rightPct}%` }}
-                    />
-                  </div>
-                </div>
-              )}
-
-              <div className="flex justify-center pt-1">
-                <span className="rounded-full border border-[#EDE6DC] bg-white px-3 py-0.5 text-[11px] font-medium text-[#374151]">
-                  Suggested by {activeBattle.suggestedBy || 'Anonymous Student'} • {total} total votes
-                </span>
               </div>
             </div>
-          );
-        })()}
-      </section>
+          )}
 
-      {/* 3. Category Filter Bar (Translucent Cover Track + Sliding Bubble + Unseen Badges) */}
-      {(() => {
-        const { memes: unseenMemes, shots: unseenShots, creativity: unseenCreative, all: unseenAll } = unseenCounts;
-
-        const formatUnseen = (count: number): string | null => {
-          if (count <= 0) return null;
-          return count > 10 ? '10+' : String(count);
-        };
-
-        const filterTabs: Array<{
-          id: FunZoneTab;
-          label: string;
-          badge: string | null;
-        }> = [
-          { id: 'all', label: '✨ All', badge: formatUnseen(unseenAll) },
-          { id: 'memes', label: '😂 Memes', badge: formatUnseen(unseenMemes) },
-          { id: 'shots', label: '📸 Shots', badge: formatUnseen(unseenShots) },
-          {
-            id: 'creativity',
-            label: '🎨 Creativity',
-            badge: formatUnseen(unseenCreative),
-          },
-          { id: 'qotd', label: '💬 QOTD', badge: null },
-        ];
-
-        return (
-          <div className="relative bg-[#EFECE6]/80 backdrop-blur-sm border border-[#E5E0D5] p-1.5 pt-2.5 rounded-full flex items-center gap-1.5 overflow-x-auto no-scrollbar shadow-[inset_0_1px_3px_rgba(0,0,0,0.03)]">
-            {filterTabs.map((tab) => {
-              const isActive = activeTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => {
-                    setActiveTab(tab.id);
-                    setPostMenuOpen(false);
-                    if (tab.id === 'qotd') {
-                      setQotdExpanded(true);
-                      qotdSectionRef.current?.scrollIntoView({
-                        behavior: 'smooth',
-                        block: 'start',
-                      });
-                    }
-                  }}
-                  className={cn(
-                    'relative shrink-0 rounded-full px-3.5 py-2 text-xs font-bold flex items-center gap-1.5 transition-colors active:scale-95 cursor-pointer',
-                    isActive
-                      ? 'text-white'
-                      : 'text-[#374151] hover:text-[#111827]'
-                  )}
-                >
-                  {isActive && (
-                    <motion.span
-                      layoutId="funzone-category-bubble"
-                      transition={{
-                        type: 'spring',
-                        stiffness: 360,
-                        damping: 28,
-                      }}
-                      className="absolute inset-0 rounded-full bg-gradient-to-r from-[#FF7A59] to-[#F97316] shadow-[0_3px_10px_rgba(249,115,22,0.28)]"
-                    />
-                  )}
-                  {isActive && (
-                    <span
-                      aria-hidden="true"
-                      className="relative z-10 w-1.5 h-1.5 rounded-full bg-white/90"
-                    />
-                  )}
-                  <span className="relative z-10 whitespace-nowrap">
-                    {tab.label}
+          {/* 2. Campus Battle — This or That (Standalone Card Below) */}
+          {(pulseFilter === 'all' || pulseFilter === 'battles') && (
+            <section ref={battleSectionRef} className="scroll-mt-16 rounded-2xl border border-[#E7E3DC] bg-white p-4 sm:p-5 space-y-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5">
+                  <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-[#F5F2EC] text-[#20211F]">
+                    <Swords className="h-4 w-4" />
                   </span>
-                  {tab.badge && (
-                    <span className="absolute -top-1.5 -right-1 z-10 bg-[#FF5A36] text-white text-[10px] font-bold px-1.5 py-0.5 rounded-full leading-none shadow-sm ring-2 ring-[#FAF7F2]">
-                      {tab.badge}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
-        );
-      })()}
+                  <h2 className="font-display text-sm sm:text-base font-bold text-[#20211F]">
+                    Campus Battle — This or That
+                  </h2>
+                </div>
 
-      {/* 4. Unified Feed Header + Contextual "+ Post" Sub-Options Menu */}
-      {activeTab === 'qotd' ? (
-        <section className="rounded-2xl border border-[#E2DFD7] bg-[#FDFCFA] p-5 text-center space-y-2.5 shadow-xs">
-          <p className="font-display text-sm font-bold text-[#111827]">
-            💬 Question of the Day Focus
-          </p>
-          <p className="text-xs text-[#374151]">
-            Vote, reply, and read responses in the Question of the Day section above.
-          </p>
-          <button
-            type="button"
-            onClick={() => {
-              setQotdExpanded(true);
-              qotdSectionRef.current?.scrollIntoView({
-                behavior: 'smooth',
-                block: 'start',
-              });
-            }}
-            className="inline-flex items-center gap-1.5 rounded-full bg-gradient-to-r from-orange-500 to-rose-500 px-4 py-1.5 text-xs font-bold text-white shadow-xs hover:opacity-95 transition active:scale-[0.98] cursor-pointer"
-          >
-            Jump to QOTD Discussion
-            <ChevronRight className="h-3.5 w-3.5" />
-          </button>
-        </section>
-      ) : (
-        <section className="space-y-4">
-          {/* Single-Column Full-Width Vertical Feed Cards (Classic Design) */}
+                <button
+                  type="button"
+                  onClick={() => setSuggestBattleOpen(true)}
+                  className="inline-flex items-center gap-1 rounded-full border border-[#E7E3DC] bg-[#FCFBF7] px-3 py-1.5 text-xs font-semibold text-[#20211F] hover:bg-[#F5F2EC] transition active:scale-[0.98] cursor-pointer"
+                >
+                  <span>Suggest a Battle</span>
+                  <ArrowRight className="h-3 w-3" />
+                </button>
+              </div>
+
+              {!activeBattle ? (
+                <div className="rounded-xl border border-[#E7E3DC] bg-[#FAF8F4] p-4 text-center text-xs text-[#77766F]">
+                  No active campus battle right now.
+                </div>
+              ) : (() => {
+                const total = activeBattle.left.votes + activeBattle.right.votes;
+                const leftPct =
+                  total > 0 ? Math.round((activeBattle.left.votes / total) * 100) : 50;
+                const rightPct = 100 - leftPct;
+
+                return (
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-xs sm:text-sm font-bold text-[#20211F]">
+                        {activeBattle.title}
+                      </p>
+                      <span className="text-[11px] font-semibold text-[#77766F]">
+                        {total} votes
+                      </span>
+                    </div>
+
+                    {!activeBattle.voted ? (
+                      <div className="relative grid grid-cols-2 gap-3">
+                        <button
+                          type="button"
+                          disabled={battleVoting}
+                          onClick={() => handleVoteBattle(activeBattle.id, 'left')}
+                          className="flex flex-col justify-between rounded-2xl border border-[#E7E3DC] bg-[#FAF8F4] p-4 text-left transition-all duration-200 hover:border-[#20211F] active:scale-[0.98] disabled:opacity-60 cursor-pointer"
+                        >
+                          <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-[#77766F]">
+                            Option A
+                          </span>
+                          <p className="mt-2 font-display text-xs sm:text-sm font-bold text-[#20211F] leading-snug">
+                            {activeBattle.left.label}
+                          </p>
+                          <div className="mt-3 text-[11px] font-semibold text-[#55544E]">
+                            {activeBattle.left.votes} votes
+                          </div>
+                        </button>
+
+                        <div
+                          className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-10 flex h-9 w-9 items-center justify-center rounded-full bg-[#20211F] text-[10px] font-extrabold text-white shadow-sm ring-4 ring-white"
+                          aria-hidden="true"
+                        >
+                          <Zap className="h-3 w-3 mr-0.5 text-amber-300 fill-amber-300" />
+                          VS
+                        </div>
+
+                        <button
+                          type="button"
+                          disabled={battleVoting}
+                          onClick={() => handleVoteBattle(activeBattle.id, 'right')}
+                          className="flex flex-col justify-between rounded-2xl border border-[#E7E3DC] bg-[#FAF8F4] p-4 text-left transition-all duration-200 hover:border-[#20211F] active:scale-[0.98] disabled:opacity-60 cursor-pointer"
+                        >
+                          <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-[#77766F]">
+                            Option B
+                          </span>
+                          <p className="mt-2 font-display text-xs sm:text-sm font-bold text-[#20211F] leading-snug">
+                            {activeBattle.right.label}
+                          </p>
+                          <div className="mt-3 text-[11px] font-semibold text-[#55544E]">
+                            {activeBattle.right.votes} votes
+                          </div>
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="space-y-3 pt-1 animate-fade-up">
+                        <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2">
+                          <div className="min-w-0 text-left">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-display text-xs sm:text-sm font-bold text-[#20211F] truncate">
+                                {activeBattle.left.label}
+                              </span>
+                              {activeBattle.voted === 'left' && (
+                                <span className="inline-flex items-center rounded-full border border-[#E7E3DC] bg-[#F5F2EC] px-2 py-0.5 text-[10px] font-bold text-[#20211F]">
+                                  ✓ Voted
+                                </span>
+                              )}
+                            </div>
+                            <p className="mt-0.5 font-mono text-xs font-extrabold text-[#20211F]">
+                              {leftPct}%{' '}
+                              <span className="font-sans font-medium text-[#77766F]">
+                                ({activeBattle.left.votes} votes)
+                              </span>
+                            </p>
+                          </div>
+
+                          <div
+                            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#20211F] text-[10px] font-extrabold text-white ring-4 ring-white"
+                            aria-hidden="true"
+                          >
+                            VS
+                          </div>
+
+                          <div className="min-w-0 text-right">
+                            <div className="flex flex-wrap items-center justify-end gap-1.5">
+                              {activeBattle.voted === 'right' && (
+                                <span className="inline-flex items-center rounded-full border border-[#E7E3DC] bg-[#F5F2EC] px-2 py-0.5 text-[10px] font-bold text-[#20211F]">
+                                  ✓ Voted
+                                </span>
+                              )}
+                              <span className="font-display text-xs sm:text-sm font-bold text-[#20211F] truncate">
+                                {activeBattle.right.label}
+                              </span>
+                            </div>
+                            <p className="mt-0.5 font-mono text-xs font-extrabold text-[#526457]">
+                              {rightPct}%{' '}
+                              <span className="font-sans font-medium text-[#77766F]">
+                                ({activeBattle.right.votes} votes)
+                              </span>
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="flex h-3 w-full overflow-hidden rounded-full bg-[#EDE6DC]">
+                          <div
+                            className="h-full bg-[#20211F] transition-all duration-500"
+                            style={{ width: `${leftPct}%` }}
+                          />
+                          <div
+                            className="h-full bg-[#526457] transition-all duration-500"
+                            style={{ width: `${rightPct}%` }}
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="flex justify-center pt-1">
+                      <span className="rounded-full border border-[#E7E3DC] bg-[#FAF8F4] px-3 py-0.5 text-[11px] font-medium text-[#55544E]">
+                        Suggested by {activeBattle.suggestedBy || 'Anonymous Student'} • {total} total votes
+                      </span>
+                    </div>
+                  </div>
+                );
+              })()}
+            </section>
+          )}
+        </div>
+      )}
+
+      {/* TAB 2: FUN DROPS (Memes, Shots, Creativity) */}
+      {mainTab === 'drops' && (
+        <section style={{ contain: 'layout paint' }} className="space-y-4 animate-fade-up">
           <div className="space-y-4" ref={feedRef}>
             {unifiedFeedItems.length === 0 ? (
               <div className="rounded-2xl border border-[#E2DFD7] bg-[#FDFCFA] p-8 text-center text-xs text-[#6B7280]">
@@ -2682,103 +2760,174 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
         </section>
       )}
 
-      {/* Fixed Floating Action Button (+ Post) */}
-      {activeTab !== 'qotd' && (
-        <div className="fixed bottom-24 right-5 z-40">
-          <div className="relative">
-            {activeTab === 'all' && postMenuOpen && (
-              <div className="absolute right-0 bottom-full mb-3 w-72 rounded-2xl border border-[#E2DFD7] bg-[#FDFCFA] p-2 shadow-xl z-40 animate-fade-up space-y-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPostMenuOpen(false);
-                    setActiveTab('memes');
-                    setMemeModalOpen(true);
-                  }}
-                  className="flex w-full items-start gap-3 rounded-xl p-2.5 text-left hover:bg-[#F3F1EC] transition cursor-pointer"
-                >
-                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-orange-100 text-base">
-                    😂
-                  </span>
-                  <div>
-                    <p className="text-xs font-bold text-[#111827]">Campus Meme</p>
-                    <p className="text-[11px] text-[#6B7280]">
-                      Post relatable campus humor
-                    </p>
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPostMenuOpen(false);
-                    setActiveTab('shots');
-                    setShotModalOpen(true);
-                  }}
-                  className="flex w-full items-start gap-3 rounded-xl p-2.5 text-left hover:bg-[#F3F1EC] transition cursor-pointer"
-                >
-                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-indigo-100 text-base">
-                    📸
-                  </span>
-                  <div>
-                    <p className="text-xs font-bold text-[#111827]">Campus Shot</p>
-                    <p className="text-[11px] text-[#6B7280]">
-                      Share campus clicks &amp; moments
-                    </p>
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPostMenuOpen(false);
-                    setActiveTab('creativity');
-                    setMicModalOpen(true);
-                  }}
-                  className="flex w-full items-start gap-3 rounded-xl p-2.5 text-left hover:bg-[#F3F1EC] transition cursor-pointer"
-                >
-                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-emerald-100 text-base">
-                    🎨
-                  </span>
-                  <div>
-                    <p className="text-xs font-bold text-[#111827]">Campus Creativity</p>
-                    <p className="text-[11px] text-[#6B7280]">
-                      Showcase art, poetry, edits &amp; talent
-                    </p>
-                  </div>
-                </button>
-              </div>
-            )}
-
-            <button
-              type="button"
-              onClick={() => {
-                if (activeTab === 'all') {
-                  setPostMenuOpen((prev) => !prev);
-                } else if (activeTab === 'memes') {
+      {/* Fixed Floating Action Button (Matching Study Hub) */}
+      <div className="fixed bottom-20 right-4 z-30 md:bottom-8 md:right-8">
+        <div className="relative">
+          {mainTab === 'drops' && dropsFilter === 'all' && postMenuOpen && (
+            <div className="absolute right-0 bottom-full mb-3 w-72 rounded-2xl border border-[#E7E3DC] bg-white p-2 shadow-xl z-40 animate-fade-up space-y-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setPostMenuOpen(false);
+                  setDropsFilter('memes');
                   setMemeModalOpen(true);
-                } else if (activeTab === 'shots') {
+                }}
+                className="flex w-full items-start gap-3 rounded-xl p-2.5 text-left hover:bg-[#F5F2EC] transition cursor-pointer"
+              >
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#F5F2EC] text-base">
+                  😂
+                </span>
+                <div>
+                  <p className="text-xs font-bold text-[#20211F]">Campus Meme</p>
+                  <p className="text-[11px] text-[#77766F]">
+                    Post relatable campus humor
+                  </p>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setPostMenuOpen(false);
+                  setDropsFilter('shots');
                   setShotModalOpen(true);
-                } else if (activeTab === 'creativity') {
+                }}
+                className="flex w-full items-start gap-3 rounded-xl p-2.5 text-left hover:bg-[#F5F2EC] transition cursor-pointer"
+              >
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#F5F2EC] text-base">
+                  📸
+                </span>
+                <div>
+                  <p className="text-xs font-bold text-[#20211F]">Campus Shot</p>
+                  <p className="text-[11px] text-[#77766F]">
+                    Share campus clicks &amp; moments
+                  </p>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setPostMenuOpen(false);
+                  setDropsFilter('creativity');
                   setMicModalOpen(true);
+                }}
+                className="flex w-full items-start gap-3 rounded-xl p-2.5 text-left hover:bg-[#F5F2EC] transition cursor-pointer"
+              >
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#F5F2EC] text-base">
+                  🎨
+                </span>
+                <div>
+                  <p className="text-xs font-bold text-[#20211F]">Campus Creativity</p>
+                  <p className="text-[11px] text-[#77766F]">
+                    Showcase art, poetry, edits &amp; talent
+                  </p>
+                </div>
+              </button>
+            </div>
+          )}
+
+          {mainTab === 'pulse' && pulseFilter === 'all' && postMenuOpen && (
+            <div className="absolute right-0 bottom-full mb-3 w-64 rounded-2xl border border-[#E7E3DC] bg-white p-2 shadow-xl z-40 animate-fade-up space-y-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setPostMenuOpen(false);
+                  setSuggestQotdOpen(true);
+                }}
+                className="flex w-full items-start gap-3 rounded-xl p-2.5 text-left hover:bg-[#F5F2EC] transition cursor-pointer"
+              >
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#F5F2EC] text-[#20211F]">
+                  <MessageCircle className="h-4 w-4" />
+                </span>
+                <div>
+                  <p className="text-xs font-bold text-[#20211F]">Suggest a Question</p>
+                  <p className="text-[11px] text-[#77766F]">
+                    Pitch tomorrow&apos;s QOTD
+                  </p>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setPostMenuOpen(false);
+                  setSuggestBattleOpen(true);
+                }}
+                className="flex w-full items-start gap-3 rounded-xl p-2.5 text-left hover:bg-[#F5F2EC] transition cursor-pointer"
+              >
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#F5F2EC] text-[#20211F]">
+                  <Swords className="h-4 w-4" />
+                </span>
+                <div>
+                  <p className="text-xs font-bold text-[#20211F]">Suggest a Battle</p>
+                  <p className="text-[11px] text-[#77766F]">
+                    Pitch a This or That matchup
+                  </p>
+                </div>
+              </button>
+            </div>
+          )}
+
+          <button
+            type="button"
+            aria-label={
+              mainTab === 'pulse'
+                ? pulseFilter === 'qotd'
+                  ? 'Suggest a Question'
+                  : pulseFilter === 'battles'
+                    ? 'Suggest a Battle'
+                    : 'Suggest'
+                : dropsFilter === 'memes'
+                  ? 'Post Meme'
+                  : dropsFilter === 'shots'
+                    ? 'Post Shot'
+                    : dropsFilter === 'creativity'
+                      ? 'Post Creativity'
+                      : 'Post Drop'
+            }
+            onClick={() => {
+              if (mainTab === 'pulse') {
+                if (pulseFilter === 'qotd') {
+                  setSuggestQotdOpen(true);
+                } else if (pulseFilter === 'battles') {
+                  setSuggestBattleOpen(true);
+                } else {
+                  setPostMenuOpen((prev) => !prev);
                 }
-              }}
-              className="flex items-center gap-1.5 px-4 py-3 rounded-full bg-gradient-to-r from-[#FF7A59] to-[#F97316] text-white text-sm font-semibold shadow-[0_8px_24px_rgba(249,115,22,0.35)] cursor-pointer hover:brightness-105 active:scale-95 transition-all"
-            >
-              <Plus className="h-4 w-4" />
-              <span>
-                {activeTab === 'all'
-                  ? 'Post'
-                  : activeTab === 'memes'
-                    ? 'Post Meme'
-                    : activeTab === 'shots'
-                      ? 'Post Shot'
-                      : 'Post Creativity'}
-              </span>
-            </button>
-          </div>
+                return;
+              }
+              if (dropsFilter === 'all') {
+                setPostMenuOpen((prev) => !prev);
+              } else if (dropsFilter === 'memes') {
+                setMemeModalOpen(true);
+              } else if (dropsFilter === 'shots') {
+                setShotModalOpen(true);
+              } else if (dropsFilter === 'creativity') {
+                setMicModalOpen(true);
+              }
+            }}
+            className="group w-12 h-12 md:w-auto md:min-w-12 md:px-0 [@media(hover:hover)]:hover:px-4 rounded-full bg-[#18181B] hover:bg-[#27272A] text-white shadow-[0_8px_24px_rgba(24,24,27,0.22)] flex items-center justify-center transition-transform active:scale-95 cursor-pointer"
+          >
+            <Plus className="h-5 w-5 shrink-0 text-white" />
+            <span className="hidden md:inline-block overflow-hidden whitespace-nowrap max-w-0 opacity-0 ml-0 text-xs font-semibold transition-all duration-200 ease-out [@media(hover:hover)]:group-hover:max-w-[150px] [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:group-hover:ml-2">
+              {mainTab === 'pulse'
+                ? pulseFilter === 'qotd'
+                  ? 'Suggest Question'
+                  : pulseFilter === 'battles'
+                    ? 'Suggest Battle'
+                    : 'Suggest'
+                : dropsFilter === 'memes'
+                  ? 'Post Meme'
+                  : dropsFilter === 'shots'
+                    ? 'Post Shot'
+                    : dropsFilter === 'creativity'
+                      ? 'Post Creativity'
+                      : 'Post Drop'}
+            </span>
+          </button>
         </div>
-      )}
+      </div>
 
       {/* Post Meme Modal */}
       <Modal

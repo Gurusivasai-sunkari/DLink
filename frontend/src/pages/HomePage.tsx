@@ -1,7 +1,7 @@
 import { contentPhase } from '../services/navigationState';
 import { PostRemovalItem } from '../components/PostRemovalItem';
 import type { ForYouHighlight } from '../types';
-import React, { startTransition, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { startTransition, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { MessageSquareText, Plus, VenetianMask } from 'lucide-react';
 import type {
@@ -126,7 +126,6 @@ export const HomePage: React.FC<HomePageProps> = ({
 }) => {
   const [internalFilter, setInternalFilter] = useState<FeedFilter>(activeFilter ?? 'for_you');
   const [uiFilter, setUiFilter] = useState<FeedFilter>(activeFilter ?? 'for_you');
-  const [isIndicatorReady, setIsIndicatorReady] = useState(false);
   const feedFilter = activeFilter ?? internalFilter;
   const lastActiveFilterRef = useRef<FeedFilter | undefined>(activeFilter);
   const pendingTapRef = useRef<FeedFilter | null>(null);
@@ -181,54 +180,9 @@ export const HomePage: React.FC<HomePageProps> = ({
 
   const phase = contentPhase(visiblePosts.length > 0, isLoading, Boolean(loadError));
   const prefersReducedMotion = useReducedMotion();
-  const tablistRef = useRef<HTMLDivElement | null>(null);
-  const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
-  const [tabMetrics, setTabMetrics] = useState<Record<string, { x: number; width: number }>>({});
-
-  useLayoutEffect(() => {
-    const listEl = tablistRef.current;
-    if (!listEl) return;
-
-    let rafId = 0;
-    let readyRafId = 0;
-    const measureAllTabs = () => {
-      cancelAnimationFrame(rafId);
-      rafId = requestAnimationFrame(() => {
-        const next: Record<string, { x: number; width: number }> = {};
-        for (const tab of FEED_FILTERS) {
-          const el = tabRefs.current[tab.id];
-          if (el) {
-            next[tab.id] = { x: el.offsetLeft, width: el.offsetWidth };
-          }
-        }
-        setTabMetrics(next);
-        if (!isIndicatorReady) {
-          readyRafId = requestAnimationFrame(() => setIsIndicatorReady(true));
-        }
-      });
-    };
-
-    measureAllTabs();
-    if (typeof ResizeObserver === 'undefined') {
-      return () => {
-        cancelAnimationFrame(rafId);
-        cancelAnimationFrame(readyRafId);
-      };
-    }
-    const observer = new ResizeObserver(measureAllTabs);
-    observer.observe(listEl);
-    return () => {
-      cancelAnimationFrame(rafId);
-      cancelAnimationFrame(readyRafId);
-      observer.disconnect();
-    };
-  }, []);
-
-  const activeBox = tabMetrics[uiFilter];
-  const isConfessionsActive = uiFilter === 'confessions';
 
   const feedListContent = useMemo(() => (
-    <div className="mx-2 sm:mx-0 space-y-2.5">
+    <div style={{ contain: 'layout paint' }} className="mx-2 sm:mx-0 space-y-2.5">
       <AnimatePresence key={feedFilter} initial={false} custom={removingPostIds}>
       {phase === 'error' ? (
         <div className="rounded-2xl border border-[#E2E8F0] bg-white p-8 text-center">
@@ -380,48 +334,18 @@ export const HomePage: React.FC<HomePageProps> = ({
           isNavVisible ? 'translate-y-0' : '-translate-y-14'
         )}
       >
-        <div className="relative flex w-full justify-center">
+        <div className="relative flex w-full justify-center" style={{ contain: 'layout paint' }}>
           <div
-            ref={tablistRef}
             role="tablist"
             aria-label="Home feed filters"
-            className="relative flex w-full sm:w-auto items-center justify-between gap-1 rounded-full border border-black/[0.08] bg-[#F5F3EE] p-1"
+            className="relative flex w-full sm:w-auto items-center justify-between gap-1 rounded-full border border-black/[0.08] bg-[#F5F3EE] p-1 will-change-transform"
           >
-            <span
-              aria-hidden="true"
-              data-animate={isIndicatorReady && !prefersReducedMotion ? 'true' : 'false'}
-              style={{
-                width: activeBox ? `${activeBox.width}px` : '0px',
-                transform: activeBox
-                  ? `translate3d(${activeBox.x}px, 0, 0)`
-                  : 'translate3d(0, 0, 0)',
-                opacity: activeBox ? 1 : 0,
-                backgroundColor: isConfessionsActive ? '#FF3E6C' : '#20211F',
-                boxShadow: isConfessionsActive
-                  ? '0 8px 24px -4px rgba(255, 62, 108, 0.55)'
-                  : '0 1px 2px rgba(0, 0, 0, 0.08)',
-              }}
-              className="pointer-events-none absolute top-1 bottom-1 left-0 overflow-hidden rounded-full will-change-[transform,width] data-[animate=true]:transition-[transform,width,background-color,box-shadow] data-[animate=true]:duration-[180ms] data-[animate=true]:ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none"
-            >
-              <span
-                className={cn(
-                  'absolute inset-0 rounded-full transition-opacity duration-[180ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none',
-                  isConfessionsActive ? 'opacity-100' : 'opacity-0'
-                )}
-                style={{
-                  background: 'linear-gradient(135deg, #FF3E6C 0%, #FF758F 100%)',
-                }}
-              />
-            </span>
             {FEED_FILTERS.map((tab) => {
               const active = uiFilter === tab.id;
               const isConfessionsTab = tab.id === 'confessions';
               return (
                 <button
                   key={tab.id}
-                  ref={(el) => {
-                    tabRefs.current[tab.id] = el;
-                  }}
                   role="tab"
                   type="button"
                   aria-selected={active}
@@ -429,8 +353,8 @@ export const HomePage: React.FC<HomePageProps> = ({
                     if (tab.id !== uiFilter) {
                       pendingTapRef.current = tab.id;
                       setUiFilter(tab.id);
-                      setInternalFilter(tab.id);
                       startTransition(() => {
+                        setInternalFilter(tab.id);
                         onFilterChange?.(tab.id);
                       });
                     }
@@ -444,12 +368,36 @@ export const HomePage: React.FC<HomePageProps> = ({
                     }
                   }}
                   className={cn(
-                    'relative z-10 flex-auto sm:flex-initial text-center rounded-full px-2.5 sm:px-4 py-1.5 text-[11.5px] sm:text-[13px] font-semibold transition-colors duration-[180ms] cursor-pointer whitespace-nowrap motion-reduce:transition-none',
+                    'relative z-10 flex-auto sm:flex-initial text-center rounded-full px-2.5 sm:px-4 py-1.5 text-[11.5px] sm:text-[13px] font-semibold transition-colors cursor-pointer whitespace-nowrap motion-reduce:transition-none',
                     active
                       ? 'text-white'
                       : 'text-[#52525B] hover:text-[#18181B]'
                   )}
                 >
+                  {active && (
+                    <motion.span
+                      layoutId="home-feed-segment"
+                      transition={
+                        prefersReducedMotion
+                          ? { duration: 0 }
+                          : { type: 'spring', stiffness: 460, damping: 34 }
+                      }
+                      style={
+                        isConfessionsTab
+                          ? {
+                              background:
+                                'linear-gradient(135deg, #FF3E6C 0%, #FF758F 100%)',
+                              boxShadow:
+                                '0 8px 24px -4px rgba(255, 62, 108, 0.55)',
+                            }
+                          : undefined
+                      }
+                      className={cn(
+                        'absolute inset-0 -z-10 rounded-full will-change-transform',
+                        !isConfessionsTab && 'bg-[#20211F] shadow-xs'
+                      )}
+                    />
+                  )}
                   <span>{tab.label}</span>
                 </button>
               );
