@@ -1,0 +1,939 @@
+"""Bounded, thread-safe TTL caches for high-traffic read-path metadata.
+
+All keys are scoped by a short hash of the SQLAlchemy bind URL so isolated test
+databases never share entries. Never caches serialized user-specific post lists
+or private content across accounts.
+"""
+from __future__ import annotations
+
+import hashlib
+import random
+import threading
+import time
+from collections import OrderedDict
+from typing import Any, Callable
+
+from sqlalchemy.orm import Session
+
+_DEFAULT_MAX_USERS = 2048
+_DEFAULT_MAX_BINDS = 16
+
+
+_bind_key_cache: dict[str, str] = {}
+_bind_key_lock = threading.Lock()
+
+
+def bind_cache_key(db: Session) -> str:
+    bind = db.get_bind()
+    raw_url = str(bind.url)
+    # Ephemeral in-memory SQLite engines share the same URL string across isolated
+    # test databases; include engine identity so tests never share cached fragments.
+    if ":memory:" in raw_url or raw_url.rstrip("/") == "sqlite:":
+        return f"mem:{id(bind):x}"
+    cached = _bind_key_cache.get(raw_url)
+    if cached is not None:
+        return cached
+    digest = hashlib.sha256(raw_url.encode("utf-8")).hexdigest()[:16]
+    with _bind_key_lock:
+        if len(_bind_key_cache) >= 64:
+            _bind_key_cache.clear()
+        _bind_key_cache[raw_url] = digest
+    return digest
+
+
+class _BoundedTTLCache:
+    def __init__(self, *, max_entries: int, ttl_seconds: float) -> None:
+        self._max_entries = max_entries
+        self._ttl_seconds = ttl_seconds
+        self._lock = threading.Lock()
+        self._data: OrderedDict[Any, tuple[float, Any]] = OrderedDict()
+
+    def get(self, key: Any) -> Any:
+        now = time.monotonic()
+        with self._lock:
+            entry = self._data.get(key)
+            if entry is None:
+                return None
+            ts, value = entry
+            if (now - ts) >= self._ttl_seconds:
+                self._data.pop(key, None)
+                return None
+            self._data.move_to_end(key)
+            return value
+
+    def set(self, key: Any, value: Any) -> None:
+        now = time.monotonic()
+        with self._lock:
+            self._data[key] = (now, value)
+            self._data.move_to_end(key)
+            while len(self._data) > self._max_entries:
+                self._data.popitem(last=False)
+
+    def delete(self, key: Any) -> None:
+        with self._lock:
+            self._data.pop(key, None)
+
+    def delete_where(self, predicate: Any) -> None:
+        with self._lock:
+            for k in [k for k in self._data if predicate(k)]:
+                self._data.pop(k, None)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._data.clear()
+
+
+_topic_affinity_cache = _BoundedTTLCache(max_entries=_DEFAULT_MAX_USERS, ttl_seconds=30.0)
+_joined_communities_cache = _BoundedTTLCache(max_entries=_DEFAULT_MAX_USERS, ttl_seconds=20.0)
+_global_highlights_cache = _BoundedTTLCache(max_entries=_DEFAULT_MAX_BINDS, ttl_seconds=15.0)
+_public_community_ids_cache = _BoundedTTLCache(max_entries=_DEFAULT_MAX_BINDS, ttl_seconds=30.0)
+_global_for_you_pool_cache = _BoundedTTLCache(max_entries=_DEFAULT_MAX_BINDS, ttl_seconds=10.0)
+
+# Single-flight + stale-while-revalidate + exact engagement delta ledger for the
+# global For You candidate pool. Eliminates correlated thundering-herd stampedes
+# while preserving exact V1 self-excluded engagement totals across mutations and
+# multiple workers (when Redis is enabled).
+_POOL_FRESH_TTL_BASE = 10.0
+_POOL_JITTER_RANGE = 1.5
+_POOL_SWR_GRACE_SECONDS = 15.0
+_POOL_DELTA_TTL_SECONDS = 60
+_pool_sf_lock = threading.Lock()
+# bind_key -> (fresh_until, swr_until, generation, value)
+_pool_entries: dict[str, tuple[float, float, int, Any]] = {}
+_pool_local_gens: dict[str, int] = {}
+_pool_snap_gens: dict[str, int] = {}
+# bind_key -> {generation -> {(kind, post_id): delta}}
+_pool_local_deltas: dict[str, dict[str, int]] = {}
+_pool_delta_gens: dict[str, int] = {}
+_pool_refreshing: set[str] = set()
+_pool_stats: dict[str, int] = {"hits": 0, "swrServed": 0, "misses": 0, "regenerations": 0, "deltasApplied": 0}
+
+
+def _get_redis_safe():
+    try:
+        from app.integrations.redis_client import get_redis_client
+        return get_redis_client()
+    except Exception:
+        return None
+
+
+def _redis_prefix() -> str:
+    try:
+        from app.core.config import get_settings
+        return get_settings().effective_redis_prefix
+    except Exception:
+        return "dlink:local"
+
+
+def _redis_gen_key(bkey: str) -> str:
+    return f"{_redis_prefix()}:fyg:{bkey}"
+
+
+def _redis_snap_key(bkey: str) -> str:
+    """Separate snapshot epoch key for delta isolation so routine TTL refreshes
+    on Worker 1 NEVER invalidate Worker 2 (fixes 2-worker ping-pong loop)."""
+    return f"{_redis_prefix()}:fys:{bkey}"
+
+
+def _redis_delta_key(bkey: str, gen: int) -> str:
+    return f"{_redis_prefix()}:fyd:{bkey}:{gen}"
+
+
+def _redis_lock_key(bkey: str) -> str:
+    return f"{_redis_prefix()}:fyl:{bkey}"
+
+
+def _read_remote_gen(bkey: str) -> int | None:
+    rc = _get_redis_safe()
+    if rc is None:
+        return None
+    try:
+        raw = rc.get(_redis_gen_key(bkey))
+        return int(raw) if raw is not None else 0
+    except Exception:
+        return None
+
+
+_REDIS_LOCK_RELEASE_LUA = (
+    "if redis.call('get', KEYS[1]) == ARGV[1] then "
+    "return redis.call('del', KEYS[1]) else return 0 end"
+)
+
+
+def _release_redis_lock(rc, lock_key: str, lock_token: str) -> None:
+    """Release a Redis lock ONLY if we still own it (prevents deleting another worker's lock)."""
+    try:
+        rc.eval(_REDIS_LOCK_RELEASE_LUA, 1, lock_key, lock_token)
+    except Exception:
+        # Fallback for minimal mock/fake clients without Lua eval support.
+        try:
+            current = rc.get(lock_key)
+            if isinstance(current, bytes):
+                current = current.decode("utf-8", errors="ignore")
+            if current == lock_token:
+                rc.delete(lock_key)
+        except Exception:
+            pass
+
+
+def _bump_gen(bkey: str | None = None) -> None:
+    with _pool_sf_lock:
+        keys = [bkey] if bkey is not None else list(_pool_entries.keys() | _pool_local_gens.keys())
+        for k in keys:
+            new_gen = _pool_local_gens.get(k, 0) + 1
+            _pool_local_gens[k] = new_gen
+            _pool_entries.pop(k, None)
+            _pool_local_deltas.pop(k, None)
+            _pool_delta_gens[k] = new_gen
+    rc = _get_redis_safe()
+    if rc is not None:
+        try:
+            for k in (keys or []):
+                rc.incr(_redis_gen_key(k))
+        except Exception:
+            pass
+
+
+def get_cached_topic_affinities(db: Session, user_id: str) -> dict[str, float] | None:
+    return _topic_affinity_cache.get((bind_cache_key(db), user_id))
+
+
+def set_cached_topic_affinities(db: Session, user_id: str, value: dict[str, float]) -> None:
+    _topic_affinity_cache.set((bind_cache_key(db), user_id), value)
+
+
+def invalidate_user_topic_affinities(user_id: str | None = None) -> None:
+    if user_id is None:
+        _topic_affinity_cache.clear()
+    else:
+        _topic_affinity_cache.delete_where(lambda k: k[1] == user_id)
+
+
+def get_cached_joined_communities(db: Session, user_id: str) -> tuple[list[str], list[str]] | None:
+    return _joined_communities_cache.get((bind_cache_key(db), user_id))
+
+
+def set_cached_joined_communities(
+    db: Session, user_id: str, joined_ids: list[str], interest_tags: list[str]
+) -> None:
+    _joined_communities_cache.set((bind_cache_key(db), user_id), (joined_ids, interest_tags))
+
+
+def invalidate_user_joined_communities(user_id: str | None = None) -> None:
+    if user_id is None:
+        _joined_communities_cache.clear()
+    else:
+        _joined_communities_cache.delete_where(lambda k: k[1] == user_id)
+
+
+def get_cached_global_highlights(db: Session) -> list[dict[str, Any]] | None:
+    return _global_highlights_cache.get(bind_cache_key(db))
+
+
+def set_cached_global_highlights(db: Session, rows: list[dict[str, Any]]) -> None:
+    _global_highlights_cache.set(bind_cache_key(db), rows)
+
+
+def invalidate_global_highlights() -> None:
+    _global_highlights_cache.clear()
+
+
+def get_cached_public_community_ids(db: Session) -> frozenset[str] | None:
+    return _public_community_ids_cache.get(bind_cache_key(db))
+
+
+def set_cached_public_community_ids(db: Session, ids: frozenset[str]) -> None:
+    _public_community_ids_cache.set(bind_cache_key(db), ids)
+
+
+def invalidate_public_community_ids() -> None:
+    _public_community_ids_cache.clear()
+
+
+def get_cached_global_for_you_pool(
+    db: Session,
+) -> tuple[list[dict[str, Any]], dict[str, int], dict[str, int], dict[str, int]] | None:
+    return _global_for_you_pool_cache.get(bind_cache_key(db))
+
+
+def set_cached_global_for_you_pool(
+    db: Session,
+    candidates: list[dict[str, Any]],
+    react_map: dict[str, int],
+    comm_map: dict[str, int],
+    book_map: dict[str, int],
+) -> None:
+    _global_for_you_pool_cache.set(
+        bind_cache_key(db),
+        (candidates, react_map, comm_map, book_map),
+    )
+
+
+def invalidate_global_for_you_pool(db: Session | None = None) -> None:
+    _global_for_you_pool_cache.clear()
+    _bump_gen(bind_cache_key(db) if db is not None else None)
+
+
+def record_pool_engagement_delta(
+    db: Session,
+    post_id: str,
+    kind: str,
+    delta: int,
+) -> None:
+    """Record an exact engagement count mutation against the active pool snapshot.
+
+    ``kind`` is one of: ``"r"`` (reaction), ``"c"`` (published comment), ``"b"`` (bookmark).
+    This ensures ``cached_total + delta - live_own`` produces exact V1 self-excluded
+    totals even while the global For You candidate pool is cached.
+    """
+    if not delta or kind not in ("r", "c", "b") or not post_id:
+        return
+    bkey = bind_cache_key(db)
+    field = f"{kind}:{post_id}"
+    with _pool_sf_lock:
+        entry = _pool_entries.get(bkey)
+        gen = entry[2] if entry is not None else _pool_local_gens.get(bkey, 0)
+        # Record against the active snapshot epoch so deltas align with _read_deltas_for_gen.
+        snap_gen = _pool_snap_gens.get(bkey, gen)
+        bucket = _pool_local_deltas.setdefault(bkey, {})
+        if _pool_delta_gens.get(bkey) != snap_gen:
+            bucket.clear()
+            _pool_delta_gens[bkey] = snap_gen
+        new_val = bucket.get(field, 0) + int(delta)
+        if new_val == 0:
+            bucket.pop(field, None)
+        else:
+            bucket[field] = new_val
+    rc = _get_redis_safe()
+    if rc is not None:
+        try:
+            raw_snap = rc.get(_redis_snap_key(bkey))
+            eff_gen = int(raw_snap) if raw_snap is not None else snap_gen
+            dkey = _redis_delta_key(bkey, eff_gen)
+            rc.hincrby(dkey, field, int(delta))
+            rc.expire(dkey, _POOL_DELTA_TTL_SECONDS)
+        except Exception:
+            pass
+
+
+def _read_deltas_for_gen(bkey: str, gen: int) -> dict[str, int]:
+    merged: dict[str, int] = {}
+    rc = _get_redis_safe()
+    if rc is not None:
+        try:
+            raw_map = rc.hgetall(_redis_delta_key(bkey, gen))
+            if raw_map:
+                for k, v in raw_map.items():
+                    ks = k.decode("utf-8") if isinstance(k, bytes) else str(k)
+                    iv = int(v)
+                    if iv:
+                        merged[ks] = iv
+                return merged
+        except Exception:
+            pass
+    with _pool_sf_lock:
+        if _pool_delta_gens.get(bkey) == gen:
+            merged.update(_pool_local_deltas.get(bkey, {}))
+    return merged
+
+
+def get_global_for_you_pool_stats() -> dict[str, int]:
+    with _pool_sf_lock:
+        return dict(_pool_stats)
+
+
+def reset_global_for_you_pool_stats() -> None:
+    with _pool_sf_lock:
+        for k in _pool_stats:
+            _pool_stats[k] = 0
+
+
+def get_or_load_global_for_you_pool_with_deltas(
+    db: Session,
+    loader: Callable[[], tuple[list[dict[str, Any]], dict[str, int], dict[str, int], dict[str, int]]],
+) -> tuple[list[dict[str, Any]], dict[str, int], dict[str, int], dict[str, int], dict[str, int]]:
+    """Return global For You candidate pool + exact engagement deltas since snapshot.
+
+    Coordinates across threads (process-local lock) and across workers (Redis
+    generation key + optional NX lock) while always degrading safely to local
+    single-flight when Redis is disabled or unavailable.
+    """
+    bkey = bind_cache_key(db)
+    now = time.monotonic()
+    remote_gen = _read_remote_gen(bkey)
+    should_refresh = False
+    stale_val: Any = None
+    stale_gen = 0
+    return_deltas_gen: int | None = None
+    return_val: Any = None
+    stat_key: str | None = None
+
+    with _pool_sf_lock:
+        entry = _pool_entries.get(bkey)
+        if entry is not None:
+            fresh_until, swr_until, entry_gen, val = entry
+            gen_mismatch = remote_gen is not None and remote_gen != entry_gen
+            if not gen_mismatch and now < fresh_until:
+                _pool_stats["hits"] += 1
+                return_val = val
+                return_deltas_gen = _pool_snap_gens.get(bkey, entry_gen)
+                stat_key = "hits"
+            elif not gen_mismatch and now < swr_until:
+                if bkey in _pool_refreshing:
+                    _pool_stats["swrServed"] += 1
+                    return_val = val
+                    return_deltas_gen = _pool_snap_gens.get(bkey, entry_gen)
+                    stat_key = "swrServed"
+                else:
+                    _pool_refreshing.add(bkey)
+                    should_refresh = True
+                    stale_val = val
+                    stale_gen = _pool_snap_gens.get(bkey, entry_gen)
+            else:
+                if bkey in _pool_refreshing and not gen_mismatch:
+                    stale_val = None
+                else:
+                    _pool_refreshing.add(bkey)
+                    should_refresh = True
+        else:
+            _pool_refreshing.add(bkey)
+            should_refresh = True
+            _pool_stats["misses"] += 1
+
+    if return_val is not None:
+        deltas = _read_deltas_for_gen(bkey, return_deltas_gen) if (return_deltas_gen is not None and return_deltas_gen >= 0) else {}
+        if deltas:
+            with _pool_sf_lock:
+                _pool_stats["deltasApplied"] += 1
+        return (*return_val, deltas)
+
+    if not should_refresh:
+        # Cold cache currently being populated by another thread: bounded short wait.
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            time.sleep(0.01)
+            found_val = None
+            found_gen = 0
+            with _pool_sf_lock:
+                entry = _pool_entries.get(bkey)
+                if entry is not None:
+                    _pool_stats["hits"] += 1
+                    found_gen = entry[2]
+                    found_val = entry[3]
+            if found_val is not None:
+                return (*found_val, _read_deltas_for_gen(bkey, found_gen))
+        return (*loader(), {})
+
+    rc = _get_redis_safe()
+    lock_acquired = False
+    lock_token = ""
+    lock_key = _redis_lock_key(bkey)
+    if rc is not None:
+        try:
+            import uuid as _uuid
+            lock_token = _uuid.uuid4().hex
+            lock_acquired = bool(rc.set(lock_key, lock_token, nx=True, ex=10))
+        except Exception:
+            lock_acquired = False
+            lock_token = ""
+        if not lock_acquired and stale_val is not None:
+            # Another worker is actively regenerating; serve stale + deltas without DB stampede.
+            with _pool_sf_lock:
+                _pool_refreshing.discard(bkey)
+                _pool_stats["swrServed"] += 1
+            return (*stale_val, _read_deltas_for_gen(bkey, stale_gen))
+
+    try:
+        # Read the invalidation generation (only bumped by real mutations: create/delete/archive)
+        # so routine TTL refresh on Worker 1 NEVER triggers a ping-pong invalidation on Worker 2.
+        # Advance snapshot delta epoch separately so old deltas are never double-counted.
+        inval_gen = _read_remote_gen(bkey)
+        if inval_gen is None:
+            with _pool_sf_lock:
+                inval_gen = _pool_local_gens.get(bkey, 0) + 1
+                _pool_local_gens[bkey] = inval_gen
+        snap_gen = inval_gen
+        if rc is not None:
+            try:
+                snap_gen = int(rc.incr(_redis_snap_key(bkey)))
+            except Exception:
+                pass
+        # Clear local delta bucket for the new snapshot epoch BEFORE loader() runs
+        # so mutations arriving during loader() accumulate cleanly against snap_gen.
+        with _pool_sf_lock:
+            _pool_local_deltas[bkey] = {}
+            _pool_delta_gens[bkey] = snap_gen
+
+        fresh_val = loader()
+        ttl = _POOL_FRESH_TTL_BASE + random.uniform(-1.0, _POOL_JITTER_RANGE)
+        ts = time.monotonic()
+        with _pool_sf_lock:
+            if len(_pool_entries) >= _DEFAULT_MAX_BINDS:
+                _pool_entries.clear()
+            _pool_entries[bkey] = (ts + ttl, ts + ttl + _POOL_SWR_GRACE_SECONDS, inval_gen, fresh_val)
+            _pool_local_gens[bkey] = inval_gen
+            _pool_snap_gens[bkey] = snap_gen
+            _pool_stats["regenerations"] += 1
+        return (*fresh_val, _read_deltas_for_gen(bkey, snap_gen))
+    except Exception:
+        if stale_val is not None:
+            with _pool_sf_lock:
+                _pool_stats["swrServed"] += 1
+            return (*stale_val, _read_deltas_for_gen(bkey, stale_gen))
+        raise
+    finally:
+        if lock_acquired and rc is not None and lock_token:
+            _release_redis_lock(rc, lock_key, lock_token)
+        with _pool_sf_lock:
+            _pool_refreshing.discard(bkey)
+
+
+def get_or_load_global_for_you_pool(
+    db: Session,
+    loader: Callable[[], tuple[list[dict[str, Any]], dict[str, int], dict[str, int], dict[str, int]]],
+) -> tuple[list[dict[str, Any]], dict[str, int], dict[str, int], dict[str, int]]:
+    """Backward-compatible wrapper returning (candidates, react, comm, book)."""
+    cands, rmap, cmap, bmap, _deltas = get_or_load_global_for_you_pool_with_deltas(db, loader)
+    return cands, rmap, cmap, bmap
+
+
+# ---------------------------------------------------------------------------
+# Bounded, scoped-revision viewer-neutral PUBLIC fragment caches (PERF-08B)
+# ---------------------------------------------------------------------------
+# Safety guarantees:
+# - NEVER caches viewer-specific fields (isOwnPost, bookmarked, myReaction,
+#   votedOptionId, isOwnComment, likedByMe, permissions, or signed/private URLs).
+# - NEVER stores author identity in public `author` dict for anonymous posts/comments.
+# - ALWAYS paired with a LIVE SQL visibility/authorization check on every read.
+# - Per-key randomized TTL jitter assigned on write eliminates synchronized
+#   expiration waves across concurrent users.
+# - Bounded stale-while-revalidate (SWR) with single-flight per-key ownership
+#   prevents refresh stampedes when a fresh TTL expires (never used for
+#   invalidated/edited/deleted/archived content).
+# - Scoped per-post/comment revisions in Redis hashes (`HMGET` / `HINCRBY`)
+#   ensure editing or commenting on ONE post NEVER invalidates unrelated posts.
+# - Global epoch bump is reserved exclusively for broad changes (e.g. avatar,
+#   display name, or community metadata edits).
+
+_POST_FRAGMENT_MAX = 2048
+_POST_FRAGMENT_TTL_BASE = 15.0
+_POST_FRAGMENT_JITTER = 3.0
+_POST_FRAGMENT_SWR_GRACE = 10.0
+
+_COMMENT_FRAGMENT_MAX = 2048
+_COMMENT_FRAGMENT_TTL_BASE = 20.0
+_COMMENT_FRAGMENT_JITTER = 4.0
+_COMMENT_FRAGMENT_SWR_GRACE = 12.0
+
+_FRAGMENT_REV_TTL_SECONDS = 3600
+_LOCAL_REV_MAX = 4096
+
+_frag_lock = threading.Lock()
+# (bkey, post_id) -> (fresh_until, swr_until, epoch, rev, value)
+_post_fragments: OrderedDict[tuple[str, str], tuple[float, float, int, int, dict[str, Any]]] = OrderedDict()
+_post_local_epoch: dict[str, int] = {}
+_post_local_revs: dict[str, OrderedDict[str, int]] = {}
+_post_refreshing: set[tuple[str, str]] = set()
+
+_comment_fragments: OrderedDict[
+    tuple[str, str],
+    tuple[float, float, int, int, tuple[Any, dict[str, int], dict[str, int]]],
+] = OrderedDict()
+_comment_local_epoch: dict[str, int] = {}
+_comment_local_revs: dict[str, OrderedDict[str, int]] = {}
+_comment_refreshing: set[tuple[str, str]] = set()
+
+_frag_stats: dict[str, int] = {
+    "postHits": 0,
+    "postSwrServed": 0,
+    "postMisses": 0,
+    "postExpirations": 0,
+    "postRefreshStarts": 0,
+    "postRefreshDroppedStale": 0,
+    "postInvalidations": 0,
+    "postScopedInvalidations": 0,
+    "postGlobalInvalidations": 0,
+    "commentHits": 0,
+    "commentSwrServed": 0,
+    "commentMisses": 0,
+    "commentExpirations": 0,
+    "commentRefreshStarts": 0,
+    "commentRefreshDroppedStale": 0,
+    "commentInvalidations": 0,
+    "commentScopedInvalidations": 0,
+    "commentGlobalInvalidations": 0,
+    "redisCalls": 0,
+}
+
+
+def _redis_post_epoch_key(bkey: str) -> str:
+    return f"{_redis_prefix()}:pfe:{bkey}"
+
+
+def _redis_comment_epoch_key(bkey: str) -> str:
+    return f"{_redis_prefix()}:cfe:{bkey}"
+
+
+def _redis_post_rev_key(bkey: str) -> str:
+    return f"{_redis_prefix()}:pfv:{bkey}"
+
+
+def _redis_comment_rev_key(bkey: str) -> str:
+    return f"{_redis_prefix()}:cfv:{bkey}"
+
+
+def _bump_local_rev_locked(store: dict[str, OrderedDict[str, int]], bkey: str, post_id: str) -> int:
+    bucket = store.setdefault(bkey, OrderedDict())
+    nxt = bucket.get(post_id, 0) + 1
+    bucket[post_id] = nxt
+    bucket.move_to_end(post_id)
+    while len(bucket) > _LOCAL_REV_MAX:
+        bucket.popitem(last=False)
+    return nxt
+
+
+def _read_epoch_and_revs(
+    bkey: str,
+    post_ids: list[str],
+    *,
+    is_comment: bool,
+) -> tuple[int, dict[str, int]]:
+    """Read (global_epoch, {post_id: rev}) in a single Redis pipeline when enabled."""
+    rc = _get_redis_safe()
+    if rc is not None and post_ids:
+        ekey = _redis_comment_epoch_key(bkey) if is_comment else _redis_post_epoch_key(bkey)
+        rkey = _redis_comment_rev_key(bkey) if is_comment else _redis_post_rev_key(bkey)
+        try:
+            # 1 round trip via pipeline: GET epoch + HMGET scoped post revisions.
+            if hasattr(rc, "pipeline"):
+                pipe = rc.pipeline(transaction=False)
+                pipe.get(ekey)
+                pipe.hmget(rkey, post_ids)
+                ep_raw, rev_raws = pipe.execute()
+                with _frag_lock:
+                    _frag_stats["redisCalls"] += 1
+                ep = int(ep_raw) if ep_raw is not None else 0
+                revs = {
+                    pid: (int(rv) if rv is not None else 0)
+                    for pid, rv in zip(post_ids, rev_raws or ())
+                }
+                return ep, revs
+            # Fallback for minimal fake Redis clients in unit tests implementing mget only.
+            vals = rc.mget(_redis_post_epoch_key(bkey), _redis_comment_epoch_key(bkey))
+            with _frag_lock:
+                _frag_stats["redisCalls"] += 1
+            if vals and len(vals) == 2:
+                ep_val = vals[1] if is_comment else vals[0]
+                ep = int(ep_val) if ep_val is not None else 0
+                return ep, {pid: 0 for pid in post_ids}
+        except Exception:
+            pass
+    with _frag_lock:
+        epoch_map = _comment_local_epoch if is_comment else _post_local_epoch
+        rev_map = _comment_local_revs if is_comment else _post_local_revs
+        bucket = rev_map.get(bkey)
+        ep = epoch_map.get(bkey, 0)
+        revs = {pid: (bucket.get(pid, 0) if bucket else 0) for pid in post_ids}
+        return ep, revs
+
+
+def _get_fragments_generic(
+    db: Session,
+    post_ids: list[str],
+    *,
+    is_comment: bool,
+    epoch: int | None = None,
+) -> tuple[dict[str, Any], int, dict[str, int]]:
+    """Return (hits, active_epoch, active_revs) with jittered TTL + single-flight SWR."""
+    if not post_ids:
+        return {}, 0, {}
+    bkey = bind_cache_key(db)
+    if epoch is None:
+        eff_epoch, revs = _read_epoch_and_revs(bkey, post_ids, is_comment=is_comment)
+    else:
+        eff_epoch = epoch
+        with _frag_lock:
+            rev_map = _comment_local_revs if is_comment else _post_local_revs
+            bucket = rev_map.get(bkey)
+            revs = {pid: (bucket.get(pid, 0) if bucket else 0) for pid in post_ids}
+    now = time.monotonic()
+    hits: dict[str, Any] = {}
+    miss_count = 0
+    swr_count = 0
+    exp_count = 0
+    refresh_starts = 0
+    prefix = "comment" if is_comment else "post"
+    with _frag_lock:
+        store = _comment_fragments if is_comment else _post_fragments
+        refreshing = _comment_refreshing if is_comment else _post_refreshing
+        for pid in post_ids:
+            k = (bkey, pid)
+            cur_rev = revs.get(pid, 0)
+            entry = store.get(k)
+            if entry is not None:
+                fresh_until, swr_until, entry_epoch, entry_rev, val = entry
+                if entry_epoch != eff_epoch or entry_rev != cur_rev:
+                    # Explicitly invalidated (edit/delete/comment/etc): hard miss!
+                    store.pop(k, None)
+                    refreshing.discard(k)
+                    miss_count += 1
+                    continue
+                if now < fresh_until:
+                    store.move_to_end(k)
+                    hits[pid] = val
+                    continue
+                if now < swr_until:
+                    # Safe TTL expiration inside SWR window: if another caller is
+                    # already refreshing, serve stale immediately (zero DB stampede!).
+                    if k in refreshing:
+                        store.move_to_end(k)
+                        hits[pid] = val
+                        swr_count += 1
+                        continue
+                    # Otherwise claim single-flight refresh ownership for this key.
+                    refreshing.add(k)
+                    refresh_starts += 1
+                    exp_count += 1
+                    miss_count += 1
+                    continue
+                store.pop(k, None)
+                exp_count += 1
+            miss_count += 1
+        _frag_stats[f"{prefix}Hits"] += len(hits) - swr_count
+        _frag_stats[f"{prefix}SwrServed"] += swr_count
+        _frag_stats[f"{prefix}Misses"] += miss_count
+        _frag_stats[f"{prefix}Expirations"] += exp_count
+        _frag_stats[f"{prefix}RefreshStarts"] += refresh_starts
+    return hits, eff_epoch, revs
+
+
+def _set_fragments_generic(
+    db: Session,
+    fragments: dict[str, Any],
+    *,
+    is_comment: bool,
+    epoch: int | None = None,
+    revs: dict[str, int] | None = None,
+) -> None:
+    if not fragments:
+        return
+    bkey = bind_cache_key(db)
+    ttl_base = _COMMENT_FRAGMENT_TTL_BASE if is_comment else _POST_FRAGMENT_TTL_BASE
+    jitter = _COMMENT_FRAGMENT_JITTER if is_comment else _POST_FRAGMENT_JITTER
+    swr_grace = _COMMENT_FRAGMENT_SWR_GRACE if is_comment else _POST_FRAGMENT_SWR_GRACE
+    max_entries = _COMMENT_FRAGMENT_MAX if is_comment else _POST_FRAGMENT_MAX
+    prefix = "comment" if is_comment else "post"
+
+    if epoch is None or revs is None:
+        eff_epoch, cur_revs = _read_epoch_and_revs(bkey, list(fragments.keys()), is_comment=is_comment)
+        if epoch is not None:
+            eff_epoch = epoch
+        if revs is not None:
+            cur_revs = revs
+    else:
+        eff_epoch = epoch
+        cur_revs = revs
+
+    now = time.monotonic()
+    dropped = 0
+    with _frag_lock:
+        store = _comment_fragments if is_comment else _post_fragments
+        epoch_map = _comment_local_epoch if is_comment else _post_local_epoch
+        rev_map = _comment_local_revs if is_comment else _post_local_revs
+        refreshing = _comment_refreshing if is_comment else _post_refreshing
+        local_ep = epoch_map.get(bkey, 0)
+        local_revs = rev_map.get(bkey)
+        for pid, val in fragments.items():
+            k = (bkey, pid)
+            refreshing.discard(k)
+            write_rev = cur_revs.get(pid, 0)
+            # Stale-write guard: never publish if a newer invalidation happened during load.
+            if local_ep > eff_epoch or (local_revs is not None and local_revs.get(pid, 0) > write_rev):
+                dropped += 1
+                continue
+            ttl = ttl_base + random.uniform(-jitter, jitter)
+            fresh_until = now + ttl
+            store[k] = (fresh_until, fresh_until + swr_grace, eff_epoch, write_rev, val)
+            store.move_to_end(k)
+        while len(store) > max_entries:
+            store.popitem(last=False)
+        if dropped:
+            _frag_stats[f"{prefix}RefreshDroppedStale"] += dropped
+
+
+def release_fragment_refresh(db: Session, post_ids: list[str], *, is_comment: bool) -> None:
+    """Exception-safe release of single-flight refresh ownership for missed keys."""
+    if not post_ids:
+        return
+    bkey = bind_cache_key(db)
+    with _frag_lock:
+        refreshing = _comment_refreshing if is_comment else _post_refreshing
+        for pid in post_ids:
+            refreshing.discard((bkey, pid))
+
+
+def get_cached_post_fragments(
+    db: Session,
+    post_ids: list[str],
+    *,
+    epoch: int | None = None,
+) -> tuple[dict[str, dict[str, Any]], int]:
+    """Return ({post_id: viewer_neutral_fragment}, active_epoch) for cache hits."""
+    hits, eff_epoch, _revs = _get_fragments_generic(db, post_ids, is_comment=False, epoch=epoch)
+    return hits, eff_epoch
+
+
+def set_cached_post_fragments(
+    db: Session,
+    fragments: dict[str, dict[str, Any]],
+    *,
+    epoch: int | None = None,
+    revs: dict[str, int] | None = None,
+) -> None:
+    _set_fragments_generic(db, fragments, is_comment=False, epoch=epoch, revs=revs)
+
+
+def invalidate_post_fragments(post_id: str | None = None, db: Session | None = None) -> None:
+    """Scoped per-post invalidation via Redis hash revision; global epoch only when post_id is None."""
+    bkey = bind_cache_key(db) if db is not None else None
+    with _frag_lock:
+        _frag_stats["postInvalidations"] += 1
+        if post_id is not None:
+            _frag_stats["postScopedInvalidations"] += 1
+            target_bkeys = [bkey] if bkey is not None else list({k[0] for k in _post_fragments} | set(_post_local_revs))
+            for bk in target_bkeys:
+                k = (bk, post_id)
+                _post_fragments.pop(k, None)
+                _post_refreshing.discard(k)
+                _bump_local_rev_locked(_post_local_revs, bk, post_id)
+        else:
+            _frag_stats["postGlobalInvalidations"] += 1
+            if bkey is not None:
+                for k in [k for k in _post_fragments if k[0] == bkey]:
+                    _post_fragments.pop(k, None)
+                for k in [k for k in _post_refreshing if k[0] == bkey]:
+                    _post_refreshing.discard(k)
+                _post_local_epoch[bkey] = _post_local_epoch.get(bkey, 0) + 1
+            else:
+                _post_fragments.clear()
+                _post_refreshing.clear()
+                for ek in list(_post_local_epoch):
+                    _post_local_epoch[ek] += 1
+    rc = _get_redis_safe()
+    if rc is not None:
+        try:
+            keys = [bkey] if bkey is not None else list(_post_local_epoch.keys() | _pool_local_gens.keys())
+            if post_id is not None:
+                for k in keys:
+                    if hasattr(rc, "hincrby"):
+                        rkey = _redis_post_rev_key(k)
+                        rc.hincrby(rkey, post_id, 1)
+                        if hasattr(rc, "expire"):
+                            rc.expire(rkey, _FRAGMENT_REV_TTL_SECONDS)
+            else:
+                for k in keys:
+                    rc.incr(_redis_post_epoch_key(k))
+            with _frag_lock:
+                _frag_stats["redisCalls"] += 1
+        except Exception:
+            pass
+
+
+def get_cached_comment_fragments(
+    db: Session,
+    post_ids: list[str],
+    *,
+    epoch: int | None = None,
+) -> tuple[dict[str, tuple[list[Any], dict[str, int], dict[str, int]]], int]:
+    """Return ({post_id: (previews, like_counts, counts_dict)}, active_epoch)."""
+    hits, eff_epoch, _revs = _get_fragments_generic(db, post_ids, is_comment=True, epoch=epoch)
+    return hits, eff_epoch
+
+
+def set_cached_comment_fragments(
+    db: Session,
+    fragments: dict[str, tuple[list[Any], dict[str, int], dict[str, int]]],
+    *,
+    epoch: int | None = None,
+    revs: dict[str, int] | None = None,
+) -> None:
+    _set_fragments_generic(db, fragments, is_comment=True, epoch=epoch, revs=revs)
+
+
+def invalidate_comment_fragments(post_id: str | None = None, db: Session | None = None) -> None:
+    """Scoped per-post comment invalidation via Redis hash revision; global epoch only when post_id is None."""
+    bkey = bind_cache_key(db) if db is not None else None
+    with _frag_lock:
+        _frag_stats["commentInvalidations"] += 1
+        if post_id is not None:
+            _frag_stats["commentScopedInvalidations"] += 1
+            target_bkeys = [bkey] if bkey is not None else list({k[0] for k in _comment_fragments} | set(_comment_local_revs))
+            for bk in target_bkeys:
+                k = (bk, post_id)
+                _comment_fragments.pop(k, None)
+                _comment_refreshing.discard(k)
+                _bump_local_rev_locked(_comment_local_revs, bk, post_id)
+        else:
+            _frag_stats["commentGlobalInvalidations"] += 1
+            if bkey is not None:
+                for k in [k for k in _comment_fragments if k[0] == bkey]:
+                    _comment_fragments.pop(k, None)
+                for k in [k for k in _comment_refreshing if k[0] == bkey]:
+                    _comment_refreshing.discard(k)
+                _comment_local_epoch[bkey] = _comment_local_epoch.get(bkey, 0) + 1
+            else:
+                _comment_fragments.clear()
+                _comment_refreshing.clear()
+                for ek in list(_comment_local_epoch):
+                    _comment_local_epoch[ek] += 1
+    rc = _get_redis_safe()
+    if rc is not None:
+        try:
+            keys = [bkey] if bkey is not None else list(_comment_local_epoch.keys() | _pool_local_gens.keys())
+            if post_id is not None:
+                for k in keys:
+                    if hasattr(rc, "hincrby"):
+                        rkey = _redis_comment_rev_key(k)
+                        rc.hincrby(rkey, post_id, 1)
+                        if hasattr(rc, "expire"):
+                            rc.expire(rkey, _FRAGMENT_REV_TTL_SECONDS)
+            else:
+                for k in keys:
+                    rc.incr(_redis_comment_epoch_key(k))
+            with _frag_lock:
+                _frag_stats["redisCalls"] += 1
+        except Exception:
+            pass
+
+
+def invalidate_all_content_fragments(db: Session | None = None) -> None:
+    """Invalidate all post and comment fragments (e.g. profile/avatar/community updates)."""
+    invalidate_post_fragments(post_id=None, db=db)
+    invalidate_comment_fragments(post_id=None, db=db)
+
+
+def get_fragment_cache_stats() -> dict[str, int]:
+    with _frag_lock:
+        return {
+            **_frag_stats,
+            "postEntries": len(_post_fragments),
+            "postMaxEntries": _POST_FRAGMENT_MAX,
+            "postRefreshing": len(_post_refreshing),
+            "commentEntries": len(_comment_fragments),
+            "commentMaxEntries": _COMMENT_FRAGMENT_MAX,
+            "commentRefreshing": len(_comment_refreshing),
+        }
+
+
+def clear_fragment_caches() -> None:
+    with _frag_lock:
+        _post_fragments.clear()
+        _comment_fragments.clear()
+        _post_local_epoch.clear()
+        _comment_local_epoch.clear()
+        _post_local_revs.clear()
+        _comment_local_revs.clear()
+        _post_refreshing.clear()
+        _comment_refreshing.clear()
+        for k in _frag_stats:
+            _frag_stats[k] = 0

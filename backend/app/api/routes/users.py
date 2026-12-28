@@ -164,6 +164,11 @@ def update_profile(
     from app.api.routes.auth import _serialize_self_user
 
     db.commit()
+    try:
+        from app.services.feed_cache import invalidate_all_content_fragments
+        invalidate_all_content_fragments(db)
+    except Exception:
+        pass
     emit_realtime_sync(
         "user:profile_updated",
         {
@@ -185,35 +190,44 @@ def get_my_profile_stats(
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    post_counts = (
-        db.query(
-            func.count(Post.id),
-            func.coalesce(func.sum(case((Post.isArchived.is_(True), 1), else_=0)), 0),
-        )
-        .filter(
+    from sqlalchemy import select as _select
+
+    my_posts_sq = (
+        _select(func.count(Post.id))
+        .where(
             Post.authorId == auth.user_id,
             Post.moderationStatus != ModerationStatus.REMOVED,
         )
-        .first()
+        .scalar_subquery()
     )
-    my_posts_count = int(post_counts[0] or 0) if post_counts else 0
-    archived_count = int(post_counts[1] or 0) if post_counts else 0
-    saved_count = (
-        db.query(func.count(Bookmark.id))
+    archived_sq = (
+        _select(func.count(Post.id))
+        .where(
+            Post.authorId == auth.user_id,
+            Post.moderationStatus != ModerationStatus.REMOVED,
+            Post.isArchived.is_(True),
+        )
+        .scalar_subquery()
+    )
+    saved_sq = (
+        _select(func.count(Bookmark.id))
         .join(Post, Bookmark.postId == Post.id)
-        .filter(
+        .where(
             Bookmark.userId == auth.user_id,
             Post.moderationStatus == ModerationStatus.PUBLISHED,
             Post.isArchived.is_(False),
         )
-        .scalar()
-        or 0
+        .scalar_subquery()
     )
+    row = db.execute(_select(my_posts_sq, archived_sq, saved_sq)).first()
+    my_posts_count = int(row[0] or 0) if row else 0
+    archived_count = int(row[1] or 0) if row else 0
+    saved_count = int(row[2] or 0) if row else 0
     return {
         "stats": {
-            "myPostsCount": int(my_posts_count),
-            "archivedCount": int(archived_count),
-            "savedCount": int(saved_count),
+            "myPostsCount": my_posts_count,
+            "archivedCount": archived_count,
+            "savedCount": saved_count,
         }
     }
 
@@ -235,18 +249,20 @@ def list_my_profile_posts(
     from app.services.media_attachments import load_attachments_map
 
     offset = (page - 1) * limit
+    base_q = db.query(Post).filter(
+        Post.authorId == auth.user_id,
+        Post.moderationStatus != ModerationStatus.REMOVED,
+    )
+    total = int(base_q.with_entities(func.count(Post.id)).scalar() or 0)
     rows = (
-        db.query(Post)
-        .filter(
-            Post.authorId == auth.user_id,
-            Post.moderationStatus != ModerationStatus.REMOVED,
-        )
-        .options(*_post_batch_load_options())
+        base_q.options(*_post_batch_load_options())
         .order_by(Post.createdAt.desc(), Post.id.desc())
         .offset(offset)
-        .limit(limit)
+        .limit(limit + 1)
         .all()
     )
+    has_more = len(rows) > limit
+    rows = rows[:limit]
     post_ids = [p.id for p in rows]
     post_att_map = load_attachments_map(db, "post", post_ids)
     reactions_by_post = _load_reactions_for_posts(db, post_ids)
@@ -272,6 +288,9 @@ def list_my_profile_posts(
             for p in rows
         ],
         "page": page,
+        "limit": limit,
+        "total": total,
+        "hasMore": has_more,
     }
 
 
@@ -427,22 +446,36 @@ def mark_all_notifications_read(
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    affected_ids = [
-        row[0]
-        for row in db.query(Notification.id)
-        .filter(
-            Notification.userId == auth.user_id,
-            Notification.read.is_(False),
-        )
-        .all()
-    ]
-    for i in range(0, len(affected_ids), _NOTIFICATION_BATCH_SIZE):
-        chunk = affected_ids[i : i + _NOTIFICATION_BATCH_SIZE]
-        db.query(Notification).filter(
-            Notification.id.in_(chunk),
-            Notification.userId == auth.user_id,
-        ).update({"read": True}, synchronize_session=False)
-    db.commit()
+    """Set-based single-round-trip mark-all-read on PostgreSQL (with SQLite compatibility)."""
+    bind = db.get_bind()
+    if bind is not None and bind.dialect.name == "postgresql":
+        from sqlalchemy import text as _text
+        rows = db.execute(
+            _text(
+                'UPDATE "Notification" SET read = true '
+                'WHERE "userId" = :uid AND read = false RETURNING id'
+            ),
+            {"uid": auth.user_id},
+        ).fetchall()
+        affected_ids = [r[0] for r in rows]
+        db.commit()
+    else:
+        affected_ids = [
+            row[0]
+            for row in db.query(Notification.id)
+            .filter(
+                Notification.userId == auth.user_id,
+                Notification.read.is_(False),
+            )
+            .all()
+        ]
+        for i in range(0, len(affected_ids), _NOTIFICATION_BATCH_SIZE):
+            chunk = affected_ids[i : i + _NOTIFICATION_BATCH_SIZE]
+            db.query(Notification).filter(
+                Notification.id.in_(chunk),
+                Notification.userId == auth.user_id,
+            ).update({"read": True}, synchronize_session=False)
+        db.commit()
     _emit_user_notification_sync(auth.user_id, "notification:read", affected_ids, bulk=True)
     return {"ok": True, "notificationIds": affected_ids}
 
@@ -472,19 +505,30 @@ def clear_all_notifications(
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    deleted_ids = [
-        row[0]
-        for row in db.query(Notification.id)
-        .filter(Notification.userId == auth.user_id)
-        .all()
-    ]
-    for i in range(0, len(deleted_ids), _NOTIFICATION_BATCH_SIZE):
-        chunk = deleted_ids[i : i + _NOTIFICATION_BATCH_SIZE]
-        db.query(Notification).filter(
-            Notification.id.in_(chunk),
-            Notification.userId == auth.user_id,
-        ).delete(synchronize_session=False)
-    db.commit()
+    """Set-based single-round-trip clear-all on PostgreSQL (with SQLite compatibility)."""
+    bind = db.get_bind()
+    if bind is not None and bind.dialect.name == "postgresql":
+        from sqlalchemy import text as _text
+        rows = db.execute(
+            _text('DELETE FROM "Notification" WHERE "userId" = :uid RETURNING id'),
+            {"uid": auth.user_id},
+        ).fetchall()
+        deleted_ids = [r[0] for r in rows]
+        db.commit()
+    else:
+        deleted_ids = [
+            row[0]
+            for row in db.query(Notification.id)
+            .filter(Notification.userId == auth.user_id)
+            .all()
+        ]
+        for i in range(0, len(deleted_ids), _NOTIFICATION_BATCH_SIZE):
+            chunk = deleted_ids[i : i + _NOTIFICATION_BATCH_SIZE]
+            db.query(Notification).filter(
+                Notification.id.in_(chunk),
+                Notification.userId == auth.user_id,
+            ).delete(synchronize_session=False)
+        db.commit()
     _emit_user_notification_sync(auth.user_id, "notification:deleted", deleted_ids, bulk=True)
     return {"ok": True, "notificationIds": deleted_ids}
 
@@ -700,7 +744,14 @@ def search_public_students(
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    query = db.query(User).filter(
+    query = db.query(
+        User.id,
+        User.displayName,
+        User.handle,
+        User.department,
+        User.year,
+        User.avatarId,
+    ).filter(
         User.discoverable.is_(True),
         User.isSuspended.is_(False),
         User.onboardingCompleted.is_(True),

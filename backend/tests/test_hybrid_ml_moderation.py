@@ -333,11 +333,12 @@ def test_admin_approve_and_remove_strike_persist_and_track_author_history(db_ses
     assert bad_log.reviewedAt is not None
     assert bad_post.moderationStatus == ModerationStatus.REMOVED
 
-    # Author received removal notification with snippet
+    # Author received removal notification with snippet + Pink Slip #1 (finalized policy)
     author_notifs = db_session.query(Notification).filter(Notification.userId == student.id).all()
-    assert len(author_notifs) == 1
-    assert author_notifs[0].category == "moderation_removed"
-    assert "abusive post needing removal" in author_notifs[0].body
+    assert len(author_notifs) == 2
+    assert any("Pink Slip #1" in n.title for n in author_notifs)
+    removal_notif = next(n for n in author_notifs if n.category == "moderation_removed")
+    assert "abusive post needing removal" in removal_notif.body
 
     # Audit log entries persisted with finalLabel / adminDecision / reviewedBy / reviewedAt
     audits = db_session.query(AuditLog).all()

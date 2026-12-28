@@ -8,7 +8,8 @@ param(
     [string]$AuthorizedResourceGroup,
     [string]$BicepPath,
     [switch]$AllowExisting,
-    [switch]$SecureSessionConfirmed
+    [switch]$SecureSessionConfirmed,
+    [switch]$UseSitecontainers
 )
 . "$PSScriptRoot/common.ps1"
 $token = $null
@@ -18,8 +19,9 @@ $parameters=$null; $credentials=$null; $secretMap=$null; $existing=$null; $state
 try {
     $validated=Test-LocalConfiguration $ParametersPath $SettingsPath
     $p=$validated.Parameters
+    $templateFile = if ($UseSitecontainers) { 'appservice-sitecontainers.bicep' } else { 'appservice.bicep' }
     if (-not $Execute) {
-        [pscustomobject]@{ Mode='Offline validation only'; ResourceGroup=$p.resourceGroup; WebApp=$p.webAppName; Image=$p.image }
+        [pscustomobject]@{ Mode='Offline validation only'; Template=$templateFile; ResourceGroup=$p.resourceGroup; WebApp=$p.webAppName; Image=$p.image }
         return
     }
     Assert-Condition ($AuthorizedSubscriptionId -eq $p.subscriptionId -and $AuthorizedEnvironment -ceq $p.environmentId -and $AuthorizedResourceGroup -ceq $p.resourceGroup) 'Explicit authorized subscription/environment/resource group does not match parameters.'
@@ -34,11 +36,18 @@ try {
         Assert-Condition ($null -ne (Get-Command bicep -ErrorAction SilentlyContinue)) 'Existing standalone Bicep compiler required; no tools will be downloaded.'
     }
     try {
-        $compiled=& $compilerToUse build (Join-Path $PSScriptRoot 'appservice.bicep') --stdout --no-restore 2>$null
+        $compiled=& $compilerToUse build (Join-Path $PSScriptRoot $templateFile) --stdout --no-restore 2>$null
         if ($LASTEXITCODE -ne 0) { throw 'Native compiler failure.' }
         $template=($compiled -join "`n") | ConvertFrom-Json
     } catch { throw 'Bicep compilation failed; deployment not submitted. Diagnostics suppressed.' }
-    Assert-CompiledTemplate $template
+    if ($UseSitecontainers) {
+        $scTypes = @($template.resources | ForEach-Object { $_.type })
+        Assert-Condition ($scTypes.Count -eq 4 -and (@($scTypes | Where-Object { $_ -eq 'Microsoft.Web/sites/sitecontainers' })).Count -eq 2) 'Sitecontainers template must define 4 resources including main and redis sidecars.'
+        Assert-Condition ($template.variables.enforcedSettings.REDIS_URL -match '127\.0\.0\.1:6379') 'Sitecontainers REDIS_URL must bind to localhost 127.0.0.1:6379.'
+        Assert-Condition ($template.parameters.healthCheckPath.allowedValues.Count -eq 1 -and $template.parameters.healthCheckPath.allowedValues[0] -eq '/api/health/live') 'Sitecontainers healthCheckPath must be locked to /api/health/live.'
+    } else {
+        Assert-CompiledTemplate $template
+    }
     $target=Test-OnlineTarget $p -AllowExisting:$AllowExisting
     $credentials = Invoke-AzJson @('account','get-access-token','--subscription',$p.subscriptionId,'--resource','https://management.azure.com/')
     Assert-Condition ($credentials.subscription -eq $p.subscriptionId -and $credentials.tenant -eq $p.tenantId) 'ARM token target mismatch.'

@@ -92,6 +92,14 @@ def _extract_rate_limit_key(request: Request, *, prefer_user: bool) -> str:
         if auth_header.lower().startswith("bearer "):
             token = auth_header[7:].strip()
             if token:
+                cached_jwt = getattr(request.state, "_validated_jwt", None)
+                if (
+                    isinstance(cached_jwt, tuple)
+                    and len(cached_jwt) == 2
+                    and cached_jwt[0] == token
+                    and getattr(cached_jwt[1], "user_id", None)
+                ):
+                    return f"user:{cached_jwt[1].user_id}"
                 try:
                     payload = decode_auth_token(token)
                     return f"user:{payload.user_id}"

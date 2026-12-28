@@ -71,7 +71,7 @@ def process_image_variants(
 
         feed_img.thumbnail((1080, 1080))
         feed_buf = io.BytesIO()
-        feed_img.save(feed_buf, format="WEBP", quality=84)
+        feed_img.save(feed_buf, format="WEBP", quality=84, method=4)
 
         thumb_img = feed_img.copy()
         feed_img.close()
@@ -79,7 +79,7 @@ def process_image_variants(
 
         thumb_img.thumbnail((320, 320))
         thumb_buf = io.BytesIO()
-        thumb_img.save(thumb_buf, format="WEBP", quality=80)
+        thumb_img.save(thumb_buf, format="WEBP", quality=80, method=4)
         thumb_img.close()
         thumb_img = None
     finally:

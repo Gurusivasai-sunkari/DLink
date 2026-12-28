@@ -32,10 +32,19 @@ def _decode_and_load_user(
 ) -> AuthPayload:
     if creds is None or not creds.credentials:
         raise _unauthorized("Authentication required")
-    try:
-        token_payload = decode_auth_token(creds.credentials)
-    except jwt.PyJWTError:
-        raise _unauthorized("Invalid or expired session token")
+    cached_jwt = getattr(request.state, "_validated_jwt", None)
+    if (
+        isinstance(cached_jwt, tuple)
+        and len(cached_jwt) == 2
+        and cached_jwt[0] == creds.credentials
+        and isinstance(cached_jwt[1], AuthPayload)
+    ):
+        token_payload = cached_jwt[1]
+    else:
+        try:
+            token_payload = decode_auth_token(creds.credentials)
+        except jwt.PyJWTError:
+            raise _unauthorized("Invalid or expired session token")
 
     if token_payload.session_id:
         row = (

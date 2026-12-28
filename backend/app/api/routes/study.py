@@ -8,10 +8,11 @@ from sqlalchemy.orm import Session, joinedload, selectinload
 from app.database.session import get_db
 from app.integrations.realtime.socketio_server import emit_realtime_sync
 from app.middleware.rate_limit import content_write_rate_limiter, report_rate_limiter
-from app.models import DoubtAnswer, Report, StudyDoubt, StudyNote, UserRole
+from app.models import DoubtAnswer, Report, StudyDoubt, StudyNote, User, UserRole
 from app.moderation.pipeline import moderation_pipeline
 from app.security.jwt import AuthPayload
 from app.security.rbac import get_current_user
+from app.services.feed_cache import invalidate_global_highlights
 from app.services.media_attachments import (
     MAX_ATTACHMENTS_PER_ITEM,
     attach_media_assets,
@@ -150,18 +151,44 @@ def create_doubt(
         db.flush()
         attach_media_assets(db, claimed_assets, target_type="study_doubt", target_id=doubt.id)
     db.commit()
+    invalidate_global_highlights()
     serialized_attachments = [serialize_media_asset(a) for a in claimed_assets]
+    author_obj = None
+    if not doubt.isAnonymous:
+        author = db.query(User.id, User.displayName, User.avatarId, User.department, User.year).filter(User.id == auth.user_id).first()
+        if author is not None:
+            author_obj = {
+                "id": author.id,
+                "displayName": author.displayName,
+                "avatarId": author.avatarId,
+                "department": author.department,
+                "year": author.year,
+            }
+    doubt_payload = {
+        "id": doubt.id,
+        "subject": doubt.subject,
+        "department": doubt.department,
+        "semester": doubt.semester,
+        "category": doubt.category,
+        "title": doubt.title,
+        "details": doubt.details,
+        "isAnonymous": doubt.isAnonymous,
+        "isOwnDoubt": False,
+        "solved": doubt.solved,
+        "attachments": serialized_attachments,
+        "createdAt": doubt.createdAt.isoformat(),
+        "author": author_obj,
+        "answers": [],
+    }
     emit_realtime_sync(
         "study:doubt_created",
-        {"id": doubt.id, "title": doubt.title, "solved": doubt.solved},
+        {"id": doubt.id, "title": doubt.title, "solved": doubt.solved, "doubt": doubt_payload},
         rooms=["campus:global"],
     )
     return {
         "doubt": {
-            "id": doubt.id,
-            "title": doubt.title,
-            "solved": doubt.solved,
-            "attachments": serialized_attachments,
+            **doubt_payload,
+            "isOwnDoubt": True,
         }
     }
 
@@ -196,18 +223,44 @@ def add_doubt_answer(
         db.flush()
         attach_media_assets(db, claimed_assets, target_type="doubt_answer", target_id=ans.id)
     db.commit()
+    invalidate_global_highlights()
     serialized_attachments = [serialize_media_asset(a) for a in claimed_assets]
+    author_obj = None
+    if not ans.isAnonymous:
+        author = db.query(User.id, User.displayName, User.avatarId, User.department, User.year).filter(User.id == auth.user_id).first()
+        if author is not None:
+            author_obj = {
+                "id": author.id,
+                "displayName": author.displayName,
+                "avatarId": author.avatarId,
+                "department": author.department,
+                "year": author.year,
+            }
+    answer_payload = {
+        "id": ans.id,
+        "isAnonymous": ans.isAnonymous,
+        "isOwnAnswer": False,
+        "content": ans.content,
+        "upvotes": ans.upvotes,
+        "isAccepted": ans.isAccepted,
+        "attachments": serialized_attachments,
+        "createdAt": ans.createdAt.isoformat(),
+        "author": author_obj,
+    }
     emit_realtime_sync(
         "study:doubt_updated",
-        {"doubtId": doubt_id, "answerId": ans.id},
+        {
+            "action": "answer_created",
+            "doubtId": doubt_id,
+            "answerId": ans.id,
+            "answer": answer_payload,
+        },
         rooms=["campus:global"],
     )
     return {
         "answer": {
-            "id": ans.id,
-            "upvotes": ans.upvotes,
-            "isAccepted": ans.isAccepted,
-            "attachments": serialized_attachments,
+            **answer_payload,
+            "isOwnAnswer": True,
         }
     }
 
@@ -219,21 +272,34 @@ def upvote_doubt_answer(
     _auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    ans = (
+    updated = (
         db.query(DoubtAnswer)
         .filter(DoubtAnswer.id == answer_id, DoubtAnswer.doubtId == doubt_id)
-        .first()
+        .update({DoubtAnswer.upvotes: DoubtAnswer.upvotes + 1}, synchronize_session=False)
     )
-    if ans is None:
+    if updated == 0:
+        db.rollback()
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Answer not found.")
-    ans.upvotes += 1
     db.commit()
+    new_upvotes = int(
+        db.query(DoubtAnswer.upvotes)
+        .filter(DoubtAnswer.id == answer_id, DoubtAnswer.doubtId == doubt_id)
+        .scalar()
+        or 0
+    )
+    # Release pooled DB connection before campus-wide realtime broadcast.
+    db.close()
     emit_realtime_sync(
         "study:doubt_updated",
-        {"doubtId": doubt_id, "answerId": ans.id, "upvotes": ans.upvotes},
+        {
+            "action": "answer_upvoted",
+            "doubtId": doubt_id,
+            "answerId": answer_id,
+            "upvotes": new_upvotes,
+        },
         rooms=["campus:global"],
     )
-    return {"answer": {"id": ans.id, "upvotes": ans.upvotes}}
+    return {"answer": {"id": answer_id, "upvotes": new_upvotes}}
 
 
 @router.post("/doubts/{doubt_id}/answers/{answer_id}/accept")
@@ -265,7 +331,13 @@ def accept_doubt_answer(
     db.commit()
     emit_realtime_sync(
         "study:doubt_updated",
-        {"doubtId": doubt_id, "answerId": ans.id, "isAccepted": True, "solved": True},
+        {
+            "action": "answer_accepted",
+            "doubtId": doubt_id,
+            "answerId": ans.id,
+            "isAccepted": True,
+            "solved": True,
+        },
         rooms=["campus:global"],
     )
     return {"answer": {"id": ans.id, "isAccepted": ans.isAccepted}, "solved": True}
@@ -294,7 +366,7 @@ def toggle_doubt_solved(
     db.commit()
     emit_realtime_sync(
         "study:doubt_updated",
-        {"doubtId": doubt.id, "solved": doubt.solved},
+        {"action": "solved_toggled", "doubtId": doubt.id, "solved": doubt.solved},
         rooms=["campus:global"],
     )
     return {"id": doubt.id, "solved": doubt.solved}
@@ -317,6 +389,12 @@ def delete_doubt(
         )
     db.delete(doubt)
     db.commit()
+    invalidate_global_highlights()
+    emit_realtime_sync(
+        "study:doubt_updated",
+        {"action": "doubt_deleted", "doubtId": doubt_id},
+        rooms=["campus:global"],
+    )
     return {"ok": True}
 
 
@@ -342,6 +420,12 @@ def delete_doubt_answer(
         )
     db.delete(ans)
     db.commit()
+    invalidate_global_highlights()
+    emit_realtime_sync(
+        "study:doubt_updated",
+        {"action": "answer_deleted", "doubtId": doubt_id, "answerId": answer_id},
+        rooms=["campus:global"],
+    )
     return {"ok": True}
 
 
@@ -406,19 +490,31 @@ def create_note(
         db.flush()
         attach_media_assets(db, claimed_assets, target_type="study_note", target_id=note.id)
     db.commit()
+    invalidate_global_highlights()
+    uploader_name = (
+        db.query(User.displayName).filter(User.id == auth.user_id).scalar() or "Student"
+    )
+    note_payload = {
+        "id": note.id,
+        "title": note.title,
+        "subject": note.subject,
+        "department": note.department,
+        "semester": note.semester,
+        "description": note.description,
+        "fileType": note.fileType,
+        "fileUrl": note.fileUrl,
+        "attachments": serialized_attachments,
+        "previewText": note.previewText,
+        "downloads": note.downloads,
+        "authorName": uploader_name,
+        "createdAt": note.createdAt.isoformat(),
+    }
     emit_realtime_sync(
         "study:note_created",
-        {"id": note.id, "title": note.title},
+        {"id": note.id, "title": note.title, "note": note_payload},
         rooms=["campus:global"],
     )
-    return {
-        "note": {
-            "id": note.id,
-            "title": note.title,
-            "fileUrl": note.fileUrl,
-            "attachments": serialized_attachments,
-        }
-    }
+    return {"note": note_payload}
 
 
 @router.post("/notes/{note_id}/download")
@@ -427,12 +523,17 @@ def download_note(
     _auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    note = db.query(StudyNote).filter(StudyNote.id == note_id).first()
-    if note is None:
+    updated = (
+        db.query(StudyNote)
+        .filter(StudyNote.id == note_id)
+        .update({StudyNote.downloads: StudyNote.downloads + 1}, synchronize_session=False)
+    )
+    if updated == 0:
+        db.rollback()
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Note not found.")
-    note.downloads += 1
     db.commit()
-    return {"downloads": note.downloads, "fileUrl": note.fileUrl}
+    row = db.query(StudyNote.downloads, StudyNote.fileUrl).filter(StudyNote.id == note_id).first()
+    return {"downloads": int(row[0] or 0), "fileUrl": row[1] if row else None}
 
 
 @router.post("/notes/{note_id}/report", status_code=status.HTTP_201_CREATED, dependencies=[Depends(report_rate_limiter)])

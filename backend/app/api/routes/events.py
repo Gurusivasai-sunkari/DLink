@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy import case, func
+from sqlalchemy.orm import Session
 
 from app.database.session import get_db
 from app.models import CampusEvent, EventInterest, EventReminder, UserRole
@@ -28,17 +29,38 @@ class UpdateEventRequest(BaseModel):
     category: str | None = Field(default=None, min_length=1, max_length=50)
 
 
+def _load_event_stats(
+    db: Session, event_ids: list[str], user_id: str
+) -> tuple[dict[str, tuple[int, bool]], set[str]]:
+    if not event_ids:
+        return {}, set()
+    interest_rows = (
+        db.query(
+            EventInterest.eventId,
+            func.count(EventInterest.id),
+            func.max(case((EventInterest.userId == user_id, 1), else_=0)),
+        )
+        .filter(EventInterest.eventId.in_(event_ids))
+        .group_by(EventInterest.eventId)
+        .all()
+    )
+    interest_map = {eid: (int(cnt), bool(mine)) for eid, cnt, mine in interest_rows}
+    reminder_ids = {
+        row[0]
+        for row in db.query(EventReminder.eventId)
+        .filter(EventReminder.eventId.in_(event_ids), EventReminder.userId == user_id)
+        .all()
+    }
+    return interest_map, reminder_ids
+
+
 @router.get("")
 def list_events(
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    rows = (
-        db.query(CampusEvent)
-        .options(selectinload(CampusEvent.interests), selectinload(CampusEvent.reminders))
-        .order_by(CampusEvent.date.asc())
-        .all()
-    )
+    rows = db.query(CampusEvent).order_by(CampusEvent.date.asc()).all()
+    interest_map, reminder_ids = _load_event_stats(db, [ev.id for ev in rows], auth.user_id)
     return {
         "events": [
             {
@@ -50,9 +72,9 @@ def list_events(
                 "venue": ev.venue,
                 "category": ev.category,
                 "organizer": ev.organizer,
-                "interestedCount": len(ev.interests),
-                "interested": any(i.userId == auth.user_id for i in ev.interests),
-                "reminderSet": any(r.userId == auth.user_id for r in ev.reminders),
+                "interestedCount": interest_map.get(ev.id, (0, False))[0],
+                "interested": interest_map.get(ev.id, (0, False))[1],
+                "reminderSet": ev.id in reminder_ids,
             }
             for ev in rows
         ]
@@ -65,14 +87,11 @@ def get_event(
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    ev = (
-        db.query(CampusEvent)
-        .filter(CampusEvent.id == event_id)
-        .options(selectinload(CampusEvent.interests), selectinload(CampusEvent.reminders))
-        .first()
-    )
+    ev = db.query(CampusEvent).filter(CampusEvent.id == event_id).first()
     if ev is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Event not found.")
+    interest_map, reminder_ids = _load_event_stats(db, [ev.id], auth.user_id)
+    cnt, mine = interest_map.get(ev.id, (0, False))
 
     return {
         "event": {
@@ -84,9 +103,9 @@ def get_event(
             "venue": ev.venue,
             "category": ev.category,
             "organizer": ev.organizer,
-            "interestedCount": len(ev.interests),
-            "interested": any(i.userId == auth.user_id for i in ev.interests),
-            "reminderSet": any(r.userId == auth.user_id for r in ev.reminders),
+            "interestedCount": cnt,
+            "interested": mine,
+            "reminderSet": ev.id in reminder_ids,
         }
     }
 

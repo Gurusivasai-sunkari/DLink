@@ -525,7 +525,12 @@ def admin_overview(db: Session = Depends(get_db)):
     "/students",
     dependencies=[Depends(require_roles(*ADMIN_ROLES))],
 )
-def list_students(q: str = Query(default="", max_length=100), db: Session = Depends(get_db)):
+def list_students(
+    q: str = Query(default="", max_length=100),
+    page: int = Query(default=1, ge=1),
+    pageSize: int = Query(default=50, ge=1, le=100),
+    db: Session = Depends(get_db),
+):
     query = db.query(User)
     term = q.strip()
     if term:
@@ -533,12 +538,15 @@ def list_students(q: str = Query(default="", max_length=100), db: Session = Depe
         query = query.filter(
             or_(
                 User.displayName.ilike(like, escape="\\"),
+                User.handle.ilike(like, escape="\\"),
                 User.email.ilike(like, escape="\\"),
                 User.collegeEmail.ilike(like, escape="\\"),
                 User.registrationNumber.ilike(like, escape="\\"),
             )
         )
-    rows = query.order_by(User.createdAt.desc()).limit(50).all()
+    total = int(query.with_entities(func.count(User.id)).scalar() or 0)
+    offset = (page - 1) * pageSize
+    rows = query.order_by(User.createdAt.desc(), User.id.asc()).offset(offset).limit(pageSize).all()
     return {
         "students": [
             {
@@ -556,7 +564,11 @@ def list_students(q: str = Query(default="", max_length=100), db: Session = Depe
                 "isSuspended": u.isSuspended,
             }
             for u in rows
-        ]
+        ],
+        "total": total,
+        "page": page,
+        "pageSize": pageSize,
+        "hasMore": offset + len(rows) < total,
     }
 
 
@@ -1351,10 +1363,28 @@ def decide_ml_moderation_log(
 
     now = datetime.now(timezone.utc)
     clean_reason = clean_text(body.reason or "", max_length=500)
-    log.adminDecision = body.decision
-    log.finalLabel = 0 if body.decision == "approved" else 1
-    log.reviewedBy = auth.user_id
-    log.reviewedAt = now
+    # Atomic conditional transition so two concurrent admins cannot both resolve
+    # the same pending moderation log entry or emit duplicate audit/notifications.
+    updated_count = (
+        db.query(ModerationLog)
+        .filter(ModerationLog.id == log_id, ModerationLog.adminDecision == "pending")
+        .update(
+            {
+                ModerationLog.adminDecision: body.decision,
+                ModerationLog.finalLabel: 0 if body.decision == "approved" else 1,
+                ModerationLog.reviewedBy: auth.user_id,
+                ModerationLog.reviewedAt: now,
+            },
+            synchronize_session="fetch",
+        )
+    )
+    if updated_count == 0:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This moderation log entry has already been reviewed.",
+        )
+    db.refresh(log)
 
     cleanup_ids: list[str] = []
     content_removed = False
@@ -1363,6 +1393,11 @@ def decide_ml_moderation_log(
     deleted_comment: Comment | None = None
     approved_post: Post | None = None
     approved_comment: Comment | None = None
+    issued_slip: PinkSlip | None = None
+    slip_notifs: list[Notification] = []
+    escalated_to_super_admin = False
+    slip_duplicate_skipped = False
+    was_published_comment_removed = False
 
     if body.decision == "approved":
         if log.contentType == "post":
@@ -1392,6 +1427,7 @@ def decide_ml_moderation_log(
         elif log.contentType == "comment":
             comment = db.query(Comment).filter(Comment.id == log.contentId).first()
             if comment is not None and comment.moderationStatus != ModerationStatus.REMOVED:
+                was_published_comment_removed = comment.moderationStatus == ModerationStatus.PUBLISHED
                 comment.moderationStatus = ModerationStatus.REMOVED
                 content_removed = True
                 deleted_comment = comment
@@ -1400,6 +1436,31 @@ def decide_ml_moderation_log(
                         db, target_type="comment", target_id=comment.id
                     )
                 )
+
+        # Finalized owner policy: Remove + Strike uses the single authoritative
+        # Pink Slip workflow (1 -> #1, 2 -> #2, 3 -> #3 + Super Admin escalation,
+        # NEVER auto-suspend). Duplicate report + ML flag on the same content
+        # share incidentKey and therefore cannot issue double penalties.
+        eff_target_type = "Post" if log.contentType == "post" else "Comment"
+        target_user = db.query(User).filter(User.id == log.authorId).first()
+        if target_user is not None and target_user.role not in {UserRole.ADMIN, UserRole.SUPER_ADMIN}:
+            slip_reason = clean_reason or "Content removed with strike following ML moderation review."
+            try:
+                issued_slip, _slip_num, escalated_to_super_admin, slip_notifs = _issue_pink_slip_tx(
+                    db,
+                    target=target_user,
+                    actor=auth,
+                    reason=slip_reason,
+                    target_type=eff_target_type,
+                    target_id=log.contentId,
+                )
+            except HTTPException as exc:
+                if exc.status_code == status.HTTP_409_CONFLICT:
+                    # Either a Pink Slip already exists for this exact content incident
+                    # (e.g., resolved via user report) or student already has 3 active slips.
+                    slip_duplicate_skipped = True
+                else:
+                    raise
 
         author_notif = notify_author_on_removal(
             db,
@@ -1431,19 +1492,63 @@ def decide_ml_moderation_log(
                 "reviewedBy": log.reviewedBy,
                 "reviewedAt": log.reviewedAt.isoformat() if log.reviewedAt else None,
                 "reason": clean_reason or None,
+                "pinkSlipId": issued_slip.id if issued_slip else None,
+                "slipNumber": issued_slip.slipNumber if issued_slip else None,
+                "escalatedToSuperAdmin": escalated_to_super_admin,
+                "autoSuspended": False,
+                "slipDuplicateSkipped": slip_duplicate_skipped,
             },
         )
     )
     db.commit()
 
+    from app.services.feed_cache import (
+        invalidate_comment_fragments,
+        invalidate_global_for_you_pool,
+        invalidate_post_fragments,
+        record_pool_engagement_delta,
+    )
+    if approved_post is not None or deleted_post is not None:
+        invalidate_global_for_you_pool(db)
+        if approved_post is not None:
+            invalidate_post_fragments(approved_post.id, db)
+            invalidate_comment_fragments(approved_post.id, db)
+        if deleted_post is not None:
+            invalidate_post_fragments(deleted_post.id, db)
+            invalidate_comment_fragments(deleted_post.id, db)
+    elif approved_comment is not None:
+        record_pool_engagement_delta(db, approved_comment.postId, "c", 1)
+        invalidate_comment_fragments(approved_comment.postId, db)
+    elif was_published_comment_removed and deleted_comment is not None:
+        record_pool_engagement_delta(db, deleted_comment.postId, "c", -1)
+        invalidate_comment_fragments(deleted_comment.postId, db)
+
     if cleanup_ids:
         execute_media_cleanup(db, list(dict.fromkeys(cleanup_ids)))
     if approved_post is not None:
         from app.api.routes.posts import _serialize_post
+        from app.services.media_attachments import load_attachments_map
+        att_map = load_attachments_map(db, "post", [approved_post.id])
+        # Never broadcast with the author's viewer ID — otherwise every recipient
+        # would see isOwnPost=True and incorrect viewer-specific flags.
+        serialized_approved = _serialize_post(
+            approved_post,
+            "",
+            post_attachments=att_map.get(approved_post.id, []),
+        )
+        target_rooms = _post_rooms(approved_post)
         emit_realtime_sync(
             "post:created",
-            {"post": _serialize_post(approved_post, approved_post.authorId)},
-            rooms=_post_rooms(approved_post),
+            {"post": serialized_approved},
+            rooms=target_rooms,
+        )
+        # Send private ownership marker ONLY to the actual author so anonymous
+        # authors immediately recognize and manage their approved content without
+        # disclosing identity to unrelated viewers.
+        emit_realtime_sync(
+            "post:owned",
+            {"postId": approved_post.id, "isOwnPost": True},
+            rooms=[f"user:{approved_post.authorId}"],
         )
     elif approved_comment is not None:
         parent_post = db.query(Post).filter(Post.id == approved_comment.postId).first()
@@ -1476,6 +1581,18 @@ def decide_ml_moderation_log(
             )
     if author_notif is not None:
         _emit_created_notifications([author_notif])
+    if slip_notifs:
+        _emit_created_notifications(slip_notifs)
+    if issued_slip is not None:
+        emit_realtime_sync(
+            "moderation:enforcement_updated",
+            {
+                "userId": issued_slip.userId,
+                "strikeCount": issued_slip.slipNumber,
+                "escalatedToSuperAdmin": escalated_to_super_admin,
+            },
+            rooms=["role:super_admin"],
+        )
 
     return {
         "log": {
@@ -1488,6 +1605,20 @@ def decide_ml_moderation_log(
             "reviewedAt": log.reviewedAt.isoformat() if log.reviewedAt else None,
         },
         "contentRemoved": content_removed,
+        "pinkSlip": (
+            {
+                "id": issued_slip.id,
+                "userId": issued_slip.userId,
+                "slipNumber": issued_slip.slipNumber,
+                "reason": issued_slip.reason,
+                "status": issued_slip.status,
+                "createdAt": issued_slip.createdAt.isoformat(),
+            }
+            if issued_slip
+            else None
+        ),
+        "escalatedToSuperAdmin": escalated_to_super_admin,
+        "slipDuplicateSkipped": slip_duplicate_skipped,
     }
 
 

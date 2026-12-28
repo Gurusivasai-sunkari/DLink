@@ -86,6 +86,9 @@ class Settings(BaseSettings):
     multi_instance_mode: bool = False
     socketio_max_connections: int = 0  # 0 = unlimited; set e.g. 600 per instance in prod
     auth_revalidate_interval_seconds: int = 120
+    # 0 = disabled (default); set e.g. 240 in production so dormant idle sockets
+    # disconnect before Neon's 5-minute scale-to-zero inactivity window.
+    auth_idle_disconnect_seconds: int = 0
 
     @property
     def is_production(self) -> bool:

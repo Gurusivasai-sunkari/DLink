@@ -115,6 +115,93 @@ def _authorize_community_join(user_id: str, community_id: str) -> tuple[bool, st
         db.close()
 
 
+_MAX_BULK_COMMUNITY_JOINS = 50
+# Bound concurrent Socket.IO DB operations so reconnect storms cannot starve HTTP pool slots.
+import threading as _threading
+_SOCKET_DB_SEMAPHORE = _threading.BoundedSemaphore(4)
+_SOCKET_DB_TIMEOUT_S = 5.0
+
+
+def _authorize_community_join_many(
+    user_id: str, community_ids: list[str]
+) -> tuple[dict[str, tuple[bool, str | None, str | None]], str | None]:
+    """Batch-authorize up to 50 communities in 1 DB session and <=4 SQL queries.
+
+    Returns ``(results_by_cid, live_role)`` where each value is
+    ``(allowed, error_code, error_message)``.
+    """
+    if not _SOCKET_DB_SEMAPHORE.acquire(timeout=_SOCKET_DB_TIMEOUT_S):
+        return (
+            {cid: (False, "RETRYABLE_CAPACITY_FAILURE", "Authorization capacity busy") for cid in community_ids},
+            None,
+        )
+    try:
+        factory = get_session_factory()
+        if factory is None:
+            return ({cid: (False, "TEMPORARY_BACKEND_FAILURE", "Database unavailable") for cid in community_ids}, None)
+        db = factory()
+        try:
+            user = db.query(User).filter(User.id == user_id).first()
+            if user is None or user.isSuspended or (user.role != UserRole.STUDENT and user.mustChangePassword):
+                return (
+                    {cid: (False, "ACCESS_DENIED", "Account is inactive or suspended") for cid in community_ids},
+                    None,
+                )
+            live_role = user.role.value
+            if user.role == UserRole.STUDENT and not user.onboardingCompleted:
+                return (
+                    {cid: (False, "ACCESS_DENIED", "Onboarding required") for cid in community_ids},
+                    live_role,
+                )
+
+            comms = {
+                c.id: c
+                for c in db.query(Community)
+                .filter(Community.id.in_(community_ids))
+                .all()
+            }
+            if user.role in (UserRole.ADMIN, UserRole.SUPER_ADMIN):
+                out: dict[str, tuple[bool, str | None, str | None]] = {}
+                for cid in community_ids:
+                    c = comms.get(cid)
+                    if c is None or not c.isActive or c.isArchived:
+                        out[cid] = (False, "COMMUNITY_UNAVAILABLE", "Community unavailable")
+                    else:
+                        out[cid] = (True, None, None)
+                return out, live_role
+
+            members = {
+                m.communityId: m
+                for m in db.query(CommunityMember)
+                .filter(
+                    CommunityMember.userId == user_id,
+                    CommunityMember.communityId.in_(community_ids),
+                    CommunityMember.status == "JOINED",
+                )
+                .all()
+            }
+            out = {}
+            is_mod_role = user.role in (UserRole.MODERATOR, UserRole.COMMUNITY_MODERATOR)
+            for cid in community_ids:
+                c = comms.get(cid)
+                if c is None or not c.isActive or c.isArchived:
+                    out[cid] = (False, "COMMUNITY_UNAVAILABLE", "Community unavailable")
+                    continue
+                m = members.get(cid)
+                if m is None:
+                    out[cid] = (False, "MEMBERSHIP_REVOKED", "Community membership required")
+                    continue
+                if is_mod_role and not m.isModerator:
+                    out[cid] = (False, "ACCESS_DENIED", "Moderator assignment required for this community")
+                    continue
+                out[cid] = (True, None, None)
+            return out, live_role
+        finally:
+            db.close()
+    finally:
+        _SOCKET_DB_SEMAPHORE.release()
+
+
 def _can_join_community(user_id: str, _role: UserRole, community_id: str) -> bool:
     allowed, _, _ = _authorize_community_join(user_id, community_id)
     return allowed
@@ -195,6 +282,8 @@ def create_socketio_server() -> socketio.AsyncServer:
                     "expires_at": payload.expires_at,
                     "token_version": payload.token_version,
                     "session_id": payload.session_id,
+                    "connected_at": time.time(),
+                    "last_activity_at": time.time(),
                 },
             )
             await sio.enter_room(sid, f"user:{payload.user_id}")
@@ -235,10 +324,13 @@ def create_socketio_server() -> socketio.AsyncServer:
             )
         except Exception as exc:
             logger.warning("Socket room authorization unavailable (%s)", type(exc).__name__)
-            return {"ok": False, "error": "Authorization unavailable"}
+            return {"ok": False, "error": "Authorization unavailable", "code": "TEMPORARY_BACKEND_FAILURE"}
         try:
             if live_role:
-                await sio.save_session(sid, {**session, "user_id": user_id, "role": live_role})
+                await sio.save_session(
+                    sid,
+                    {**session, "user_id": user_id, "role": live_role, "last_activity_at": time.time()},
+                )
             if not allowed:
                 return {"ok": False, "error": err or "Community membership required"}
             room = f"community:{clean_id}"
@@ -246,6 +338,64 @@ def create_socketio_server() -> socketio.AsyncServer:
         except KeyError:
             return {"ok": False, "error": "Session disconnected"}
         return {"ok": True, "room": room}
+
+    @sio.on("community:join_many")
+    async def on_join_many(sid: str, community_ids: Any) -> dict[str, Any]:
+        if not isinstance(community_ids, list):
+            return {"ok": False, "error": "communityIds must be a list", "results": {}}
+        cleaned: list[str] = []
+        seen: set[str] = set()
+        for raw_id in community_ids[:_MAX_BULK_COMMUNITY_JOINS]:
+            if isinstance(raw_id, str):
+                cid = raw_id.strip()
+                if cid and len(cid) <= 64 and cid not in seen:
+                    seen.add(cid)
+                    cleaned.append(cid)
+        if not cleaned:
+            return {"ok": True, "results": {}}
+        try:
+            session = await sio.get_session(sid)
+        except KeyError:
+            return {"ok": False, "error": "Session disconnected", "results": {}}
+        user_id = session.get("user_id") if session else None
+        if not user_id:
+            return {"ok": False, "error": "Authentication required", "code": "AUTH_EXPIRED", "results": {}}
+        if session.get("expires_at") is not None and session["expires_at"] + LEEWAY_SECONDS <= time.time():
+            await sio.disconnect(sid)
+            return {"ok": False, "error": "Session expired", "code": "AUTH_EXPIRED", "results": {}}
+        try:
+            auth_results, live_role = await anyio.to_thread.run_sync(
+                _authorize_community_join_many, user_id, cleaned
+            )
+        except Exception as exc:
+            logger.warning("Bulk socket room authorization unavailable (%s)", type(exc).__name__)
+            return {
+                "ok": False,
+                "error": "Authorization unavailable",
+                "code": "TEMPORARY_BACKEND_FAILURE",
+                "results": {
+                    cid: {"ok": False, "error": "Authorization unavailable", "code": "TEMPORARY_BACKEND_FAILURE"}
+                    for cid in cleaned
+                },
+            }
+        per_room: dict[str, dict[str, Any]] = {}
+        try:
+            if live_role:
+                await sio.save_session(
+                    sid,
+                    {**session, "user_id": user_id, "role": live_role, "last_activity_at": time.time()},
+                )
+            for cid in cleaned:
+                allowed, code, err = auth_results.get(cid, (False, "ACCESS_DENIED", "Community membership required"))
+                if allowed:
+                    room = f"community:{cid}"
+                    await sio.enter_room(sid, room)
+                    per_room[cid] = {"ok": True, "room": room}
+                else:
+                    per_room[cid] = {"ok": False, "error": err or "Community membership required", "code": code}
+        except KeyError:
+            return {"ok": False, "error": "Session disconnected", "results": per_room}
+        return {"ok": True, "results": per_room}
 
     @sio.on("community:leave")
     async def on_leave(sid: str, community_id: str) -> dict[str, Any]:
@@ -297,10 +447,14 @@ async def emit_realtime_event(
     """Emit a Socket.IO event to one or more authorized rooms after DB commit."""
     distributed = _is_distributed_manager()
     timeout_s = get_settings().redis_operation_timeout_seconds if distributed else None
+    # Every authenticated socket joins "campus:global" on connect. When broadcasting
+    # to campus:global alongside narrower rooms (e.g., community:{id}), collapse to
+    # campus:global alone so remote workers under Redis pub/sub never receive duplicates.
+    clean_rooms = [r for r in dict.fromkeys(rooms) if r]
+    if distributed and "campus:global" in clean_rooms:
+        clean_rooms = ["campus:global"]
     delivered: set[str] = set()
-    for room in rooms:
-        if not room:
-            continue
+    for room in clean_rooms:
         participants = {sid for sid, _ in sio.manager.get_participants("/", room)}
         if not distributed and not participants.difference(delivered):
             continue
@@ -499,15 +653,21 @@ def _find_revoked_users_and_memberships(
     return (revoked_users, revoked_rooms)
 
 
+_REVALIDATE_BATCH_SIZE = 100
+
+
 async def revalidate_local_sockets() -> tuple[int, int]:
-    """Reconcile connected sockets against DB state to recover from missed pub/sub revocations."""
+    """Reconcile connected sockets against DB state in bounded batches to avoid blocking."""
     sids = [sid for sid, _ in list(sio.manager.get_participants("/", None))]
     if not sids:
         return (0, 0)
-    user_ids: set[str] = set()
-    room_pairs: set[tuple[str, str]] = set()
-    socket_sessions: list[tuple[str, str, int | None, str | None]] = []
-    for sid in sids:
+    user_ids: list[str] = []
+    seen_users: set[str] = set()
+    room_pairs_by_uid: dict[str, list[tuple[str, str]]] = {}
+    sessions_by_uid: dict[str, list[tuple[str, str, int | None, str | None]]] = {}
+    for idx, sid in enumerate(sids):
+        if idx > 0 and idx % _REVALIDATE_BATCH_SIZE == 0:
+            await asyncio.sleep(0)
         try:
             sess = await sio.get_session(sid)
         except Exception:
@@ -518,25 +678,72 @@ async def revalidate_local_sockets() -> tuple[int, int]:
         if sess.get("expires_at") is not None and sess["expires_at"] + LEEWAY_SECONDS <= time.time():
             await sio.disconnect(sid)
             continue
-        user_ids.add(uid)
-        socket_sessions.append((sid, uid, sess.get("token_version"), sess.get("session_id")))
+        if uid not in seen_users:
+            seen_users.add(uid)
+            user_ids.append(uid)
+        sessions_by_uid.setdefault(uid, []).append(
+            (sid, uid, sess.get("token_version"), sess.get("session_id"))
+        )
         for room in list(sio.manager.get_rooms(sid, "/")):
             if isinstance(room, str) and room.startswith("community:"):
-                room_pairs.add((uid, room[len("community:"):]))
+                pair = (uid, room[len("community:"):])
+                bucket = room_pairs_by_uid.setdefault(uid, [])
+                if pair not in bucket:
+                    bucket.append(pair)
 
     if not user_ids:
         return (0, 0)
 
-    revoked_users, revoked_rooms, revoked_sids = await anyio.to_thread.run_sync(
-        _find_revoked_state, list(user_ids), list(room_pairs), socket_sessions
-    )
-    for uid in revoked_users:
-        await _local_revoke_user_sockets(uid)
-    for sock_sid in revoked_sids:
-        await sio.disconnect(sock_sid)
-    for uid, cid in revoked_rooms:
-        await _local_revoke_user_community_room(uid, cid)
-    return (len(revoked_users) + len(revoked_sids), len(revoked_rooms))
+    total_revoked_users = 0
+    total_revoked_rooms = 0
+    idle_limit = max(0, int(get_settings().auth_idle_disconnect_seconds))
+    now_wall = time.time()
+    if idle_limit > 0:
+        dormant_sids: list[str] = []
+        for sid in sids:
+            try:
+                sess = await sio.get_session(sid)
+            except Exception:
+                continue
+            last_act = float((sess or {}).get("last_activity_at") or (sess or {}).get("connected_at") or now_wall)
+            if (now_wall - last_act) >= idle_limit:
+                dormant_sids.append(sid)
+        for dsid in dormant_sids:
+            try:
+                await sio.emit("session:idle_disconnect", {"reason": "idle_timeout"}, to=dsid)
+            except Exception:
+                pass
+            try:
+                await sio.disconnect(dsid)
+            except Exception:
+                pass
+            total_revoked_users += 1
+        if dormant_sids:
+            sids = [sid for sid in sids if sid not in set(dormant_sids)]
+            if not sids:
+                return (total_revoked_users, total_revoked_rooms)
+    for start in range(0, len(user_ids), _REVALIDATE_BATCH_SIZE):
+        if start > 0:
+            await asyncio.sleep(0)
+        batch_uids = user_ids[start : start + _REVALIDATE_BATCH_SIZE]
+        batch_pairs = [
+            pair for uid in batch_uids for pair in room_pairs_by_uid.get(uid, ())
+        ]
+        batch_sessions = [
+            item for uid in batch_uids for item in sessions_by_uid.get(uid, ())
+        ]
+        revoked_users, revoked_rooms, revoked_sids = await anyio.to_thread.run_sync(
+            _find_revoked_state, batch_uids, batch_pairs, batch_sessions
+        )
+        for uid in revoked_users:
+            await _local_revoke_user_sockets(uid)
+        for sock_sid in revoked_sids:
+            await sio.disconnect(sock_sid)
+        for uid, cid in revoked_rooms:
+            await _local_revoke_user_community_room(uid, cid)
+        total_revoked_users += len(revoked_users) + len(revoked_sids)
+        total_revoked_rooms += len(revoked_rooms)
+    return (total_revoked_users, total_revoked_rooms)
 
 
 async def _periodic_revalidation_loop() -> None:

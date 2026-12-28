@@ -1,6 +1,7 @@
 import asyncio
 import contextvars
 import logging
+import os
 import threading
 import time
 from collections.abc import AsyncGenerator
@@ -58,6 +59,8 @@ _checkout_times: dict[int, float] = {}
 _pool_telemetry: dict[str, float | int] = {
     "checkouts": 0,
     "checkins": 0,
+    "connects": 0,
+    "disconnects": 0,
     "totalHoldMs": 0.0,
     "maxHoldMs": 0.0,
     "sessionsOpened": 0,
@@ -66,6 +69,16 @@ _pool_telemetry: dict[str, float | int] = {
 
 
 def _attach_pool_listeners(engine: Engine) -> None:
+    @event.listens_for(engine, "connect")
+    def _on_connect(dbapi_conn: Any, conn_record: Any) -> None:
+        with _pool_lock:
+            _pool_telemetry["connects"] = int(_pool_telemetry["connects"]) + 1
+
+    @event.listens_for(engine, "close")
+    def _on_close(dbapi_conn: Any, conn_record: Any) -> None:
+        with _pool_lock:
+            _pool_telemetry["disconnects"] = int(_pool_telemetry["disconnects"]) + 1
+
     @event.listens_for(engine, "checkout")
     def _on_checkout(dbapi_conn: Any, conn_record: Any, conn_proxy: Any) -> None:
         now = time.perf_counter()
@@ -282,6 +295,10 @@ def get_pool_stats(*, initialize: bool = True) -> dict[str, int | float | str]:
         stats["checkouts"] = int(_pool_telemetry["checkouts"])
         stats["checkins"] = checkins
         stats["avgHoldMs"] = round(total_hold / checkins, 2) if checkins > 0 else 0.0
+        stats["pid"] = os.getpid()
+        stats["connects"] = int(_pool_telemetry["connects"])
+        stats["disconnects"] = int(_pool_telemetry["disconnects"])
+        stats["totalHoldMs"] = round(float(_pool_telemetry["totalHoldMs"]), 2)
         stats["maxHoldMs"] = round(float(_pool_telemetry["maxHoldMs"]), 2)
         stats["sessionsOpened"] = int(_pool_telemetry["sessionsOpened"])
         stats["sessionsClosed"] = int(_pool_telemetry["sessionsClosed"])

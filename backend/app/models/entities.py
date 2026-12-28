@@ -560,6 +560,12 @@ class Notification(Base):
 
     __table_args__ = (
         Index("Notification_userId_read_createdAt_idx", "userId", "read", "createdAt"),
+        Index(
+            "Notification_userId_createdAt_id_idx",
+            "userId",
+            createdAt.desc(),
+            id.desc(),
+        ),
     )
 
 

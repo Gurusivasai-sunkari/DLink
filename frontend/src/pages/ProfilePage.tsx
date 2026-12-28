@@ -400,18 +400,26 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
     setInterestsInput(user.interests ?? []);
   }, [user]);
 
+  const [ownPostsPage, setOwnPostsPage] = useState(1);
+  const [ownPostsHasMore, setOwnPostsHasMore] = useState(false);
+  const [loadingMoreOwnPosts, setLoadingMoreOwnPosts] = useState(false);
+
   useEffect(() => {
     if (!isOwnProfile || !isBackendAuth) return;
     let cancelled = false;
     setLoadingOwnData(true);
+    setOwnPostsPage(1);
     Promise.all([
       apiClient.getMyProfileStats().catch(() => null),
-      apiClient.getMyProfilePosts().catch(() => null),
+      apiClient.getMyProfilePosts({ page: 1, limit: 20 }).catch(() => null),
     ])
       .then(([statsRes, postsRes]) => {
         if (cancelled) return;
         if (statsRes?.stats) setStats(statsRes.stats);
-        if (postsRes?.posts) setOwnBackendPosts(postsRes.posts.map(mapBackendPost).filter((post) => currentPostAccess().allows(post.id) && roomAllowsPost(post.communityId, post.isSharedToCampus)));
+        if (postsRes?.posts) {
+          setOwnBackendPosts(postsRes.posts.map(mapBackendPost).filter((post) => currentPostAccess().allows(post.id) && roomAllowsPost(post.communityId, post.isSharedToCampus)));
+          setOwnPostsHasMore(Boolean(postsRes.hasMore));
+        }
       })
       .finally(() => {
         if (!cancelled) setLoadingOwnData(false);
@@ -420,6 +428,31 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
       cancelled = true;
     };
   }, [isOwnProfile, isBackendAuth]);
+
+  const loadMoreOwnPosts = async () => {
+    if (!isOwnProfile || !isBackendAuth || !ownPostsHasMore || loadingMoreOwnPosts) return;
+    setLoadingMoreOwnPosts(true);
+    try {
+      const nextPage = ownPostsPage + 1;
+      const postsRes = await apiClient.getMyProfilePosts({ page: nextPage, limit: 20 });
+      if (postsRes?.posts) {
+        const mapped = postsRes.posts
+          .map(mapBackendPost)
+          .filter((post) => currentPostAccess().allows(post.id) && roomAllowsPost(post.communityId, post.isSharedToCampus));
+        setOwnBackendPosts((prev) => {
+          const base = prev ?? [];
+          const seen = new Set(base.map((p) => p.id));
+          return [...base, ...mapped.filter((p) => !seen.has(p.id))];
+        });
+        setOwnPostsPage(nextPage);
+        setOwnPostsHasMore(Boolean(postsRes.hasMore));
+      }
+    } catch {
+      // Keep already-loaded posts intact on transient failure.
+    } finally {
+      setLoadingMoreOwnPosts(false);
+    }
+  };
 
   const ownAllPosts = useMemo(() => {
     if (isOwnProfile && isBackendAuth && ownBackendPosts) {
@@ -921,6 +954,18 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
             ))
           )}
           </AnimatePresence>
+          {isOwnProfile && isBackendAuth && ownPostsHasMore && (
+            <div className="pt-2 flex justify-center">
+              <button
+                type="button"
+                disabled={loadingMoreOwnPosts}
+                onClick={loadMoreOwnPosts}
+                className="rounded-full border border-[#E2DFD7] bg-white px-4 py-1.5 text-xs font-medium text-[#18181B] hover:bg-[#F4F3EF] disabled:opacity-50 cursor-pointer"
+              >
+                {loadingMoreOwnPosts ? 'Loading...' : 'Load more posts'}
+              </button>
+            </div>
+          )}
         </div>
       )}
 

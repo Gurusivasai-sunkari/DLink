@@ -29,6 +29,7 @@ from app.moderation.pipeline import moderation_pipeline
 from app.security.jwt import AuthPayload
 from app.security.rbac import get_current_user, require_roles
 from app.security.sanitize import clean_name, clean_text, require_text
+from app.services.feed_cache import invalidate_user_joined_communities
 from app.services.media_attachments import (
     MAX_ATTACHMENTS_PER_ITEM,
     attach_media_assets,
@@ -329,6 +330,12 @@ def create_community(
         )
     )
     db.commit()
+    try:
+        from app.services.feed_cache import invalidate_all_content_fragments, invalidate_global_for_you_pool
+        invalidate_all_content_fragments(db)
+        invalidate_global_for_you_pool(db)
+    except Exception:
+        pass
     db.refresh(comm)
     payload = _serialize_community_summary(comm, 0, None)
     if comm.isActive and not comm.isArchived:
@@ -398,6 +405,12 @@ def update_community(
         )
     )
     db.commit()
+    try:
+        from app.services.feed_cache import invalidate_all_content_fragments, invalidate_global_for_you_pool
+        invalidate_all_content_fragments(db)
+        invalidate_global_for_you_pool(db)
+    except Exception:
+        pass
     db.refresh(comm)
 
     member_count = (
@@ -603,6 +616,7 @@ def join_community(
         )
     )
     db.commit()
+    invalidate_user_joined_communities(auth.user_id)
     return {
         "joined": next_status == "JOINED",
         "membershipStatus": next_status,
@@ -627,6 +641,7 @@ def leave_community(
     if existing:
         db.delete(existing)
         db.commit()
+        invalidate_user_joined_communities(auth.user_id)
     run_async_from_thread(revoke_user_community_room, auth.user_id, community_id)
     return {"joined": False, "membershipStatus": "NOT_JOINED"}
 
@@ -828,6 +843,7 @@ def update_community_member(
     )
     db.commit()
     db.refresh(member)
+    invalidate_user_joined_communities(target_user_id)
     if member.status != "JOINED":
         run_async_from_thread(revoke_user_community_room, target_user_id, community_id)
     return {"ok": True, "role": member.role, "status": member.status}
@@ -861,6 +877,7 @@ def remove_community_member(
         )
     )
     db.commit()
+    invalidate_user_joined_communities(target_user_id)
     run_async_from_thread(revoke_user_community_room, target_user_id, community_id)
     try:
         emit_realtime_sync(
@@ -880,54 +897,75 @@ def list_community_messages(
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    from sqlalchemy.orm import aliased
+
     _require_community_access(db, community_id, auth)
-    msgs = (
-        db.query(CommunityMessage)
+    author_u = aliased(User)
+    reply_m = aliased(CommunityMessage)
+    reply_u = aliased(User)
+    rows = (
+        db.query(
+            CommunityMessage.id,
+            CommunityMessage.communityId,
+            CommunityMessage.authorId,
+            CommunityMessage.isAnonymous,
+            CommunityMessage.text,
+            CommunityMessage.imageUrl,
+            CommunityMessage.fileName,
+            CommunityMessage.reactionsJson,
+            CommunityMessage.createdAt,
+            author_u.id.label("author_uid"),
+            author_u.displayName.label("author_name"),
+            author_u.avatarId.label("author_avatar"),
+            reply_m.id.label("reply_id"),
+            reply_m.isAnonymous.label("reply_anon"),
+            reply_m.text.label("reply_text"),
+            reply_u.displayName.label("reply_author_name"),
+        )
+        .outerjoin(author_u, author_u.id == CommunityMessage.authorId)
+        .outerjoin(reply_m, reply_m.id == CommunityMessage.replyToId)
+        .outerjoin(reply_u, reply_u.id == reply_m.authorId)
         .filter(
             CommunityMessage.communityId == community_id,
             CommunityMessage.moderationStatus == ModerationStatus.PUBLISHED,
         )
         .order_by(CommunityMessage.createdAt.desc(), CommunityMessage.id.desc())
         .limit(limit)
-        .options(
-            selectinload(CommunityMessage.author),
-            selectinload(CommunityMessage.replyTo).selectinload(CommunityMessage.author),
-        )
         .all()
     )
-    msgs = list(reversed(msgs))
+    rows = list(reversed(rows))
 
-    msg_att_map = load_attachments_map(db, "community_message", [m.id for m in msgs])
+    msg_att_map = load_attachments_map(db, "community_message", [r.id for r in rows])
 
     return {
         "messages": [
             {
-                "id": m.id,
-                "communityId": m.communityId,
-                "isAnonymous": m.isAnonymous,
-                "isOwnMessage": m.authorId == auth.user_id,
+                "id": r.id,
+                "communityId": r.communityId,
+                "isAnonymous": r.isAnonymous,
+                "isOwnMessage": r.authorId == auth.user_id,
                 "author": None
-                if m.isAnonymous
-                else {"id": m.author.id, "displayName": m.author.displayName, "avatarId": m.author.avatarId},
-                "text": m.text,
-                "imageUrl": m.imageUrl,
-                "attachments": msg_att_map.get(m.id, []),
-                "fileName": m.fileName,
+                if r.isAnonymous or r.author_uid is None
+                else {"id": r.author_uid, "displayName": r.author_name, "avatarId": r.author_avatar},
+                "text": r.text,
+                "imageUrl": r.imageUrl,
+                "attachments": msg_att_map.get(r.id, []),
+                "fileName": r.fileName,
                 "replyTo": (
                     {
-                        "id": m.replyTo.id,
+                        "id": r.reply_id,
                         "authorLabel": "Anonymous Student"
-                        if m.replyTo.isAnonymous
-                        else m.replyTo.author.displayName,
-                        "text": m.replyTo.text[:70],
+                        if r.reply_anon
+                        else (r.reply_author_name or "Student"),
+                        "text": (r.reply_text or "")[:70],
                     }
-                    if m.replyTo
+                    if r.reply_id is not None
                     else None
                 ),
-                "reactions": m.reactionsJson,
-                "createdAt": m.createdAt.isoformat(),
+                "reactions": r.reactionsJson,
+                "createdAt": r.createdAt.isoformat(),
             }
-            for m in msgs
+            for r in rows
         ]
     }
 
@@ -1107,15 +1145,31 @@ def react_community_message(
             CommunityMessage.id == message_id,
             CommunityMessage.communityId == community_id,
         )
+        .with_for_update()
         .first()
     )
     if msg is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Message not found.")
 
     reactions = dict(msg.reactionsJson or {})
-    reactions[body.emoji] = reactions.get(body.emoji, 0) + 1
+    reactions[body.emoji] = int(reactions.get(body.emoji, 0)) + 1
     msg.reactionsJson = reactions
     db.commit()
+    db.close()
+    try:
+        emit_realtime_sync(
+            "community:message:reacted",
+            {
+                "communityId": community_id,
+                "messageId": message_id,
+                "reactions": reactions,
+            },
+            rooms=[f"community:{community_id}"],
+        )
+    except Exception as exc:
+        logging.getLogger(__name__).warning(
+            "Chat reaction realtime broadcast failed after commit (%s)", type(exc).__name__
+        )
     return {"reactions": reactions}
 
 

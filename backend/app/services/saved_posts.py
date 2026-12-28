@@ -5,6 +5,7 @@ import base64
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
+from typing import Any
 
 from fastapi import HTTPException
 from sqlalchemy import and_, case, exists, func, or_, select, true, union_all
@@ -127,46 +128,194 @@ class PreviewComment:
     moderationStatus: ModerationStatus = ModerationStatus.PUBLISHED
 
 
-def saved_comment_context(db: Session, post_ids: list[str], viewer: str):
-    """Three parents and two replies per parent, plus true aggregate counts. No ORM trees."""
+def saved_comment_context(db: Session, post_ids: list[str], viewer: str, *, use_cache: bool = True):
+    """Three parents and two replies per parent, plus true aggregate counts. No ORM trees.
+
+    Materializes the bounded preview ID lists in Python so PostgreSQL uses exact
+    Comment_pkey / Comment_parentId_idx lookups instead of misestimating window
+    subquery cardinality and falling back to a 100k-row Seq Scan + JIT compile.
+
+    PERF-08: Uses a bounded, epoch-aware viewer-neutral comment-preview + counts
+    fragment cache. Only ``likedByMe`` and ``isOwnComment`` are viewer-specific;
+    ``likedByMe`` is resolved live via a single indexed query on preview IDs.
+    """
     if not post_ids:
         return {}, {}, {}
-    top = select(Comment.id.label("id"), func.row_number().over(partition_by=Comment.postId,
-        order_by=(Comment.createdAt.asc(), Comment.id.asc())).label("n")).where(
-        Comment.postId.in_(post_ids), Comment.parentId.is_(None), Comment.moderationStatus == ModerationStatus.PUBLISHED).subquery()
-    top_ids = select(top.c.id).where(top.c.n <= 3)
-    replies = select(Comment.id.label("id"), func.row_number().over(partition_by=Comment.parentId,
-        order_by=(Comment.createdAt.asc(), Comment.id.asc())).label("n")).where(
-        Comment.parentId.in_(top_ids), Comment.moderationStatus == ModerationStatus.PUBLISHED).subquery()
-    ids = union_all(top_ids, select(replies.c.id).where(replies.c.n <= 2))
-    rows = (db.query(Comment.id, Comment.postId, Comment.parentId, Comment.authorId, Comment.isAnonymous,
-        Comment.content, Comment.createdAt, User.id.label("uid"), User.displayName, User.handle,
-        User.department, User.year, User.avatarId)
-        .outerjoin(User, User.id == Comment.authorId).filter(Comment.id.in_(ids))
-        .order_by(Comment.createdAt.asc(), Comment.id.asc()).all())
-    comments = {}
-    for row in rows:
-        author = None if row.isAnonymous or row.uid is None else {
-            "id": row.uid, "displayName": row.displayName, "handle": row.handle,
-            "department": row.department, "year": row.year, "avatarId": row.avatarId,
+
+    from app.services.feed_cache import (
+        get_cached_comment_fragments,
+        release_fragment_refresh,
+        set_cached_comment_fragments,
+    )
+
+    comments: dict[str, list[PreviewComment]] = {}
+    like_counts: dict[str, int] = {}
+    counts: dict[str, dict[str, int]] = {}
+    missed_ids: list[str] = []
+    cache_epoch: int | None = None
+
+    if use_cache:
+        hits, cache_epoch = get_cached_comment_fragments(db, post_ids)
+        for pid in post_ids:
+            entry = hits.get(pid)
+            if entry is not None:
+                c_list, lc_map, cnt_entry = entry
+                if c_list:
+                    comments[pid] = c_list
+                if lc_map:
+                    like_counts.update(lc_map)
+                if cnt_entry:
+                    counts[pid] = cnt_entry
+            else:
+                missed_ids.append(pid)
+    else:
+        missed_ids = list(post_ids)
+
+    if missed_ids:
+        try:
+            top_sq = (
+                select(
+                    Comment.id.label("id"),
+                    func.row_number()
+                    .over(partition_by=Comment.postId, order_by=(Comment.createdAt.asc(), Comment.id.asc()))
+                    .label("n"),
+                )
+                .where(
+                    Comment.postId.in_(missed_ids),
+                    Comment.parentId.is_(None),
+                    Comment.moderationStatus == ModerationStatus.PUBLISHED,
+                )
+                .subquery()
+            )
+            top_ids = [row[0] for row in db.execute(select(top_sq.c.id).where(top_sq.c.n <= 3)).all()]
+
+            reply_ids: list[str] = []
+            if top_ids:
+                rep_sq = (
+                    select(
+                        Comment.id.label("id"),
+                        func.row_number()
+                        .over(partition_by=Comment.parentId, order_by=(Comment.createdAt.asc(), Comment.id.asc()))
+                        .label("n"),
+                    )
+                    .where(
+                        Comment.parentId.in_(top_ids),
+                        Comment.moderationStatus == ModerationStatus.PUBLISHED,
+                    )
+                    .subquery()
+                )
+                reply_ids = [row[0] for row in db.execute(select(rep_sq.c.id).where(rep_sq.c.n <= 2)).all()]
+
+            preview_ids = top_ids + reply_ids
+            rows = (
+                db.query(
+                    Comment.id, Comment.postId, Comment.parentId, Comment.authorId, Comment.isAnonymous,
+                    Comment.content, Comment.createdAt, User.id.label("uid"), User.displayName, User.handle,
+                    User.department, User.year, User.avatarId,
+                )
+                .outerjoin(User, User.id == Comment.authorId)
+                .filter(Comment.id.in_(preview_ids))
+                .order_by(Comment.createdAt.asc(), Comment.id.asc())
+                .all()
+                if preview_ids
+                else []
+            )
+
+            miss_comments: dict[str, list[PreviewComment]] = {}
+            for row in rows:
+                author = None if row.isAnonymous or row.uid is None else {
+                    "id": row.uid, "displayName": row.displayName, "handle": row.handle,
+                    "department": row.department, "year": row.year, "avatarId": row.avatarId,
+                }
+                miss_comments.setdefault(row.postId, []).append(PreviewComment(row.id, row.postId, row.parentId,
+                    row.authorId, bool(row.isAnonymous), row.content, row.createdAt, author))
+
+            miss_like_counts: dict[str, int] = {}
+            if rows:
+                for ident, count in (
+                    db.query(CommentLike.commentId, func.count(CommentLike.id))
+                    .filter(CommentLike.commentId.in_([row.id for row in rows]))
+                    .group_by(CommentLike.commentId)
+                    .all()
+                ):
+                    miss_like_counts[ident] = int(count)
+
+            # Avoid correlated EXISTS SubPlan (which triggered 47ms PostgreSQL JIT compilation
+            # on 100k-row tables). Combine top-level and reply counts into one union_all round trip.
+            from sqlalchemy import literal, union_all as _union_all
+            parent = aliased(Comment)
+            counts_q = _union_all(
+                select(
+                    literal("t").label("kind"),
+                    Comment.postId.label("post_id"),
+                    func.count(Comment.id).label("cnt"),
+                )
+                .where(
+                    Comment.postId.in_(missed_ids),
+                    Comment.parentId.is_(None),
+                    Comment.moderationStatus == ModerationStatus.PUBLISHED,
+                )
+                .group_by(Comment.postId),
+                select(
+                    literal("r").label("kind"),
+                    Comment.postId.label("post_id"),
+                    func.count(Comment.id).label("cnt"),
+                )
+                .join(parent, parent.id == Comment.parentId)
+                .where(
+                    Comment.postId.in_(missed_ids),
+                    Comment.parentId.is_not(None),
+                    Comment.moderationStatus == ModerationStatus.PUBLISHED,
+                    parent.parentId.is_(None),
+                    parent.moderationStatus == ModerationStatus.PUBLISHED,
+                )
+                .group_by(Comment.postId),
+            )
+            top_counts: dict[str, int] = {}
+            reply_counts: dict[str, int] = {}
+            for kind, pid, cnt in db.execute(counts_q).all():
+                if kind == "t":
+                    top_counts[pid] = int(cnt)
+                else:
+                    reply_counts[pid] = int(cnt)
+            miss_counts = {
+                pid: {
+                    "commentCount": top_counts.get(pid, 0) + reply_counts.get(pid, 0),
+                    "replyCount": reply_counts.get(pid, 0),
+                }
+                for pid in set(top_counts) | set(reply_counts)
+            }
+
+            if use_cache:
+                to_cache: dict[str, tuple[list[Any], dict[str, int], dict[str, int]]] = {}
+                for pid in missed_ids:
+                    c_list = miss_comments.get(pid, [])
+                    lc_for_post = {c.id: miss_like_counts[c.id] for c in c_list if c.id in miss_like_counts}
+                    cnt_entry = miss_counts.get(pid, {})
+                    to_cache[pid] = (c_list, lc_for_post, cnt_entry)
+                set_cached_comment_fragments(db, to_cache, epoch=cache_epoch)
+
+            comments.update(miss_comments)
+            like_counts.update(miss_like_counts)
+            counts.update(miss_counts)
+        except Exception:
+            if use_cache:
+                release_fragment_refresh(db, missed_ids, is_comment=True)
+            raise
+
+    all_preview_ids = [c.id for c_list in comments.values() for c in c_list]
+    liked_by_me: set[str] = set()
+    if all_preview_ids:
+        liked_by_me = {
+            row[0]
+            for row in db.query(CommentLike.commentId)
+            .filter(CommentLike.userId == viewer, CommentLike.commentId.in_(all_preview_ids))
+            .all()
         }
-        comments.setdefault(row.postId, []).append(PreviewComment(row.id, row.postId, row.parentId,
-            row.authorId, bool(row.isAnonymous), row.content, row.createdAt, author))
-    likes = {}
-    if rows:
-        for ident, count, own in (db.query(CommentLike.commentId, func.count(CommentLike.id),
-            func.max(case((CommentLike.userId == viewer, 1), else_=0)))
-            .filter(CommentLike.commentId.in_([row.id for row in rows])).group_by(CommentLike.commentId)):
-            likes[ident] = (int(count), bool(own))
-    parent = aliased(Comment)
-    visible_parent = exists(select(parent.id).where(parent.id == Comment.parentId,
-        parent.parentId.is_(None), parent.moderationStatus == ModerationStatus.PUBLISHED)).correlate(Comment)
-    counts = {ident: {"commentCount": int(count), "replyCount": int(reply_count or 0)}
-        for ident, count, reply_count in db.query(Comment.postId, func.count(Comment.id),
-            func.sum(case((Comment.parentId.is_not(None), 1), else_=0)))
-            .filter(Comment.postId.in_(post_ids), Comment.moderationStatus == ModerationStatus.PUBLISHED,
-                    or_(Comment.parentId.is_(None), visible_parent))
-            .group_by(Comment.postId)}
+    likes = {
+        cid: (like_counts.get(cid, 0), cid in liked_by_me)
+        for cid in set(like_counts) | liked_by_me
+    }
     return comments, likes, counts
 
 

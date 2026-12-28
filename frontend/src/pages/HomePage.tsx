@@ -175,7 +175,9 @@ export const HomePage: React.FC<HomePageProps> = ({
     if (feedFilter === 'for_you') {
       return filtered;
     }
-    return [...filtered].sort((a, b) => b.createdAtMs - a.createdAtMs);
+    return [...filtered].sort(
+      (a, b) => b.createdAtMs - a.createdAtMs || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0)
+    );
   }, [posts, isAdmin, feedFilter, activeTag]);
 
   const phase = contentPhase(visiblePosts.length > 0, isLoading, Boolean(loadError));

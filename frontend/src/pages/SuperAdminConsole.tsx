@@ -171,6 +171,12 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
 
   // Staff / Role Modal
   const [studentSearch, setStudentSearch] = useState('');
+  const [directoryRows, setDirectoryRows] = useState<UserProfile[] | null>(null);
+  const [directoryTotal, setDirectoryTotal] = useState<number | null>(null);
+  const [directoryPage, setDirectoryPage] = useState(1);
+  const [directoryHasMore, setDirectoryHasMore] = useState(false);
+  const [directoryLoading, setDirectoryLoading] = useState(false);
+  const directorySeqRef = useRef(0);
   const [roleModalUser, setRoleModalUser] = useState<{
     id: string;
     displayName: string;
@@ -331,6 +337,24 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
 
   // Real-time cross-portal synchronization for Fun Zone Queue, Hashtags, and Governance
   useEffect(() => {
+    let overviewTimer: number | null = null;
+    let overviewSeq = 0;
+    let disposed = false;
+    const scheduleOverviewRefresh = () => {
+      if (overviewTimer !== null) return;
+      overviewTimer = window.setTimeout(() => {
+        overviewTimer = null;
+        if (disposed) return;
+        const seq = ++overviewSeq;
+        void apiClient
+          .getGovernanceOverview()
+          .then((data) => {
+            if (!disposed && seq === overviewSeq) setOverview(data);
+          })
+          .catch(() => undefined);
+      }, 250);
+    };
+
     const unsubs = [
       realtimeClient.subscribe<{ questionId: string; responseId: string }>(
         'fun_zone:response_pending',
@@ -413,17 +437,16 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
           });
         }
       ),
-      realtimeClient.subscribe('admin:report_created', () => {
-        void apiClient.getGovernanceOverview().then(setOverview).catch(() => undefined);
-      }),
-      realtimeClient.subscribe('moderation:report_updated', () => {
-        void apiClient.getGovernanceOverview().then(setOverview).catch(() => undefined);
-      }),
-      realtimeClient.subscribe('moderation:enforcement_updated', () => {
-        void apiClient.getGovernanceOverview().then(setOverview).catch(() => undefined);
-      }),
+      realtimeClient.subscribe('admin:report_created', scheduleOverviewRefresh),
+      realtimeClient.subscribe('moderation:report_updated', scheduleOverviewRefresh),
+      realtimeClient.subscribe('moderation:enforcement_updated', scheduleOverviewRefresh),
     ];
     return () => {
+      disposed = true;
+      if (overviewTimer !== null) {
+        window.clearTimeout(overviewTimer);
+        overviewTimer = null;
+      }
       unsubs.forEach((fn) => fn());
     };
   }, []);
@@ -583,8 +606,39 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
     return !q || l.action.toLowerCase().includes(q) || l.details.toLowerCase().includes(q);
   });
 
-  const filteredStudents = students.filter((s) => {
-    const q = studentSearch.trim().toLowerCase();
+  useEffect(() => {
+    const q = studentSearch.trim();
+    if (!q && directoryPage === 1 && directoryRows === null) return;
+    const seq = ++directorySeqRef.current;
+    setDirectoryLoading(true);
+    const timer = window.setTimeout(() => {
+      void apiClient
+        .listStudents(q || undefined, { page: directoryPage, pageSize: 50 })
+        .then((res) => {
+          if (seq !== directorySeqRef.current) return;
+          const mapped = (res.students || []).map((s: any) => ({
+            ...s,
+            initials: (s.displayName || 'ST').split(/\s+/).map((w: string) => w[0]).join('').slice(0, 2).toUpperCase(),
+            role: String(s.role || 'student').toLowerCase() as UserRole,
+          })) as UserProfile[];
+          setDirectoryRows(mapped);
+          setDirectoryTotal(typeof res.total === 'number' ? res.total : mapped.length);
+          setDirectoryHasMore(Boolean(res.hasMore));
+        })
+        .catch(() => {
+          if (seq === directorySeqRef.current) setDirectoryHasMore(false);
+        })
+        .finally(() => {
+          if (seq === directorySeqRef.current) setDirectoryLoading(false);
+        });
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [studentSearch, directoryPage]);
+
+  const filteredStudents = directoryRows !== null
+    ? directoryRows
+    : students.filter((s) => {
+        const q = studentSearch.trim().toLowerCase();
     if (!q) return true;
     return (
       s.displayName.toLowerCase().includes(q) ||
@@ -1354,14 +1408,20 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
                     size="sm"
                     label="Search users"
                     value={studentSearch}
-                    onChange={setStudentSearch}
+                    onChange={(val) => {
+                      setStudentSearch(val);
+                      setDirectoryPage(1);
+                    }}
                   />
                 </div>
+                {directoryLoading && (
+                  <p className="mb-2 text-[12px] text-[#5B726E]">Searching directory...</p>
+                )}
                 {filteredStudents.length === 0 ? (
                   <EmptyState icon={Users} title="No matching users" description="Try another name, handle, or registration number." />
                 ) : (
                   <div className="divide-y divide-[#DDE4DE] max-h-96 overflow-y-auto">
-                    {filteredStudents.slice(0, 30).map((stu) => (
+                    {filteredStudents.map((stu) => (
                       <div key={stu.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
                         <div className="min-w-0">
                           <p className="text-[14px] font-bold text-[#103E38] truncate">{stu.displayName}</p>
@@ -1388,6 +1448,32 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
                         )}
                       </div>
                     ))}
+                  </div>
+                )}
+                {(directoryPage > 1 || directoryHasMore || (directoryTotal !== null && directoryTotal > 50)) && (
+                  <div className="mt-3 flex items-center justify-between gap-2 text-[12px] text-[#5B726E]">
+                    <span>
+                      Page {directoryPage}
+                      {directoryTotal !== null ? ` • ${directoryTotal.toLocaleString()} total` : ''}
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={directoryPage <= 1 || directoryLoading}
+                        onClick={() => setDirectoryPage((p) => Math.max(1, p - 1))}
+                        className="rounded-xl border border-[#CFDBD6] bg-white px-3 py-1.5 text-[12px] font-bold text-[#103E38] hover:bg-[#E1FAEC] disabled:opacity-50 cursor-pointer"
+                      >
+                        Previous
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!directoryHasMore || directoryLoading}
+                        onClick={() => setDirectoryPage((p) => p + 1)}
+                        className="rounded-xl border border-[#CFDBD6] bg-white px-3 py-1.5 text-[12px] font-bold text-[#103E38] hover:bg-[#E1FAEC] disabled:opacity-50 cursor-pointer"
+                      >
+                        Next
+                      </button>
+                    </div>
                   </div>
                 )}
               </GovernancePanel>
@@ -1572,6 +1658,32 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
                         </div>
                       </div>
                     ))}
+                  </div>
+                )}
+                {(directoryPage > 1 || directoryHasMore || (directoryTotal !== null && directoryTotal > 50)) && (
+                  <div className="mt-3 flex items-center justify-between gap-2 text-[12px] text-[#5B726E]">
+                    <span>
+                      Page {directoryPage}
+                      {directoryTotal !== null ? ` • ${directoryTotal.toLocaleString()} total` : ''}
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={directoryPage <= 1 || directoryLoading}
+                        onClick={() => setDirectoryPage((p) => Math.max(1, p - 1))}
+                        className="rounded-xl border border-[#CFDBD6] bg-white px-3 py-1.5 text-[12px] font-bold text-[#103E38] hover:bg-[#E1FAEC] disabled:opacity-50 cursor-pointer"
+                      >
+                        Previous
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!directoryHasMore || directoryLoading}
+                        onClick={() => setDirectoryPage((p) => p + 1)}
+                        className="rounded-xl border border-[#CFDBD6] bg-white px-3 py-1.5 text-[12px] font-bold text-[#103E38] hover:bg-[#E1FAEC] disabled:opacity-50 cursor-pointer"
+                      >
+                        Next
+                      </button>
+                    </div>
                   </div>
                 )}
               </GovernancePanel>
@@ -1877,6 +1989,32 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
                     ))}
                   </div>
                 )}
+                {(directoryPage > 1 || directoryHasMore || (directoryTotal !== null && directoryTotal > 50)) && (
+                  <div className="mt-3 flex items-center justify-between gap-2 text-[12px] text-[#5B726E]">
+                    <span>
+                      Page {directoryPage}
+                      {directoryTotal !== null ? ` • ${directoryTotal.toLocaleString()} total` : ''}
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={directoryPage <= 1 || directoryLoading}
+                        onClick={() => setDirectoryPage((p) => Math.max(1, p - 1))}
+                        className="rounded-xl border border-[#CFDBD6] bg-white px-3 py-1.5 text-[12px] font-bold text-[#103E38] hover:bg-[#E1FAEC] disabled:opacity-50 cursor-pointer"
+                      >
+                        Previous
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!directoryHasMore || directoryLoading}
+                        onClick={() => setDirectoryPage((p) => p + 1)}
+                        className="rounded-xl border border-[#CFDBD6] bg-white px-3 py-1.5 text-[12px] font-bold text-[#103E38] hover:bg-[#E1FAEC] disabled:opacity-50 cursor-pointer"
+                      >
+                        Next
+                      </button>
+                    </div>
+                  </div>
+                )}
               </GovernancePanel>
             </div>
           )}
@@ -1932,6 +2070,32 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
                         )}
                       </div>
                     ))}
+                  </div>
+                )}
+                {(directoryPage > 1 || directoryHasMore || (directoryTotal !== null && directoryTotal > 50)) && (
+                  <div className="mt-3 flex items-center justify-between gap-2 text-[12px] text-[#5B726E]">
+                    <span>
+                      Page {directoryPage}
+                      {directoryTotal !== null ? ` • ${directoryTotal.toLocaleString()} total` : ''}
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={directoryPage <= 1 || directoryLoading}
+                        onClick={() => setDirectoryPage((p) => Math.max(1, p - 1))}
+                        className="rounded-xl border border-[#CFDBD6] bg-white px-3 py-1.5 text-[12px] font-bold text-[#103E38] hover:bg-[#E1FAEC] disabled:opacity-50 cursor-pointer"
+                      >
+                        Previous
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!directoryHasMore || directoryLoading}
+                        onClick={() => setDirectoryPage((p) => p + 1)}
+                        className="rounded-xl border border-[#CFDBD6] bg-white px-3 py-1.5 text-[12px] font-bold text-[#103E38] hover:bg-[#E1FAEC] disabled:opacity-50 cursor-pointer"
+                      >
+                        Next
+                      </button>
+                    </div>
                   </div>
                 )}
               </GovernancePanel>

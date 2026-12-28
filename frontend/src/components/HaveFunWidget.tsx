@@ -110,8 +110,8 @@ export function HaveFunWidget({ highlights, onNavigateFunZone }: HaveFunWidgetPr
       </div>
 
       {slides.length > 1 && (
-        <div className="flex items-center justify-between px-3 pb-2">
-          <div className="flex items-center gap-1">
+        <div className="flex items-center justify-end px-3 pb-2 md:justify-between">
+          <div className="hidden items-center gap-1 md:flex">
             <button
               type="button"
               onClick={() => scrollToSlide(current - 1)}

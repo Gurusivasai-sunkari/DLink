@@ -37,6 +37,10 @@ class ModerationDecision:
 class ModerationClassifier(ABC):
     """Pluggable interface allowing a future ML classifier without route changes."""
 
+    def warmup(self) -> bool:
+        """Optional one-time startup warmup; returns True when ready."""
+        return False
+
     @abstractmethod
     def evaluate(
         self,
@@ -172,26 +176,42 @@ class HybridModerationClassifier(ModerationClassifier):
         self._flag_threshold = flag_threshold
         self._high_risk_threshold = high_risk_threshold
         self._model: Any = None
+        self._model_state: Literal["idle", "loading", "ready", "failed"] = "idle"
         self._model_load_attempted = False
         self._load_lock = threading.Lock()
 
+    @property
+    def model_state(self) -> str:
+        return self._model_state
+
     def _get_model(self) -> Any:
-        if self._model_load_attempted:
+        # Only fast-path once loading has COMPLETED so concurrent callers wait on
+        # _load_lock instead of observing self._model == None during joblib.load().
+        if self._model_state in ("ready", "failed") or (
+            self._model_load_attempted and self._model is not None
+        ):
             return self._model
         with self._load_lock:
-            if self._model_load_attempted:
+            if self._model_state in ("ready", "failed") or (
+                self._model_load_attempted and self._model is not None
+            ):
                 return self._model
-            self._model_load_attempted = True
+            self._model_state = "loading"
             if not self._model_path.exists():
                 logger.warning(
                     "ML moderation model not found at %s; falling back to trie-only moderation.",
                     self._model_path,
                 )
+                self._model = None
+                self._model_state = "failed"
+                self._model_load_attempted = True
                 return None
             try:
                 import joblib
 
-                self._model = joblib.load(self._model_path)
+                loaded = joblib.load(self._model_path)
+                self._model = loaded
+                self._model_state = "ready"
                 logger.info("Loaded ML moderation model from %s", self._model_path)
             except Exception as exc:
                 logger.warning(
@@ -200,7 +220,25 @@ class HybridModerationClassifier(ModerationClassifier):
                     type(exc).__name__,
                 )
                 self._model = None
+                self._model_state = "failed"
+            finally:
+                self._model_load_attempted = True
             return self._model
+
+    def warmup(self) -> bool:
+        """Load the ML moderation artifact once and run a tiny dummy inference."""
+        started = time.perf_counter()
+        model = self._get_model()
+        if model is None:
+            return False
+        try:
+            model.predict_proba(["hello campus"])
+            elapsed_ms = (time.perf_counter() - started) * 1000.0
+            logger.info("ML moderation warmup complete in %.1f ms", elapsed_ms)
+            return True
+        except Exception as exc:
+            logger.warning("ML moderation warmup inference failed (%s)", type(exc).__name__)
+            return False
 
     def evaluate(
         self,

@@ -296,8 +296,14 @@ export const apiClient = {
       '/api/users/me/stats'
     );
   },
-  getMyProfilePosts() {
-    return request<{ posts: any[] }>('/api/users/me/posts');
+  getMyProfilePosts(params?: { page?: number; limit?: number }) {
+    const qs = new URLSearchParams();
+    if (params?.page) qs.set('page', String(params.page));
+    if (params?.limit) qs.set('limit', String(params.limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<{ posts: any[]; page?: number; limit?: number; total?: number; hasMore?: boolean }>(
+      `/api/users/me/posts${suffix}`
+    );
   },
   toggleArchivePost(postId: string) {
     return request<{ id: string; isArchived: boolean }>(
@@ -399,7 +405,7 @@ export const apiClient = {
   },
 
   // Posts, Comments, Reactions, Bookmarks & Reports
-  listPosts(params?: { page?: number; limit?: number; communityId?: string; filter?: string; category?: string; tag?: string }, options?: SharedReadOptions) {
+  listPosts(params?: { page?: number; limit?: number; communityId?: string; filter?: string; category?: string; tag?: string; cursor?: string; compact?: boolean }, options?: SharedReadOptions) {
     const qs = new URLSearchParams();
     if (params?.page) qs.set('page', String(params.page));
     if (params?.limit) qs.set('limit', String(params.limit));
@@ -407,16 +413,19 @@ export const apiClient = {
     if (params?.filter) qs.set('filter', params.filter);
     if (params?.category) qs.set('category', params.category);
     if (params?.tag) qs.set('tag', params.tag);
+    if (params?.cursor) qs.set('cursor', params.cursor);
+    if (params?.compact) qs.set('compact', 'true');
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return sharedGet<{ posts: any[]; highlights?: ForYouHighlight[]; page: number; limit: number }>(`/api/posts${suffix}`, options?.scope ? { ...options, group: 'feed:' + options.scope } : options);
+    return sharedGet<{ posts: any[]; highlights?: ForYouHighlight[]; page: number; limit: number; hasMore?: boolean; cursor?: string; feedSessionId?: string; responseVersion?: number }>(`/api/posts${suffix}`, options?.scope ? { ...options, group: 'feed:' + options.scope } : options);
   },
   listOfficialHashtags() {
     return request<{ hashtags: Array<{ id: string; slug: string; displayName: string; isOfficial: boolean; status: 'ACTIVE' | 'INACTIVE' | 'ARCHIVED' }> }>(
       '/api/posts/hashtags/official'
     );
   },
-  getPost(postId: string, signal?: AbortSignal) {
-    return request<{ post: any }>(`/api/posts/${encodeURIComponent(postId)}`, { signal });
+  getPost(postId: string, signal?: AbortSignal, options?: { recordView?: boolean }) {
+    const qs = options?.recordView === false ? '?recordView=false' : '';
+    return request<{ post: any }>(`/api/posts/${encodeURIComponent(postId)}${qs}`, { signal });
   },
   createPost(payload: {
     communityId?: string;
@@ -875,9 +884,13 @@ export const apiClient = {
       suspendedUsers: number;
     }>('/api/admin/overview');
   },
-  listStudents(search?: string) {
-    const qs = search ? `?q=${encodeURIComponent(search)}` : '';
-    return request<{ students: UserProfile[] }>(`/api/admin/students${qs}`);
+  listStudents(search?: string, options?: { page?: number; pageSize?: number }) {
+    const qs = new URLSearchParams();
+    if (search) qs.set('q', search);
+    if (options?.page) qs.set('page', String(options.page));
+    if (options?.pageSize) qs.set('pageSize', String(options.pageSize));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<{ students: UserProfile[]; total?: number; page?: number; pageSize?: number; hasMore?: boolean }>(`/api/admin/students${suffix}`);
   },
   changeStudentRole(studentId: string, role: UserRole, reason?: string, temporaryPassword?: string) {
     return request<{ user: UserProfile }>(`/api/admin/students/${encodeURIComponent(studentId)}/role`, {
@@ -1587,12 +1600,20 @@ export const apiClient = {
 
 const ownedMediaBlobs = new Set<string>();
 function protectedPostMedia(src: string) {
-  return /^\/api\/posts\/[^/?#]+\/(media|legacy-media)\/[^/?#]+\/access(?:\?|$)/.test(src);
+  return (
+    /^\/api\/posts\/[^/?#]+\/(media|legacy-media)\/[^/?#]+\/access(?:\?|$)/.test(src) ||
+    /^\/api\/fun-zone\/(memes|creative)\/[^/?#]+\/media\/[^/?#]+\/access(?:\?|$)/.test(src)
+  );
 }
 function scopedMediaPath(asset: string): string | undefined {
   const parts = asset.split('|');
-  if (parts.length !== 4 || parts[0] !== 'post-media' || !['media', 'legacy-media'].includes(parts[2])) return;
-  return `/api/posts/${encodeURIComponent(parts[1])}/${parts[2]}/${encodeURIComponent(parts[3])}/access`;
+  if (parts.length === 4 && parts[0] === 'post-media' && ['media', 'legacy-media'].includes(parts[2])) {
+    return `/api/posts/${encodeURIComponent(parts[1])}/${parts[2]}/${encodeURIComponent(parts[3])}/access`;
+  }
+  if (parts.length === 4 && parts[0] === 'fun-zone-media' && ['memes', 'creative'].includes(parts[1])) {
+    return `/api/fun-zone/${parts[1]}/${encodeURIComponent(parts[2])}/media/${encodeURIComponent(parts[3])}/access`;
+  }
+  return;
 }
 async function opaqueMedia(path: string, variant: 'original' | 'feed' | 'thumb') {
   const owner = sessionBoundary.capture();
@@ -1618,6 +1639,11 @@ export function isPrivateMediaAccessPath(src: string): string | null {
   const scoped = src.match(/^\/api\/posts\/([^/?#]+)\/(media|legacy-media)\/([^/?#]+)\/access(?:\?|$)/);
   if (scoped) {
     try { return ['post-media', decodeURIComponent(scoped[1]), scoped[2], decodeURIComponent(scoped[3])].join('|'); }
+    catch { return null; }
+  }
+  const fz = src.match(/^\/api\/fun-zone\/(memes|creative)\/([^/?#]+)\/media\/([^/?#]+)\/access(?:\?|$)/);
+  if (fz) {
+    try { return ['fun-zone-media', fz[1], decodeURIComponent(fz[2]), decodeURIComponent(fz[3])].join('|'); }
     catch { return null; }
   }
   const match = src.match(/^\/api\/media\/([^/?#]+)\/access/);

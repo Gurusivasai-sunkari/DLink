@@ -1,0 +1,59 @@
+# Fail-closed compiled ARM template contract checks for appservice-sitecontainers.bicep
+$ErrorActionPreference = "Stop"
+$scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$bicepPath = Join-Path $scriptDir "appservice-sitecontainers.bicep"
+
+function Assert-Check($Condition, [string]$Message) {
+    if (-not $Condition) { throw "Sitecontainers contract FAIL: $Message" }
+}
+
+$raw = bicep build $bicepPath --stdout
+if ($LASTEXITCODE -ne 0) { throw "bicep build failed for $bicepPath" }
+$t = $raw | ConvertFrom-Json
+
+# 1. Exact resource inventory: serverfarms, sites, sitecontainers/main, sitecontainers/redis
+$types = @($t.resources | ForEach-Object { $_.type })
+Assert-Check ($types.Count -eq 4) "Expected 4 resources, got $($types.Count)"
+Assert-Check ($types -contains 'Microsoft.Web/serverfarms') "Missing serverfarms"
+Assert-Check ($types -contains 'Microsoft.Web/sites') "Missing sites"
+Assert-Check ((@($types | Where-Object { $_ -eq 'Microsoft.Web/sites/sitecontainers' })).Count -eq 2) "Expected 2 sitecontainers (main + redis)"
+
+# 2. Single Basic B2 plan, no scaling surprises
+$plan = $t.resources | Where-Object { $_.type -eq 'Microsoft.Web/serverfarms' }
+Assert-Check ($plan.sku.tier -eq 'Basic' -and $plan.sku.capacity -eq 1) "Must be single-instance Basic tier"
+Assert-Check ($plan.properties.reserved -eq $true) "Must be Linux (reserved=true)"
+Assert-Check ($plan.properties.elasticScaleEnabled -eq $false -and $plan.properties.maximumElasticWorkerCount -eq 1) "Elastic scaling must be disabled"
+
+# 3. Site configuration: SITECONTAINERS, HTTPS-only, no affinity, DB-free liveness
+$site = $t.resources | Where-Object { $_.type -eq 'Microsoft.Web/sites' }
+Assert-Check ($site.properties.httpsOnly -eq $true) "httpsOnly must be true"
+Assert-Check ($site.properties.clientAffinityEnabled -eq $false) "clientAffinityEnabled must be false"
+Assert-Check ($site.properties.siteConfig.linuxFxVersion -eq 'SITECONTAINERS') "linuxFxVersion must be SITECONTAINERS"
+Assert-Check ($site.properties.siteConfig.alwaysOn -eq $true) "alwaysOn must be true"
+Assert-Check ($t.parameters.healthCheckPath.allowedValues.Count -eq 1 -and $t.parameters.healthCheckPath.allowedValues[0] -eq '/api/health/live') "healthCheckPath must be locked to /api/health/live"
+Assert-Check ($t.parameters.uvicornWorkers.allowedValues -contains '1' -and $t.parameters.uvicornWorkers.allowedValues -contains '2') "uvicornWorkers must allow 1 or 2"
+
+# 4. Enforced settings contract
+$es = $t.variables.enforcedSettings
+Assert-Check ($es.WEBSITE_WARMUP_PATH -eq '/api/health/ready') "Warmup path must be /api/health/ready"
+Assert-Check ($es.AUTH_IDLE_DISCONNECT_SECONDS -eq '240') "AUTH_IDLE_DISCONNECT_SECONDS must be 240"
+Assert-Check ($es.OMP_NUM_THREADS -eq '1' -and $es.OPENBLAS_NUM_THREADS -eq '1') "Native BLAS threads must be bounded to 1"
+Assert-Check ($es.REDIS_URL -match '127\.0\.0\.1:6379') "REDIS_URL must bind to localhost 127.0.0.1:6379"
+
+# 5. Redis sidecar security: localhost-only, 128mb noeviction, no inherited secrets
+$redis = $t.resources | Where-Object { $_.type -eq 'Microsoft.Web/sites/sitecontainers' -and $_.name -like "*'redis'*" }
+Assert-Check ($null -ne $redis) "Missing redis sidecar resource"
+Assert-Check ($redis.properties.isMain -eq $false) "Redis sidecar must have isMain=false"
+Assert-Check ($redis.properties.inheritAppSettingsAndConnectionStrings -eq $false) "Redis sidecar must NOT inherit app settings/secrets"
+Assert-Check ($redis.properties.startUpCommand -match '--bind 127\.0\.0\.1') "Redis must bind to 127.0.0.1 only"
+Assert-Check ($redis.properties.startUpCommand -match '--maxmemory 128mb') "Redis must enforce 128mb limit"
+Assert-Check ($redis.properties.startUpCommand -match '--maxmemory-policy noeviction') "Redis must use noeviction policy"
+Assert-Check ($redis.properties.startUpCommand -match '--protected-mode yes') "Redis must enable protected-mode"
+
+# 6. Single-worker fallback condition
+Assert-Check ($redis.condition -eq "[variables('useRedis')]") "Redis sidecar must be conditional on useRedis (single-worker fallback)"
+
+# 7. Ensure no hardcoded real secrets or tenant/subscription IDs
+Assert-Check ($raw -notmatch '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}') "Template must not contain hardcoded GUIDs"
+
+Write-Host "appservice-sitecontainers.bicep contract: PASS (all 7 sections verified)"

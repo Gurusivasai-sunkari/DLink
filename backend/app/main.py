@@ -27,6 +27,7 @@ from app.integrations.realtime.socketio_server import (
 from app.integrations.redis_client import check_redis_readiness, close_redis_clients
 from app.integrations.storage.registry import get_media_storage
 from app.integrations.storage.s3_compatible import close_s3_clients
+from app.moderation.pipeline import moderation_pipeline
 from app.services.feed_admission import HeavyFeedAdmissionMiddleware
 
 logger = logging.getLogger("dlink")
@@ -42,6 +43,15 @@ async def lifespan(app_instance: FastAPI):
             start_realtime_control_listener()
         except Exception as exc:
             raise RuntimeError(f"Realtime startup failed ({type(exc).__name__}).") from None
+        # Warm up ML moderation once per worker outside test runs so the first student
+        # write request never pays the joblib cold-load penalty.
+        if get_settings().environment.strip().lower() != "test":
+            import anyio
+
+            try:
+                await anyio.to_thread.run_sync(moderation_pipeline.warmup)
+            except Exception as exc:
+                logger.warning("ML moderation startup warmup skipped (%s)", type(exc).__name__)
         yield
     finally:
         app_instance.state.shutting_down = True
@@ -116,7 +126,16 @@ def create_fastapi_app() -> FastAPI:
                 "default-src 'none'; frame-ancestors 'none'"
             )
         elapsed_ms = round((time.monotonic() - started) * 1000, 1)
-        runtime_metrics.record_request(response.status_code, elapsed_ms)
+        route_obj = request.scope.get("route")
+        route_path = getattr(route_obj, "path", None) or request.url.path
+        route_key = f"{request.method} {route_path}"
+        error_code = response.headers.get("X-DLink-Error-Code")
+        runtime_metrics.record_request(
+            response.status_code,
+            elapsed_ms,
+            route_key=route_key,
+            error_code=error_code,
+        )
         if settings.environment != "test" and (
             not is_prod or response.status_code >= 400 or elapsed_ms >= 500.0
         ):
@@ -218,9 +237,15 @@ def create_fastapi_app() -> FastAPI:
 
             limiter = anyio.to_thread.current_default_thread_limiter()
             stats = limiter.statistics()
+            from app.services.feed_cache import get_fragment_cache_stats, get_global_for_you_pool_stats
+
             return {
                 "runtime": runtime_metrics.snapshot(),
                 "pool": get_pool_stats(),
+                "cache": {
+                    "fragments": get_fragment_cache_stats(),
+                    "forYouPool": get_global_for_you_pool_stats(),
+                },
                 "threads": {
                     "borrowed": stats.borrowed_tokens,
                     "total": stats.total_tokens,

@@ -5,9 +5,75 @@ export const feedPageSize = 20;
 export interface FeedScope { filter: string; tag: string | null }
 
 export const normalizeFeedTag = (tag: string | null) => tag?.trim().replace(/^#/, '').trim().toLowerCase() || null;
+
+export function matchesFeedScope(post: CommunityPost, feed: FeedScope): boolean {
+  if (post.isArchived || post.moderationStatus === 'removed') return false;
+  if (post.category === 'question') return false;
+  if (feed.filter === 'opinions' && post.category !== 'opinion') return false;
+  if (feed.filter === 'confessions' && post.category !== 'confession') return false;
+  const targetTag = normalizeFeedTag(feed.tag);
+  if (targetTag) {
+    const tags = Array.isArray(post.tags) ? post.tags : [];
+    if (!tags.some((t) => normalizeFeedTag(t) === targetTag)) return false;
+  }
+  return true;
+}
+
+export function queueIncomingFeedPost(
+  live: CommunityPost[],
+  pending: CommunityPost[],
+  incoming: CommunityPost,
+  feed: FeedScope,
+  allowed: (post: CommunityPost) => boolean,
+): CommunityPost[] {
+  if (!allowed(incoming) || !matchesFeedScope(incoming, feed)) return pending;
+  if (live.some((p) => p.id === incoming.id)) return pending;
+  if (pending.some((p) => p.id === incoming.id)) return pending;
+  return [incoming, ...pending];
+}
+
+export function flushPendingFeedPosts(
+  live: CommunityPost[],
+  pending: CommunityPost[],
+  feed: FeedScope,
+  allowed: (post: CommunityPost) => boolean,
+): { nextPosts: CommunityPost[]; remainingPending: CommunityPost[] } {
+  if (pending.length === 0) return { nextPosts: live, remainingPending: pending };
+  const existing = new Set(live.map((p) => p.id));
+  const fresh: CommunityPost[] = [];
+  const seenFresh = new Set<string>();
+  const remainingPending: CommunityPost[] = [];
+  for (const post of pending) {
+    if (!allowed(post)) continue;
+    if (!matchesFeedScope(post, feed)) {
+      remainingPending.push(post);
+      continue;
+    }
+    if (existing.has(post.id) || seenFresh.has(post.id)) continue;
+    seenFresh.add(post.id);
+    fresh.push(post);
+  }
+  if (fresh.length === 0) {
+    return {
+      nextPosts: live,
+      remainingPending: remainingPending.length === pending.length ? pending : remainingPending,
+    };
+  }
+  const combined = [...fresh, ...live];
+  if (feed.filter !== 'for_you') {
+    combined.sort((a, b) =>
+      b.createdAtMs - a.createdAtMs || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
+  }
+  return { nextPosts: combined, remainingPending };
+}
 export const feedKey = (feed: FeedScope) => JSON.stringify([feed.filter, feed.tag, feedPageSize]);
-export const feedReadArgs = (feed: FeedScope, page: number) => ({
-  filter: feed.filter, tag: feed.tag ?? undefined, page, limit: feedPageSize,
+export const feedReadArgs = (feed: FeedScope, page: number, cursor?: string | null) => ({
+  filter: feed.filter,
+  tag: feed.tag ?? undefined,
+  page,
+  limit: feedPageSize,
+  compact: true,
+  ...(cursor ? { cursor } : {}),
 });
 
 export function ownFeedRequest(sequence: { current: number }, generation = sequence.current) {

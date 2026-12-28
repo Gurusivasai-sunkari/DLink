@@ -10,8 +10,9 @@ import { imageViewer } from './components/media/imageViewerState';
 import { normalizeSearchQuery } from './services/remoteSearch';
 import { createInFlightReads, createRecoveryCycle, isCancelledRead } from './services/inFlightReads';
 import {
-  claimFeedPage, emptyFeedBoundary, feedBoundary, feedKey, feedReadArgs, mergeChatHistory, mergeRecoveryRecords,
-  normalizeFeedTag, ownFeedRequest, reconcileFeedPosts, wireFeedPage,
+  claimFeedPage, emptyFeedBoundary, feedBoundary, feedKey, feedReadArgs, flushPendingFeedPosts,
+  matchesFeedScope, mergeChatHistory, mergeRecoveryRecords,
+  normalizeFeedTag, ownFeedRequest, queueIncomingFeedPost, reconcileFeedPosts, wireFeedPage,
   type FeedBoundary,
 } from './services/feedReconciliation';
 import type { ForYouHighlight } from './types';
@@ -586,11 +587,14 @@ function SessionApp({ initialNotice, resetView }: {
   const [feedFilter, setFeedFilter] = useState<FeedFilter>('for_you');
   const feedSelectionRef = useRef<{ filter: FeedFilter; tag: string | null }>({ filter: 'for_you', tag: null });
   const [pendingFeedPosts, setPendingFeedPosts] = useState<CommunityPost[]>([]);
+  const pendingFeedPostsRef = useRef<CommunityPost[]>([]);
+  pendingFeedPostsRef.current = pendingFeedPosts;
   const [feedLoading, setFeedLoading] = useState(false);
   const feedRequestSeqRef = useRef(0);
   const [renderedFeedGeneration, setRenderedFeedGeneration] = useState(0);
   const [homeHighlights, setHomeHighlights] = useState<ForYouHighlight[]>([]);
   const feedBoundaryRef = useRef<FeedBoundary>(emptyFeedBoundary);
+  const feedCursorRef = useRef<string | null>(null);
   const [renderedBoundary, setRenderedBoundary] = useState<FeedBoundary>(emptyFeedBoundary);
   const feedCacheRef = useRef(new Map<string, {
     posts: CommunityPost[];
@@ -623,7 +627,9 @@ function SessionApp({ initialNotice, resetView }: {
             const mappedComms = res.communities.map(mapBackendCommunity);
             reconcileCommunities(mappedComms);
             const joined = mappedComms.filter((c) => c.isJoined && roomAccess.current.allows(c.id));
-            joined.forEach((c) => realtimeClient.joinCommunity(c.id));
+            if (joined.length > 0) {
+              realtimeClient.joinCommunities(joined.map((c) => c.id));
+            }
             const activeCid = activeChatIdRef.current;
             if (activeCid) {
               void loadCommunityMessages(activeCid).catch(() => undefined);
@@ -918,15 +924,17 @@ function SessionApp({ initialNotice, resetView }: {
       const wire = wireFeedPage(response.posts, highlights);
       const incoming = response.posts.map((post) => mapBackendPost(post, uid)).filter(canRetainPost);
       if (feed.filter === 'for_you') setHomeHighlights(highlights);
-      const next = feedBoundary(feedBoundaryRef.current, 1, wire.ids, wire.full, wire.slots);
+      feedCursorRef.current = typeof response.cursor === 'string' && response.cursor ? response.cursor : null;
+      const serverHasMore = typeof response.hasMore === 'boolean' ? response.hasMore : wire.full;
+      const next = feedBoundary(feedBoundaryRef.current, 1, wire.ids, serverHasMore, wire.slots);
       feedBoundaryRef.current = next;
       setRenderedBoundary(next);
       setHasMorePosts(next.hasMore);
 
-      const deferNewPosts = recovery && feed.filter === 'for_you';
+      const deferNewPosts = recovery && renderedFeedRef.current.posts.length > 0;
       if (deferNewPosts) {
         const known = new Set(renderedFeedRef.current.posts.map((post) => post.id));
-        const unseen = incoming.filter((post) => !known.has(post.id));
+        const unseen = incoming.filter((post) => !known.has(post.id) && matchesFeedScope(post, feed));
         if (unseen.length) setPendingFeedPosts((prev) => {
           if (!ownsResult()) return prev;
           const queued = new Set(prev.map((post) => post.id));
@@ -1021,15 +1029,27 @@ function SessionApp({ initialNotice, resetView }: {
 
   useEffect(() => {
     let studyRead = 0;
-    const refreshStudy = () => {
+    let studyDebounceTimer: number | null = null;
+    const reactionVersions = new Map<string, number>();
+    const refreshStudyFallback = () => {
       if (!isMountedRef.current || !hasBackendAuth()) return;
-      const read = ++studyRead;
-      const { signal } = sessionBoundary.capture();
-      const baseline = new Map(collectionsRef.current.doubts.map((doubt) => [doubt.id, doubt]));
-      void apiClient.listDoubts().then((response) => {
-        if (signal.aborted || !isMountedRef.current || read !== studyRead) return;
-        setDoubts((current) => mergeRecoveryRecords(current, response.doubts.map(mapBackendDoubt), baseline));
-      }).catch(() => undefined);
+      // Never trigger campus-wide Study Hub refetches for users not using Study Hub.
+      if (sectionLoadStateRef.current.study !== 'loaded') {
+        sectionLoadStateRef.current.study = 'idle';
+        return;
+      }
+      if (studyDebounceTimer !== null) return;
+      studyDebounceTimer = window.setTimeout(() => {
+        studyDebounceTimer = null;
+        if (!isMountedRef.current || !hasBackendAuth()) return;
+        const read = ++studyRead;
+        const { signal } = sessionBoundary.capture();
+        const baseline = new Map(collectionsRef.current.doubts.map((doubt) => [doubt.id, doubt]));
+        void apiClient.listDoubts().then((response) => {
+          if (signal.aborted || !isMountedRef.current || read !== studyRead) return;
+          setDoubts((current) => mergeRecoveryRecords(current, response.doubts.map(mapBackendDoubt), baseline));
+        }).catch(() => undefined);
+      }, 250);
     };
     const unsubs = [
       realtimeClient.subscribe<{ postId: string; bookmarked: boolean; eventId?: string }>('bookmark:updated', ev => {
@@ -1040,14 +1060,36 @@ function SessionApp({ initialNotice, resetView }: {
         if (!isMountedRef.current || !ev?.post?.id) return;
         const mapped = mapBackendPost(ev.post, currentUserIdRef.current);
         if (!canRetainPost(mapped)) return;
-        setPosts((prev) => {
-          if (prev.some((p) => p.id === mapped.id)) return prev;
-          return [mapped, ...prev];
-        });
+        const activeFeed = feedSelectionRef.current;
+        if (!matchesFeedScope(mapped, activeFeed)) return;
+        // Keep the user's reading position and personalized For You ranking stable:
+        // route incoming realtime posts into the pending queue instead of prepending directly.
+        if (renderedFeedRef.current.posts.some((p) => p.id === mapped.id)) return;
+        setPendingFeedPosts((prev) =>
+          queueIncomingFeedPost(renderedFeedRef.current.posts, prev, mapped, activeFeed, canRetainPost)
+        );
       }),
       realtimeClient.subscribe<{ id: string }>('post:deleted', (ev) => {
         if (!isMountedRef.current || !ev?.id) return;
         invalidatePost(ev.id, undefined, true);
+      }),
+      realtimeClient.subscribe<{ id: string; isArchived: boolean; version?: number }>('post:archived', (ev) => {
+        if (!isMountedRef.current || !ev?.id || typeof ev.isArchived !== 'boolean') return;
+        if (ev.isArchived) {
+          setPosts((prev) => prev.filter((p) => p.id !== ev.id));
+          setPendingFeedPosts((prev) => prev.filter((p) => p.id !== ev.id));
+        } else {
+          updatePostInteraction(ev.id, (post) => ({ ...post, isArchived: false }));
+        }
+      }),
+      realtimeClient.subscribe<{ postId: string; isOwnPost: boolean }>('post:owned', (ev) => {
+        if (!isMountedRef.current || !ev?.postId || ev.isOwnPost !== true) return;
+        // Private owner-only signal for approved anonymous posts: grant ownership
+        // controls immediately without disclosing identity to unrelated viewers.
+        updatePostInteraction(ev.postId, (post) => ({ ...post, isOwnPost: true }));
+        setPendingFeedPosts((prev) =>
+          prev.map((p) => (p.id === ev.postId ? { ...p, isOwnPost: true } : p))
+        );
       }),
       realtimeClient.subscribe<{
         user: { id: string; displayName?: string; avatarId?: string | null; department?: string; year?: string };
@@ -1138,12 +1180,51 @@ function SessionApp({ initialNotice, resetView }: {
         postId: string;
         reactions: Partial<Record<ReactionType, number>>;
         likes: number;
+        version?: number;
       }>('reaction:updated', (ev) => {
         if (!isMountedRef.current || !ev?.postId) return;
-        if (reactionIntents.has(ev.postId)) return;
+        const hasVersion = typeof ev.version === 'number' && Number.isFinite(ev.version);
+        if (hasVersion) {
+          const prevVersion = reactionVersions.get(ev.postId) ?? 0;
+          if (ev.version! < prevVersion) return;
+          reactionVersions.set(ev.postId, ev.version!);
+        } else if (reactionIntents.has(ev.postId)) {
+          return;
+        }
+        if (reactionIntents.has(ev.postId) && !hasVersion) return;
         updatePostInteraction(ev.postId, (post) => ({
           ...post, reactions: ev.reactions || {}, likes: Math.max(0, Number(ev.likes ?? 0)),
         }));
+      }),
+      realtimeClient.subscribe<{
+        postId: string;
+        poll: {
+          question?: string;
+          options: Array<{ id: string; text: string; votes: number; percentage: number }>;
+          totalVotes: number;
+        };
+      }>('poll:updated', (ev) => {
+        if (!isMountedRef.current || !ev?.postId || !ev?.poll) return;
+        updatePostInteraction(ev.postId, (post) => {
+          if (!post.poll) return post;
+          const totalVotes = Math.max(0, Number(ev.poll.totalVotes ?? 0));
+          const byId = new Map(ev.poll.options.map((opt) => [opt.id, opt]));
+          return {
+            ...post,
+            poll: {
+              ...post.poll,
+              totalVotes,
+              options: post.poll.options.map((opt) => {
+                const updated = byId.get(opt.id);
+                if (!updated) return opt;
+                return {
+                  ...opt,
+                  votes: Math.max(0, Number(updated.votes ?? opt.votes)),
+                };
+              }),
+            },
+          };
+        });
       }),
       realtimeClient.subscribe<{ report: any }>('moderation:report_updated', (ev) => {
         if (!isMountedRef.current || !ev?.report?.id) return;
@@ -1197,8 +1278,116 @@ function SessionApp({ initialNotice, resetView }: {
           }).catch(() => {});
         }
       }),
-      realtimeClient.subscribe('study:doubt_created', refreshStudy),
-      realtimeClient.subscribe('study:doubt_updated', refreshStudy),
+      realtimeClient.subscribe<{ id?: string; doubt?: any }>('study:doubt_created', (ev) => {
+        if (!isMountedRef.current || !hasBackendAuth()) return;
+        if (ev?.doubt?.id) {
+          if (sectionLoadStateRef.current.study !== 'loaded') return;
+          const mapped = mapBackendDoubt(ev.doubt);
+          setDoubts((prev) => (prev.some((d) => d.id === mapped.id) ? prev : [mapped, ...prev]));
+          return;
+        }
+        refreshStudyFallback();
+      }),
+      realtimeClient.subscribe<{
+        action?: string;
+        doubtId?: string;
+        answerId?: string;
+        upvotes?: number;
+        isAccepted?: boolean;
+        solved?: boolean;
+        answer?: any;
+      }>('study:doubt_updated', (ev) => {
+        if (!isMountedRef.current || !hasBackendAuth()) return;
+        if (sectionLoadStateRef.current.study !== 'loaded') return;
+        if (!ev?.doubtId) {
+          refreshStudyFallback();
+          return;
+        }
+        if (ev.action === 'doubt_deleted') {
+          setDoubts((prev) => prev.filter((d) => d.id !== ev.doubtId));
+          return;
+        }
+        if (ev.action === 'answer_deleted' && ev.answerId) {
+          setDoubts((prev) =>
+            prev.map((d) =>
+              d.id === ev.doubtId
+                ? { ...d, answers: d.answers.filter((a) => a.id !== ev.answerId) }
+                : d
+            )
+          );
+          return;
+        }
+        if (ev.action === 'answer_upvoted' && ev.answerId && typeof ev.upvotes === 'number') {
+          setDoubts((prev) =>
+            prev.map((d) =>
+              d.id === ev.doubtId
+                ? {
+                    ...d,
+                    answers: d.answers.map((a) =>
+                      a.id === ev.answerId ? { ...a, upvotes: Math.max(0, ev.upvotes!) } : a
+                    ),
+                  }
+                : d
+            )
+          );
+          return;
+        }
+        if (ev.action === 'answer_accepted' && ev.answerId) {
+          setDoubts((prev) =>
+            prev.map((d) =>
+              d.id === ev.doubtId
+                ? {
+                    ...d,
+                    solved: true,
+                    answers: d.answers.map((a) =>
+                      a.id === ev.answerId ? { ...a, isAccepted: true } : a
+                    ),
+                  }
+                : d
+            )
+          );
+          return;
+        }
+        if (ev.action === 'solved_toggled' && typeof ev.solved === 'boolean') {
+          setDoubts((prev) =>
+            prev.map((d) => (d.id === ev.doubtId ? { ...d, solved: Boolean(ev.solved) } : d))
+          );
+          return;
+        }
+        if (ev.action === 'answer_created' && ev.answer?.id) {
+          setDoubts((prev) =>
+            prev.map((d) => {
+              if (d.id !== ev.doubtId) return d;
+              if (d.answers.some((a) => a.id === ev.answer.id)) return d;
+              const raw = ev.answer;
+              return {
+                ...d,
+                answers: [
+                  ...d.answers,
+                  {
+                    id: raw.id,
+                    author: raw.isAnonymous ? 'Anonymous' : raw.author?.displayName || 'Student',
+                    isAnonymous: Boolean(raw.isAnonymous),
+                    isOwnAnswer: false,
+                    authorId: raw.isAnonymous ? undefined : raw.author?.id,
+                    authorAvatarId: raw.isAnonymous ? undefined : raw.author?.avatarId ?? undefined,
+                    authorDept: raw.isAnonymous ? undefined : raw.author?.department ?? undefined,
+                    authorYear: raw.isAnonymous ? undefined : raw.author?.year ?? undefined,
+                    content: raw.content ?? '',
+                    upvotes: Number(raw.upvotes ?? 0),
+                    isAccepted: Boolean(raw.isAccepted),
+                    attachments: Array.isArray(raw.attachments) ? raw.attachments : [],
+                    timestamp: 'Just now',
+                    createdAt: raw.createdAt || new Date().toISOString(),
+                  },
+                ],
+              };
+            })
+          );
+          return;
+        }
+        refreshStudyFallback();
+      }),
       realtimeClient.subscribe<{ community: any }>('community:created', (ev) => {
         if (!isMountedRef.current || !ev?.community?.id) return;
         const mapped = mapBackendCommunity(ev.community);
@@ -1244,8 +1433,37 @@ function SessionApp({ initialNotice, resetView }: {
           );
         }
       ),
-      realtimeClient.subscribe('study:note_created', () => {
+      realtimeClient.subscribe<{ communityId: string; messageId: string; reactions: Record<string, number> }>(
+        'community:message:reacted',
+        (ev) => {
+          if (!isMountedRef.current || !ev?.messageId || !ev?.reactions) return;
+          setCommunityMessages((prev) =>
+            prev.map((m) =>
+              m.id === ev.messageId ? { ...m, reactions: ev.reactions } : m
+            )
+          );
+        }
+      ),
+      realtimeClient.subscribe('fun_zone:schedule_updated', () => {
         if (!isMountedRef.current || !hasBackendAuth()) return;
+        if (sectionLoadStateRef.current.funZone === 'loaded') {
+          void loadFunZoneContent().catch(() => {});
+        } else {
+          sectionLoadStateRef.current.funZone = 'idle';
+        }
+      }),
+      realtimeClient.subscribe<{ id?: string; note?: any }>('study:note_created', (ev) => {
+        if (!isMountedRef.current || !hasBackendAuth()) return;
+        if (ev?.note?.id) {
+          if (sectionLoadStateRef.current.notes !== 'loaded') return;
+          const mapped = mapBackendNote(ev.note);
+          setNotes((prev) => mergeSavedNoteFlags(prev, prev.some((n) => n.id === mapped.id) ? prev : [mapped, ...prev]));
+          return;
+        }
+        if (sectionLoadStateRef.current.notes !== 'loaded') {
+          sectionLoadStateRef.current.notes = 'idle';
+          return;
+        }
         void apiClient
           .listNotes()
           .then((res) => setNotes((prev) => mergeSavedNoteFlags(prev, res.notes.map(mapBackendNote))))
@@ -1253,6 +1471,10 @@ function SessionApp({ initialNotice, resetView }: {
       }),
     ];
     return () => {
+      if (studyDebounceTimer !== null) {
+        window.clearTimeout(studyDebounceTimer);
+        studyDebounceTimer = null;
+      }
       unsubs.forEach((fn) => fn());
     };
   }, [user.id]);
@@ -1466,11 +1688,13 @@ function SessionApp({ initialNotice, resetView }: {
       const baseline = new Map(renderedFeedRef.current.posts.map((post) => [post.id, post]));
       const pendingAtStart = new Set(reactionIntents.keys());
       const pendingCommentLikesAtStart = new Set(commentLikeIntents.keys());
-      const res = await apiClient.listPosts(feedReadArgs(feed, nextPage), { scope: String(generation) });
+      const res = await apiClient.listPosts(feedReadArgs(feed, nextPage, feedCursorRef.current), { scope: String(generation) });
       if (!ownsResult() || !request.isCurrent() || feedBoundaryRef.current !== boundary ||
           roomAccess.current.revision() !== permission) return;
       const wire = wireFeedPage(res.posts, res.highlights);
-      const next = feedBoundary(boundary, nextPage, wire.ids, wire.full);
+      feedCursorRef.current = typeof res.cursor === 'string' && res.cursor ? res.cursor : null;
+      const serverHasMore = typeof res.hasMore === 'boolean' ? res.hasMore : wire.full;
+      const next = feedBoundary(boundary, nextPage, wire.ids, serverHasMore);
       const mapped = res.posts.map((post) => mapBackendPost(post, currentUserIdRef.current));
       feedBoundaryRef.current = next;
       setRenderedBoundary(next);
@@ -1554,15 +1778,19 @@ function SessionApp({ initialNotice, resetView }: {
     selectFeed(filter, feedSelectionRef.current.tag), [selectFeed]);
 
   const handleFlushPendingPosts = useCallback(() => {
-    setPendingFeedPosts((pending) => {
-      if (pending.length === 0) return pending;
-      setPosts((prev) => {
-        const existing = new Set(prev.map((p) => p.id));
-        const fresh = pending.filter((p) => !existing.has(p.id));
-        return fresh.length > 0 ? [...fresh, ...prev] : prev;
-      });
-      return [];
-    });
+    const activeFeed = feedSelectionRef.current;
+    const snapshot = pendingFeedPostsRef.current;
+    if (snapshot.length === 0) return;
+    const { nextPosts, remainingPending } = flushPendingFeedPosts(
+      renderedFeedRef.current.posts,
+      snapshot,
+      activeFeed,
+      canRetainPost,
+    );
+    setPendingFeedPosts(remainingPending);
+    if (nextPosts !== renderedFeedRef.current.posts) {
+      setPosts((prev) => flushPendingFeedPosts(prev, snapshot, activeFeed, canRetainPost).nextPosts);
+    }
   }, []);
 
   const handleTagFilterChange = useCallback((tag: string | null) =>
@@ -1849,6 +2077,13 @@ function SessionApp({ initialNotice, resetView }: {
 
   useEffect(() => {
     const preloadPrimaryRoutes = () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      const nav = navigator as Navigator & {
+        connection?: { saveData?: boolean; effectiveType?: string };
+      };
+      if (nav.connection?.saveData) return;
+      if (nav.connection?.effectiveType === '2g' || nav.connection?.effectiveType === 'slow-2g') return;
+      if (!currentUserIdRef.current) return;
       void import('./pages/CommunitiesPage');
       void import('./features/study-hub/StudyHubPage');
       void import('./features/fun-zone/FunZonePage');
@@ -2028,7 +2263,7 @@ function SessionApp({ initialNotice, resetView }: {
         return reacted;
       },
       reconcile: async () => {
-        const { post: raw } = await apiClient.getPost(postId, AbortSignal.timeout(3000));
+        const { post: raw } = await apiClient.getPost(postId, AbortSignal.timeout(3000), { recordView: false });
         const fresh = mapBackendPost(raw, user.id);
         if (owns()) updatePostInteraction(postId, (item) => ({
           ...item, likes: fresh.likes, reactions: fresh.reactions,
@@ -2101,7 +2336,7 @@ function SessionApp({ initialNotice, resetView }: {
 
     try {
       const result = await deleteWithReconciliation(op.owns, () => apiClient.deletePost(postId), async () => {
-        const { post: raw } = await apiClient.getPost(postId, AbortSignal.timeout(3000));
+        const { post: raw } = await apiClient.getPost(postId, AbortSignal.timeout(3000), { recordView: false });
         return mapBackendPost(raw, user.id);
       });
       if (!op.owns()) return;
@@ -2444,7 +2679,7 @@ function SessionApp({ initialNotice, resetView }: {
         async () => { if (hasBackendAuth()) await apiClient.deleteComment(postId, commentId); },
         async () => {
           try {
-            const { post: fresh } = await apiClient.getPost(postId, AbortSignal.timeout(3000));
+            const { post: fresh } = await apiClient.getPost(postId, AbortSignal.timeout(3000), { recordView: false });
             return mapBackendPost(fresh, user.id);
           } catch (error) {
             if (op.owns() && error instanceof ApiError && denialStatus(error.status)) invalidatePost(postId, post);
@@ -2490,7 +2725,7 @@ function SessionApp({ initialNotice, resetView }: {
         return result.liked;
       },
       reconcile: async () => {
-        const { post: raw } = await apiClient.getPost(postId, AbortSignal.timeout(3000));
+        const { post: raw } = await apiClient.getPost(postId, AbortSignal.timeout(3000), { recordView: false });
         const fresh = findComment(mapBackendPost(raw, user.id).comments, commentId);
         if (fresh && owns()) paint(Boolean(fresh.likedByMe), fresh.likes);
         return Boolean(fresh?.likedByMe);
@@ -2527,6 +2762,11 @@ function SessionApp({ initialNotice, resetView }: {
         };
         // Only add to global Home feed state if it is a global post or explicitly shared to Campus Feed
         if (!createdPost.communityId || createdPost.isSharedToCampus) {
+          setPendingFeedPosts((prev) =>
+            prev.some((p) => p.id === createdPost.id)
+              ? prev.filter((p) => p.id !== createdPost.id)
+              : prev
+          );
           setPosts((prev) => {
             if (prev.some((p) => p.id === createdPost.id)) {
               return prev.map((p) =>

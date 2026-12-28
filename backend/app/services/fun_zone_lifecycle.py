@@ -20,6 +20,12 @@ def invalidate_fun_zone_schedule_cache() -> None:
     """Clear the schedule sync throttle after admin schedule/activate/delete changes."""
     with _sync_lock:
         _last_sync_by_bind.clear()
+    try:
+        from app.services.feed_cache import invalidate_global_highlights
+
+        invalidate_global_highlights()
+    except Exception:
+        pass
 
 
 def _utcnow() -> datetime:
@@ -83,6 +89,17 @@ def sync_scheduled_fun_zone(db: Session, *, force: bool = False) -> None:
     changed_b = _sync_table_schedule(db, CampusBattle, now)
     if changed_q or changed_b:
         db.commit()
+        invalidate_fun_zone_schedule_cache()
+        try:
+            from app.integrations.realtime.socketio_server import emit_realtime_sync
+
+            emit_realtime_sync(
+                "fun_zone:schedule_updated",
+                {"qotdChanged": changed_q, "battleChanged": changed_b},
+                rooms=["campus:global", "role:admin"],
+            )
+        except Exception:
+            pass
     with _sync_lock:
         if len(_last_sync_by_bind) >= 16:
             _last_sync_by_bind.clear()

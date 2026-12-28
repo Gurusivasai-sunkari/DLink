@@ -122,10 +122,13 @@ export function mapBackendPost(raw: any, currentUserId?: string): CommunityPost 
         });
       }
     }
+  } else if (raw.reactionCounts && typeof raw.reactionCounts === 'object') {
+    Object.assign(reactions, raw.reactionCounts);
   } else if (raw.reactions && typeof raw.reactions === 'object') {
     Object.assign(reactions, raw.reactions);
   }
-  const totalLikes = Object.values(reactions).reduce((acc, v) => acc + (v || 0), 0);
+  const countedLikes = Object.values(reactions).reduce((acc, v) => acc + (v || 0), 0);
+  const totalLikes = countedLikes > 0 || typeof raw.likes !== 'number' ? countedLikes : Math.max(0, raw.likes);
   const authorObj = raw.isAnonymous ? undefined : mapAuthor(raw.author);
   const imageUrls = Array.isArray(raw.imageUrls) ? raw.imageUrls : [];
   return {
@@ -159,6 +162,7 @@ export function mapBackendPost(raw: any, currentUserId?: string): CommunityPost 
     comments: Array.isArray(raw.comments) ? raw.comments.map(mapComment) : [],
     moderationStatus: ((raw.moderationStatus || 'PUBLISHED').toLowerCase()) as ModerationStatus,
     reportedBy: [],
+    isArchived: Boolean(raw.isArchived),
     isAnnouncement: Boolean(raw.isAnnouncement),
     isSharedToCampus: Boolean(raw.isSharedToCampus),
     confessionTargetName: raw.confessionTargetName || undefined,
