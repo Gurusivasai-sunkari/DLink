@@ -728,20 +728,43 @@ def list_community_members(
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    comm = db.query(Community).filter(Community.id == community_id).first()
+    comm = db.query(Community.id).filter(Community.id == community_id).first()
     if comm is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Community not found.")
     if not _is_portal_admin(auth.role):
         _require_community_access(db, community_id, auth)
 
-    members = (
-        db.query(CommunityMember)
+    rows = (
+        db.query(
+            User.id,
+            User.displayName,
+            User.handle,
+            User.department,
+            User.year,
+            CommunityMember.role,
+            CommunityMember.status,
+            CommunityMember.joinedAt,
+        )
+        .join(User, CommunityMember.userId == User.id)
         .filter(CommunityMember.communityId == community_id)
-        .options(selectinload(CommunityMember.user))
         .order_by(CommunityMember.joinedAt.asc())
         .all()
     )
-    return {"members": [_safe_member_payload(m) for m in members]}
+    return {
+        "members": [
+            {
+                "id": uid,
+                "displayName": display_name,
+                "handle": handle,
+                "department": dept,
+                "year": year,
+                "role": m_role,
+                "status": m_status,
+                "joinedAt": joined_at.isoformat(),
+            }
+            for uid, display_name, handle, dept, year, m_role, m_status, joined_at in rows
+        ]
+    }
 
 
 @router.patch("/{community_id}/members/{target_user_id}")
@@ -1020,6 +1043,20 @@ def send_community_message(
 
     if msg.moderationStatus == ModerationStatus.PUBLISHED:
         author = None if msg.isAnonymous else (getattr(request.state, "current_user", None) or db.get(User, auth.user_id))
+        reply_payload = None
+        if msg.replyToId:
+            replied = (
+                db.query(CommunityMessage.id, CommunityMessage.isAnonymous, CommunityMessage.text, User.displayName)
+                .outerjoin(User, CommunityMessage.authorId == User.id)
+                .filter(CommunityMessage.id == msg.replyToId, CommunityMessage.communityId == community_id)
+                .first()
+            )
+            if replied is not None:
+                reply_payload = {
+                    "id": replied[0],
+                    "authorLabel": "Anonymous Student" if replied[1] else (replied[3] or "Student"),
+                    "text": (replied[2] or "")[:70],
+                }
         realtime_payload = {
             "id": msg.id,
             "communityId": msg.communityId,
@@ -1031,6 +1068,7 @@ def send_community_message(
             "imageUrl": msg.imageUrl,
             "attachments": serialized_attachments,
             "fileName": msg.fileName,
+            "replyTo": reply_payload,
             "createdAt": msg.createdAt.isoformat(),
         }
         # Release the pooled DB connection before Redis pub/sub network I/O.

@@ -18,7 +18,7 @@ logger = logging.getLogger("dlink.moderation")
 
 ModeratedTargetType = Literal["post", "comment", "reply", "community_message"]
 
-ML_FLAG_THRESHOLD = 0.45
+ML_FLAG_THRESHOLD = 0.70  # Calibrated on campus-domain eval set (P=1.00, R=0.60 cal / 0.67 held-out, 0 FP)
 ML_HIGH_RISK_THRESHOLD = 0.80
 DEFAULT_MODEL_PATH = Path(__file__).resolve().parents[2] / "ml" / "moderation_model.joblib"
 
@@ -265,9 +265,10 @@ class HybridModerationClassifier(ModerationClassifier):
                 "flaggedAt": datetime.now(timezone.utc).isoformat(),
             }
 
-        # Always publish immediately; flagged items are recorded in ModerationLog for human review.
+        # Normal approved content publishes immediately; flagged content enters
+        # PENDING_REVIEW so it never leaks publicly before human Admin review.
         return ModerationDecision(
-            status=ModerationStatus.PUBLISHED,
+            status=ModerationStatus.PENDING_REVIEW if flagged else ModerationStatus.PUBLISHED,
             flagged=flagged,
             evidence=evidence,
             ml_score=ml_score,

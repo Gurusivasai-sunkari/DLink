@@ -23,10 +23,13 @@ def test_alembic_single_head_is_0017() -> None:
     script = ScriptDirectory.from_config(cfg)
     heads = script.get_heads()
     assert len(heads) == 1
-    assert heads[0] == "0018_sessions_post_idem"
+    assert heads[0] == "0019_funzone_schedule_lifecycle"
     assert script.get_revision("0017_feed_performance_indexes") is not None
     rev = script.get_revision("0017_feed_performance_indexes")
     assert rev.down_revision == "0016_chat_message_idempotency"
+    assert script.get_revision("0018_sessions_post_idem").down_revision == "0017_feed_performance_indexes"
+    assert script.get_revision("0017_ml_moderation_logs").down_revision == "0018_sessions_post_idem"
+    assert script.get_revision("0019_funzone_schedule_lifecycle").down_revision == "0017_ml_moderation_logs"
 
 
 def test_sqlalchemy_metadata_contains_feed_indexes() -> None:

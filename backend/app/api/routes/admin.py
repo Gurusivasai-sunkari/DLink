@@ -53,6 +53,7 @@ from app.security.jwt import AuthPayload
 from app.security.passwords import hash_password
 from app.security.rbac import require_roles
 from app.security.sanitize import clean_name, clean_text, require_text
+from app.services.media_attachments import release_attachments_for_target
 from app.services.media_cleanup import execute_media_cleanup, prepare_media_cleanup
 
 # Role tiers, lowest to highest privilege. Every endpoint below states its tier explicitly.
@@ -1360,8 +1361,21 @@ def decide_ml_moderation_log(
     author_notif: Notification | None = None
     deleted_post: Post | None = None
     deleted_comment: Comment | None = None
+    approved_post: Post | None = None
+    approved_comment: Comment | None = None
 
-    if body.decision == "removed_strike":
+    if body.decision == "approved":
+        if log.contentType == "post":
+            post = db.query(Post).filter(Post.id == log.contentId).first()
+            if post is not None and post.moderationStatus == ModerationStatus.PENDING_REVIEW:
+                post.moderationStatus = ModerationStatus.PUBLISHED
+                approved_post = post
+        elif log.contentType == "comment":
+            comment = db.query(Comment).filter(Comment.id == log.contentId).first()
+            if comment is not None and comment.moderationStatus == ModerationStatus.PENDING_REVIEW:
+                comment.moderationStatus = ModerationStatus.PUBLISHED
+                approved_comment = comment
+    elif body.decision == "removed_strike":
         if log.contentType == "post":
             post = db.query(Post).filter(Post.id == log.contentId).first()
             if post is not None and post.moderationStatus != ModerationStatus.REMOVED:
@@ -1369,13 +1383,23 @@ def decide_ml_moderation_log(
                 content_removed = True
                 deleted_post = post
                 if post.imageUrls:
-                    cleanup_ids = prepare_media_cleanup(db, post.imageUrls, exclude_post_id=post.id)
+                    cleanup_ids.extend(prepare_media_cleanup(db, post.imageUrls, exclude_post_id=post.id))
+                cleanup_ids.extend(
+                    release_attachments_for_target(
+                        db, target_type="post", target_id=post.id
+                    )
+                )
         elif log.contentType == "comment":
             comment = db.query(Comment).filter(Comment.id == log.contentId).first()
             if comment is not None and comment.moderationStatus != ModerationStatus.REMOVED:
                 comment.moderationStatus = ModerationStatus.REMOVED
                 content_removed = True
                 deleted_comment = comment
+                cleanup_ids.extend(
+                    release_attachments_for_target(
+                        db, target_type="comment", target_id=comment.id
+                    )
+                )
 
         author_notif = notify_author_on_removal(
             db,
@@ -1413,7 +1437,33 @@ def decide_ml_moderation_log(
     db.commit()
 
     if cleanup_ids:
-        execute_media_cleanup(db, cleanup_ids)
+        execute_media_cleanup(db, list(dict.fromkeys(cleanup_ids)))
+    if approved_post is not None:
+        from app.api.routes.posts import _serialize_post
+        emit_realtime_sync(
+            "post:created",
+            {"post": _serialize_post(approved_post, approved_post.authorId)},
+            rooms=_post_rooms(approved_post),
+        )
+    elif approved_comment is not None:
+        parent_post = db.query(Post).filter(Post.id == approved_comment.postId).first()
+        if parent_post is not None:
+            emit_realtime_sync(
+                "comment:created",
+                {
+                    "postId": parent_post.id,
+                    "parentId": approved_comment.parentId,
+                    "comment": {
+                        "id": approved_comment.id,
+                        "postId": approved_comment.postId,
+                        "parentId": approved_comment.parentId,
+                        "isAnonymous": bool(approved_comment.isAnonymous),
+                        "content": approved_comment.content,
+                        "createdAt": approved_comment.createdAt.isoformat(),
+                    },
+                },
+                rooms=_post_rooms(parent_post),
+            )
     if deleted_post is not None:
         emit_realtime_sync("post:deleted", {"id": deleted_post.id}, rooms=_post_rooms(deleted_post))
     elif deleted_comment is not None:
@@ -2518,17 +2568,22 @@ def update_announcement(
         "status": ann.status,
         "communityId": ann.communityId,
     }
-    emit_realtime_sync("admin:announcement_updated", {"announcement": ann_payload}, rooms=["role:admin"])
+    ann_rooms = ["role:admin"]
+    if ann.status == "PUBLISHED" or was_published:
+        target_room = f"community:{ann.communityId}" if ann.communityId else "campus:global"
+        ann_rooms.append(target_room)
+    payload_out = (
+        ann_payload
+        if ann.status == "PUBLISHED"
+        else {"id": ann.id, "status": ann.status, "communityId": ann.communityId}
+    )
     if ann.status == "PUBLISHED":
-        target_room = f"community:{ann.communityId}" if ann.communityId else "campus:global"
-        emit_realtime_sync("admin:announcement_updated", {"announcement": ann_payload}, rooms=[target_room])
+        emit_realtime_sync("admin:announcement_updated", {"announcement": ann_payload}, rooms=ann_rooms)
     elif was_published:
-        target_room = f"community:{ann.communityId}" if ann.communityId else "campus:global"
-        emit_realtime_sync(
-            "admin:announcement_updated",
-            {"announcement": {"id": ann.id, "status": ann.status, "communityId": ann.communityId}},
-            rooms=[target_room],
-        )
+        emit_realtime_sync("admin:announcement_updated", {"announcement": ann_payload}, rooms=["role:admin"])
+        emit_realtime_sync("admin:announcement_updated", {"announcement": payload_out}, rooms=[target_room])
+    else:
+        emit_realtime_sync("admin:announcement_updated", {"announcement": ann_payload}, rooms=["role:admin"])
     return {"announcement": {"id": ann.id, "title": ann.title, "content": ann.content, "status": ann.status}}
 
 

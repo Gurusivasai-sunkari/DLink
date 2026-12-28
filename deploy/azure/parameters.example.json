@@ -10,7 +10,7 @@
   "frontendOrigin": "https://__PROJECT__.pages.dev",
   "environmentId": "production",
   "customApiHostname": "",
-  "healthCheckPath": "/api/health/ready",
+  "healthCheckPath": "/api/health/live",
   "tags": { "project": "DLink", "owner": "__AUTHORIZED_TEAM__" },
   "attestations": {
     "existingSuperAdminConfirmed": false,

@@ -9,8 +9,8 @@ param image string
 param frontendOrigin string
 param environmentId string
 param customApiHostname string = ''
-@allowed(['/api/health/ready'])
-param healthCheckPath string = '/api/health/ready'
+@allowed(['/api/health/live'])
+param healthCheckPath string = '/api/health/live'
 param tags object = {}
 // Complete settings merged in memory by deploy.ps1. Never output this object.
 @secure()

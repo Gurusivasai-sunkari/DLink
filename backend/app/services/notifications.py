@@ -34,11 +34,11 @@ def record_moderation_flag(
 
 
 def notify_admins_on_ml_flag(db: Session, log: ModerationLog) -> list[str]:
-    """Create one in-app notification per active Admin/Super Admin/Moderator for a flagged item."""
+    """Create one in-app notification per active Admin/Super Admin for a flagged item."""
     recipients = (
         db.query(User)
         .filter(
-            User.role.in_([UserRole.ADMIN, UserRole.SUPER_ADMIN, UserRole.MODERATOR]),
+            User.role.in_([UserRole.ADMIN, UserRole.SUPER_ADMIN]),
             User.isSuspended.is_(False),
         )
         .all()

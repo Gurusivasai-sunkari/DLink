@@ -105,14 +105,14 @@ def test_clean_ml_below_threshold_publishes_unflagged(db_session: Session):
 def test_ml_flag_threshold_between_045_and_079(db_session: Session):
     clf = HybridModerationClassifier(model_path=Path("nonexistent_model.joblib"))
     clf._model_load_attempted = True
-    clf._model = _FakePipeline(0.62)
+    clf._model = _FakePipeline(0.74)
 
     decision = clf.evaluate(db_session, "borderline toxic message", "post")
-    assert decision.status == ModerationStatus.PUBLISHED  # Always published live first
+    assert decision.status == ModerationStatus.PENDING_REVIEW  # Review before publication
     assert decision.flagged is True
     assert decision.high_risk is False
     assert decision.source == "ml"
-    assert decision.ml_score == pytest.approx(0.62, abs=1e-4)
+    assert decision.ml_score == pytest.approx(0.74, abs=1e-4)
 
 
 def test_ml_high_risk_threshold_ge_080(db_session: Session):
@@ -121,7 +121,7 @@ def test_ml_high_risk_threshold_ge_080(db_session: Session):
     clf._model = _FakePipeline(0.91)
 
     decision = clf.evaluate(db_session, "severe abusive message", "post")
-    assert decision.status == ModerationStatus.PUBLISHED  # Always published live first
+    assert decision.status == ModerationStatus.PENDING_REVIEW  # Review before publication
     assert decision.flagged is True
     assert decision.high_risk is True
     assert decision.source == "ml"
@@ -146,7 +146,7 @@ def test_hybrid_source_when_trie_and_ml_both_match(db_session: Session):
     clf._model = _FakePipeline(0.75)
 
     decision = clf.evaluate(db_session, "this contains b@dword inside", "post")
-    assert decision.status == ModerationStatus.PUBLISHED
+    assert decision.status == ModerationStatus.PENDING_REVIEW
     assert decision.flagged is True
     assert decision.source == "hybrid"
     assert "badword" in decision.matched_terms
@@ -169,7 +169,7 @@ def test_missing_joblib_falls_back_cleanly_to_trie_only(db_session: Session, cap
     with caplog.at_level("WARNING"):
         decision = clf.evaluate(db_session, "avoid customslur please", "post")
 
-    assert decision.status == ModerationStatus.PUBLISHED
+    assert decision.status == ModerationStatus.PENDING_REVIEW
     assert decision.flagged is True
     assert decision.source == "trie"
     assert decision.ml_score == 0.0

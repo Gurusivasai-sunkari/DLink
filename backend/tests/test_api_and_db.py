@@ -391,7 +391,7 @@ def test_posts_comments_reactions_bookmarks_reports_and_moderation(client: TestC
     )
     assert flagged.status_code == 201
     flagged_post = flagged.json()["post"]
-    assert flagged_post["moderationStatus"] == "PUBLISHED"
+    assert flagged_post["moderationStatus"] == "PENDING_REVIEW"
     assert flagged.json()["heldForReview"] is True
 
     queue = client.get("/api/admin/moderation/ml-logs", headers=admin_headers)

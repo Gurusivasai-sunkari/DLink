@@ -17,6 +17,7 @@ RUN addgroup --system --gid 10001 appgroup && \
 
 COPY --chown=appuser:appgroup alembic.ini ./
 COPY --chown=appuser:appgroup alembic ./alembic
+COPY --chown=appuser:appgroup ml/moderation_model.joblib ./ml/moderation_model.joblib
 COPY --chown=appuser:appgroup app ./app
 
 USER appuser

@@ -23,7 +23,7 @@ function New-Fixture {
         subscriptionId='11111111-1111-4111-8111-111111111111'; tenantId='22222222-2222-4222-8222-222222222222'
         resourceGroup='dlink-synthetic-rg'; location='southeastasia'; planName='dlink-synthetic-plan'; webAppName='dlink-synthetic-app'
         sku='B2'; image=('ghcr.io/synthetic-team/backend@sha256:' + ('a'*64)); frontendOrigin='https://synthetic-campus.pages.dev'
-        environmentId='synthetic'; customApiHostname=''; healthCheckPath='/api/health/ready'; tags=@{project='synthetic'}
+        environmentId='synthetic'; customApiHostname=''; healthCheckPath='/api/health/live'; tags=@{project='synthetic'}
         attestations=@{existingSuperAdminConfirmed=$true;schemaCompatibilityConfirmed=$true;performanceValuesApproved=$true;proxyContractVerified=$true;capacityAndQuotaReviewed=$true;maintenanceWindowApproved=$true}
     }
     $script:S=Read-JsonMap "$script:Root/runtime-settings.example.json"

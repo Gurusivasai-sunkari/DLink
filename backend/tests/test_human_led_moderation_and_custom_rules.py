@@ -55,15 +55,16 @@ def test_human_led_moderation_optional_custom_rules_and_manual_suspension():
         h_adm = {"Authorization": f"Bearer {sign_auth_token(adm.id, adm.role)}"}
         h_sup = {"Authorization": f"Bearer {sign_auth_token(sup.id, sup.role)}"}
 
-        # 2. Normal profanity & multilingual student posts publish freely (no 422, no PENDING_REVIEW)
-        for text in (
-            "This exam was hard as fuck tbh",
-            "Everyone class ki randi at 4pm!",
-            "That was a total shitshow haha",
+        # 2. Hybrid ML holds severe profanity (mlScore >= 0.70) for PENDING_REVIEW;
+        # other casual campus posts publish freely without auto-blocking (no 422).
+        for text, expected_status in (
+            ("This exam was hard as fuck tbh", "PENDING_REVIEW"),
+            ("Everyone class ki randi at 4pm!", "PUBLISHED"),
+            ("That was a total shitshow haha", "PUBLISHED"),
         ):
             r = client.post("/api/posts", json={"category": "opinion", "content": text}, headers=h_stu)
             assert r.status_code == 201
-            assert r.json()["post"]["moderationStatus"] == "PUBLISHED"
+            assert r.json()["post"]["moderationStatus"] == expected_status
 
         pid = r.json()["post"]["id"]
         c_res = client.post(f"/api/posts/{pid}/comments", json={"content": "Damn right"}, headers=h_stu)

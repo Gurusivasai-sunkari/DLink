@@ -320,4 +320,4 @@ def test_list_posts_preserves_bookmarks_and_polls_without_n_plus_one(phase4b_env
     bookmark_queries = [s for s in sql_statements if '"Bookmark"' in s]
     poll_queries = [s for s in sql_statements if '"PollVote"' in s]
     assert len(bookmark_queries) == 1
-    assert len(poll_queries) == 2
+    assert len(poll_queries) == 1

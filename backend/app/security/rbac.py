@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 import jwt
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from sqlalchemy import and_
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
@@ -36,30 +37,43 @@ def _decode_and_load_user(
     except jwt.PyJWTError:
         raise _unauthorized("Invalid or expired session token")
 
-    user = db.query(User).filter(User.id == token_payload.user_id).first()
-    if user is None:
-        # Same message as a bad token so deleted accounts can't be probed.
-        raise _unauthorized("Invalid or expired session token")
-    if get_settings().require_session_claims and (
-        token_payload.token_version is None or not token_payload.session_id
-    ):
-        raise _unauthorized("Invalid or expired session token")
-    if token_payload.token_version is not None and token_payload.token_version != int(getattr(user, "tokenVersion", 0) or 0):
-        raise _unauthorized("Invalid or expired session token")
     if token_payload.session_id:
-        sess = (
-            db.query(UserSession.revokedAt, UserSession.expiresAt)
-            .filter(UserSession.id == token_payload.session_id, UserSession.userId == user.id)
+        row = (
+            db.query(User, UserSession.id, UserSession.revokedAt, UserSession.expiresAt)
+            .outerjoin(
+                UserSession,
+                and_(
+                    UserSession.id == token_payload.session_id,
+                    UserSession.userId == User.id,
+                ),
+            )
+            .filter(User.id == token_payload.user_id)
             .first()
         )
-        if sess is None or sess[0] is not None:
+        if row is None:
+            # Same message as a bad token so deleted accounts can't be probed.
             raise _unauthorized("Invalid or expired session token")
-        expires_at = sess[1]
+        user, sess_id, revoked_at, expires_at = row
+        if get_settings().require_session_claims and token_payload.token_version is None:
+            raise _unauthorized("Invalid or expired session token")
+        if token_payload.token_version is not None and token_payload.token_version != int(getattr(user, "tokenVersion", 0) or 0):
+            raise _unauthorized("Invalid or expired session token")
+        if sess_id is None or revoked_at is not None:
+            raise _unauthorized("Invalid or expired session token")
         if expires_at is not None:
             if expires_at.tzinfo is None:
                 expires_at = expires_at.replace(tzinfo=timezone.utc)
             if expires_at <= datetime.now(timezone.utc):
                 raise _unauthorized("Invalid or expired session token")
+    else:
+        user = db.query(User).filter(User.id == token_payload.user_id).first()
+        if user is None:
+            # Same message as a bad token so deleted accounts can't be probed.
+            raise _unauthorized("Invalid or expired session token")
+        if get_settings().require_session_claims:
+            raise _unauthorized("Invalid or expired session token")
+        if token_payload.token_version is not None and token_payload.token_version != int(getattr(user, "tokenVersion", 0) or 0):
+            raise _unauthorized("Invalid or expired session token")
     if user.isSuspended and not allow_suspended:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,

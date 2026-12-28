@@ -295,7 +295,7 @@ public_read_rate_limiter = SlidingWindowRateLimiter(
     120,
     60,
     "Too many requests. Please slow down briefly.",
-    prefer_user=False,
+    prefer_user=True,
     scope="public_read",
     limit_resolver=lambda: (
         get_settings().rate_limit_public_max,

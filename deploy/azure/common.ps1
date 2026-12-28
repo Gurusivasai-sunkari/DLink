@@ -113,7 +113,7 @@ function Test-LocalConfiguration([string]$ParametersPath, [string]$SettingsPath,
     Assert-ImageReference $p.image
     Assert-Origin $p.frontendOrigin 'frontendOrigin'
     if ($p.customApiHostname) { Assert-Origin "https://$($p.customApiHostname)" 'customApiHostname' }
-    Assert-Condition ($p.healthCheckPath -ceq '/api/health/ready') 'Readiness health check is required.'
+    Assert-Condition ($p.healthCheckPath -ceq '/api/health/live') 'DB-free liveness health check (/api/health/live) is required for recurring Azure probes.'
     Assert-Condition ($p.tags -is [System.Collections.IDictionary]) 'tags must be an object.'
     foreach ($key in $p.tags.Keys) { Assert-Condition ($key -notmatch '(?i)secret|password|token|credential' -and -not (Test-Placeholder ([string]$p.tags[$key]))) 'Invalid tag.' }
     $fixed = @{ ENVIRONMENT='production'; PORT='8080'; REDIS_ENABLED='false'; REALTIME_MANAGER='memory'; RATE_LIMIT_BACKEND='memory'; MULTI_INSTANCE_MODE='false'; MEDIA_STORAGE_PROVIDER='s3_compatible'; S3_REGION='auto'; VIDEO_STREAM_ENABLED='false' }

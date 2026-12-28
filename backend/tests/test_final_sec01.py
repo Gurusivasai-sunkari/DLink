@@ -346,7 +346,10 @@ def test_alembic_single_head_is_0018_and_offline_ddl() -> None:
     cfg = Config(str(backend_dir / "alembic.ini"))
     cfg.set_main_option("script_location", str(backend_dir / "alembic"))
     script = ScriptDirectory.from_config(cfg)
-    assert script.get_heads() == ["0018_sessions_post_idem"]
+    assert script.get_heads() == ["0019_funzone_schedule_lifecycle"]
+    assert script.get_revision("0018_sessions_post_idem") is not None
+    assert script.get_revision("0017_ml_moderation_logs").down_revision == "0018_sessions_post_idem"
+    assert script.get_revision("0019_funzone_schedule_lifecycle").down_revision == "0017_ml_moderation_logs"
     # New/undeployed migration revision ID MUST fit default PostgreSQL alembic_version.version_num VARCHAR(32)
     assert len(script.get_revision("0018_sessions_post_idem").revision) <= 32
     # Offline SQL generation in a subprocess so Alembic fileConfig cannot disable pytest loggers

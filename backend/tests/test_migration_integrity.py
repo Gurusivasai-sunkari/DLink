@@ -32,7 +32,7 @@ def test_offline_postgresql_ddl_0014_to_head(monkeypatch: pytest.MonkeyPatch, ca
 
     command.upgrade(cfg, "0014_unified_media_attachments:head", sql=True)
     out = capsys.readouterr().out
-    assert out.count("ON DELETE SET NULL") == 3
+    assert out.count("ON DELETE SET NULL") == 4  # 3 in 0015_report_user_fks + 1 reviewedBy FK in 0017_ml_moderation_logs
     assert "Report_reportedUserId_fkey" in out
     assert "Report_assignedAdminId_fkey" in out
     assert "Report_resolvedById_fkey" in out

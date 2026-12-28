@@ -16,7 +16,7 @@ function Assert-CompiledTemplate($Template) {
     }
     Assert-ExactKeys $t.parameters.runtimeSettings @('type') 'secure runtime parameter'
     Assert-Condition (@($t.parameters.sku.allowedValues).Count -eq 1 -and $t.parameters.sku.allowedValues[0] -ceq 'B2') 'Compiled ARM contract: only B2 may be selected.'
-    Assert-Condition (@($t.parameters.healthCheckPath.allowedValues).Count -eq 1 -and $t.parameters.healthCheckPath.allowedValues[0] -ceq '/api/health/ready') 'Compiled ARM contract: readiness path changed.'
+    Assert-Condition (@($t.parameters.healthCheckPath.allowedValues).Count -eq 1 -and $t.parameters.healthCheckPath.allowedValues[0] -ceq '/api/health/live') 'Compiled ARM contract: recurring liveness path changed.'
     Assert-ExactKeys $t.variables @('resourceTags','enforcedSettings') 'variables'
     Assert-Condition ($t.variables.resourceTags -ceq "[union(parameters('tags'), createObject('dlink-toolkit', 'FINAL-05C.2', 'environment', parameters('environmentId'), 'planned-api-host', parameters('customApiHostname')))]") 'Compiled ARM contract: resource tag expression changed.'
     $fixed=@{

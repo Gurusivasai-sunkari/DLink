@@ -2,11 +2,24 @@
 
 from __future__ import annotations
 
+import hashlib
+import threading
+import time
 from datetime import datetime, timezone
 
 from sqlalchemy.orm import Session
 
 from app.models import CampusBattle, DailyQuestion
+
+_SYNC_THROTTLE_SECONDS = 15.0
+_sync_lock = threading.Lock()
+_last_sync_by_bind: dict[str, float] = {}
+
+
+def invalidate_fun_zone_schedule_cache() -> None:
+    """Clear the schedule sync throttle after admin schedule/activate/delete changes."""
+    with _sync_lock:
+        _last_sync_by_bind.clear()
 
 
 def _utcnow() -> datetime:
@@ -56,13 +69,24 @@ def _sync_table_schedule(db: Session, model: type[DailyQuestion] | type[CampusBa
     return True
 
 
-def sync_scheduled_fun_zone(db: Session) -> None:
-    """Auto-activate due scheduled QOTDs and Campus Battles on GET reads."""
+def sync_scheduled_fun_zone(db: Session, *, force: bool = False) -> None:
+    """Auto-activate due scheduled QOTDs and Campus Battles on GET reads (throttled)."""
+    bind_key = hashlib.sha256(str(db.get_bind().url).encode("utf-8")).hexdigest()[:16]
+    mono = time.monotonic()
+    if not force:
+        with _sync_lock:
+            last = _last_sync_by_bind.get(bind_key)
+            if last is not None and (mono - last) < _SYNC_THROTTLE_SECONDS:
+                return
     now = _utcnow()
     changed_q = _sync_table_schedule(db, DailyQuestion, now)
     changed_b = _sync_table_schedule(db, CampusBattle, now)
     if changed_q or changed_b:
         db.commit()
+    with _sync_lock:
+        if len(_last_sync_by_bind) >= 16:
+            _last_sync_by_bind.clear()
+        _last_sync_by_bind[bind_key] = mono
 
 
 def activate_qotd_now(db: Session, target: DailyQuestion) -> None:
@@ -83,6 +107,7 @@ def activate_qotd_now(db: Session, target: DailyQuestion) -> None:
     target.status = "live"
     target.wentLiveAt = now
     target.endedAt = None
+    invalidate_fun_zone_schedule_cache()
 
 
 def activate_battle_now(db: Session, target: CampusBattle) -> None:
@@ -103,3 +128,4 @@ def activate_battle_now(db: Session, target: CampusBattle) -> None:
     target.status = "live"
     target.wentLiveAt = now
     target.endedAt = None
+    invalidate_fun_zone_schedule_cache()

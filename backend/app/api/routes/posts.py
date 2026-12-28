@@ -485,40 +485,22 @@ class _ProjectedComment:
 def _load_reactions_for_posts(
     db: Session,
     post_ids: list[str],
-) -> dict[str, list[dict[str, Any]]]:
-    """Batch-load post reactions with reactor avatar metadata without ORM materialization."""
+) -> dict[str, list[dict[str, str]]]:
+    """Batch-load compact post reactions without ORM or User-profile join overhead."""
     if not post_ids:
         return {}
     rows = (
-        db.query(
-            PostReaction.postId,
-            PostReaction.userId,
-            PostReaction.type,
-            User.displayName,
-            User.department,
-            User.year,
-            User.avatarId,
-        )
-        .outerjoin(User, User.id == PostReaction.userId)
+        db.query(PostReaction.postId, PostReaction.userId, PostReaction.type)
         .filter(PostReaction.postId.in_(post_ids))
         .all()
     )
-    out: dict[str, list[dict[str, Any]]] = {}
-    for pid, uid, rtype, dname, dept, yr, avatar_id in rows:
+    out: dict[str, list[dict[str, str]]] = {}
+    for pid, uid, rtype in rows:
         bucket = out.get(pid)
         if bucket is None:
             bucket = []
             out[pid] = bucket
-        bucket.append(
-            {
-                "userId": uid,
-                "type": rtype,
-                "displayName": dname or "Student",
-                "department": dept or "",
-                "year": yr or "",
-                "avatarId": avatar_id,
-            }
-        )
+        bucket.append({"userId": uid, "type": rtype})
     return out
 
 
@@ -640,19 +622,20 @@ def load_post_viewer_context(
     poll_counts_map: dict[str, dict[str, int]] = {}
     user_poll_votes_map: dict[str, str] = {}
     if poll_post_ids:
-        for pid, option_id, cnt in (
-            db.query(PollVote.postId, PollVote.optionId, func.count(PollVote.id))
+        for pid, option_id, cnt, is_mine in (
+            db.query(
+                PollVote.postId,
+                PollVote.optionId,
+                func.count(PollVote.id),
+                func.max(case((PollVote.userId == current_user_id, 1), else_=0)),
+            )
             .filter(PollVote.postId.in_(poll_post_ids))
             .group_by(PollVote.postId, PollVote.optionId)
             .all()
         ):
             poll_counts_map.setdefault(pid, {})[option_id] = int(cnt)
-        for pid, option_id in (
-            db.query(PollVote.postId, PollVote.optionId)
-            .filter(PollVote.postId.in_(poll_post_ids), PollVote.userId == current_user_id)
-            .all()
-        ):
-            user_poll_votes_map[pid] = option_id
+            if is_mine:
+                user_poll_votes_map[pid] = option_id
     return bookmarked_ids, poll_counts_map, user_poll_votes_map
 
 

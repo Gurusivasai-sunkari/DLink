@@ -225,7 +225,14 @@ def list_my_profile_posts(
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    from app.api.routes.posts import _post_load_options, _serialize_post, load_post_viewer_context
+    from app.api.routes.posts import (
+        _load_comments_for_posts,
+        _load_reactions_for_posts,
+        _post_batch_load_options,
+        _serialize_post,
+        load_post_viewer_context,
+    )
+    from app.services.media_attachments import load_attachments_map
 
     offset = (page - 1) * limit
     rows = (
@@ -234,11 +241,17 @@ def list_my_profile_posts(
             Post.authorId == auth.user_id,
             Post.moderationStatus != ModerationStatus.REMOVED,
         )
-        .options(*_post_load_options())
+        .options(*_post_batch_load_options())
         .order_by(Post.createdAt.desc(), Post.id.desc())
         .offset(offset)
         .limit(limit)
         .all()
+    )
+    post_ids = [p.id for p in rows]
+    post_att_map = load_attachments_map(db, "post", post_ids)
+    reactions_by_post = _load_reactions_for_posts(db, post_ids)
+    comments_by_post, comment_likes_map = _load_comments_for_posts(
+        db, post_ids, auth.user_id
     )
     bookmarked_ids, poll_counts_map, user_poll_votes_map = load_post_viewer_context(
         db, rows, auth.user_id
@@ -248,9 +261,13 @@ def list_my_profile_posts(
             _serialize_post(
                 p,
                 auth.user_id,
+                post_attachments=post_att_map.get(p.id, []),
                 bookmarked_post_ids=bookmarked_ids,
                 poll_counts_map=poll_counts_map,
                 user_poll_votes_map=user_poll_votes_map,
+                preloaded_comments=comments_by_post.get(p.id, []),
+                comment_likes_map=comment_likes_map,
+                preloaded_reactions=reactions_by_post.get(p.id, []),
             )
             for p in rows
         ],
@@ -723,7 +740,15 @@ def get_public_student_profile(
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    from app.api.routes.posts import _apply_global_visibility_filter, _post_load_options, _serialize_post, load_post_viewer_context
+    from app.api.routes.posts import (
+        _apply_global_visibility_filter,
+        _load_comments_for_posts,
+        _load_reactions_for_posts,
+        _post_batch_load_options,
+        _serialize_post,
+        load_post_viewer_context,
+    )
+    from app.services.media_attachments import load_attachments_map
 
     target = db.query(User).filter(User.id == user_id).first()
     if target is None or target.isSuspended:
@@ -748,7 +773,7 @@ def get_public_student_profile(
 
     offset = (page - 1) * limit
     rows = (
-        q.options(*_post_load_options())
+        q.options(*_post_batch_load_options())
         .order_by(Post.createdAt.desc(), Post.id.desc())
         .offset(offset)
         .limit(limit + 1)
@@ -757,6 +782,12 @@ def get_public_student_profile(
     has_more = len(rows) > limit
     rows = rows[:limit]
 
+    post_ids = [p.id for p in rows]
+    post_att_map = load_attachments_map(db, "post", post_ids)
+    reactions_by_post = _load_reactions_for_posts(db, post_ids)
+    comments_by_post, comment_likes_map = _load_comments_for_posts(
+        db, post_ids, auth.user_id
+    )
     bookmarked_ids, poll_counts_map, user_poll_votes_map = load_post_viewer_context(
         db, rows, auth.user_id
     )
@@ -774,9 +805,13 @@ def get_public_student_profile(
             _serialize_post(
                 p,
                 auth.user_id,
+                post_attachments=post_att_map.get(p.id, []),
                 bookmarked_post_ids=bookmarked_ids,
                 poll_counts_map=poll_counts_map,
                 user_poll_votes_map=user_poll_votes_map,
+                preloaded_comments=comments_by_post.get(p.id, []),
+                comment_likes_map=comment_likes_map,
+                preloaded_reactions=reactions_by_post.get(p.id, []),
             )
             for p in rows
         ],
