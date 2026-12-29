@@ -207,6 +207,10 @@ export function mapBackendMessage(raw: any): CommunityMessage {
     fileName: raw.fileName || undefined,
     replyTo: raw.replyTo || undefined,
     reactions: raw.reactions || {},
+    reactionRevision:
+      typeof raw.reactionRevision === 'number'
+        ? raw.reactionRevision
+        : Object.values(raw.reactions || {}).reduce<number>((sum, val) => sum + (Number(val) || 0), 0),
     moderationStatus: ((raw.moderationStatus || 'PUBLISHED').toLowerCase()) as ModerationStatus,
     reportedBy: [],
     timestamp: formatTimeLabel(raw.createdAt),

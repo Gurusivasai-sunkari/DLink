@@ -272,21 +272,37 @@ def upvote_doubt_answer(
     _auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    updated = (
-        db.query(DoubtAnswer)
-        .filter(DoubtAnswer.id == answer_id, DoubtAnswer.doubtId == doubt_id)
-        .update({DoubtAnswer.upvotes: DoubtAnswer.upvotes + 1}, synchronize_session=False)
-    )
-    if updated == 0:
-        db.rollback()
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Answer not found.")
-    db.commit()
-    new_upvotes = int(
-        db.query(DoubtAnswer.upvotes)
-        .filter(DoubtAnswer.id == answer_id, DoubtAnswer.doubtId == doubt_id)
-        .scalar()
-        or 0
-    )
+    from sqlalchemy import update as _update
+
+    bind = db.get_bind()
+    if bind is not None and bind.dialect.name == "postgresql":
+        row = db.execute(
+            _update(DoubtAnswer)
+            .where(DoubtAnswer.id == answer_id, DoubtAnswer.doubtId == doubt_id)
+            .values(upvotes=DoubtAnswer.upvotes + 1)
+            .returning(DoubtAnswer.upvotes)
+        ).first()
+        if row is None:
+            db.rollback()
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Answer not found.")
+        new_upvotes = int(row[0] or 0)
+        db.commit()
+    else:
+        updated = (
+            db.query(DoubtAnswer)
+            .filter(DoubtAnswer.id == answer_id, DoubtAnswer.doubtId == doubt_id)
+            .update({DoubtAnswer.upvotes: DoubtAnswer.upvotes + 1}, synchronize_session=False)
+        )
+        if updated == 0:
+            db.rollback()
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Answer not found.")
+        db.commit()
+        new_upvotes = int(
+            db.query(DoubtAnswer.upvotes)
+            .filter(DoubtAnswer.id == answer_id, DoubtAnswer.doubtId == doubt_id)
+            .scalar()
+            or 0
+        )
     # Release pooled DB connection before campus-wide realtime broadcast.
     db.close()
     emit_realtime_sync(

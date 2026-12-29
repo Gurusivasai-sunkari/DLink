@@ -63,6 +63,7 @@ def test_any_verified_google_account_and_onboarding_gate(p45_db, monkeypatch: py
         if token == "gmail-user-1":
             return {
                 "sub": "sub-gmail-101",
+                "iss": "accounts.google.com",
                 "email": "personal.user@gmail.com",
                 "email_verified": True,
                 "name": "Personal Gmail",
@@ -70,12 +71,14 @@ def test_any_verified_google_account_and_onboarding_gate(p45_db, monkeypatch: py
         if token == "gmail-user-2":
             return {
                 "sub": "sub-gmail-102",
+                "iss": "accounts.google.com",
                 "email": "second.user@gmail.com",
                 "email_verified": True,
                 "name": "Second Gmail",
             }
         return {
             "sub": "sub-unverified",
+            "iss": "accounts.google.com",
             "email": "unverified@gmail.com",
             "email_verified": False,
             "name": "Unverified",

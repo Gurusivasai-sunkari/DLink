@@ -3,6 +3,14 @@ from dataclasses import dataclass
 
 from PIL import Image, ImageOps
 
+try:
+    from pillow_heif import register_heif_opener
+
+    register_heif_opener()
+    HEIF_ENABLED = True
+except Exception:
+    HEIF_ENABLED = False
+
 from app.integrations.storage.base import MediaVisibility
 from app.integrations.storage.registry import get_media_storage
 

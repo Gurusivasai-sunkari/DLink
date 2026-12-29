@@ -405,24 +405,42 @@ def list_memes(
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    from sqlalchemy import case as _case
+
     rows = (
         db.query(CampusMeme)
-        .options(selectinload(CampusMeme.author), selectinload(CampusMeme.reactions))
+        .options(selectinload(CampusMeme.author))
         .filter(CampusMeme.moderationStatus == ModerationStatus.PUBLISHED)
         .order_by(CampusMeme.createdAt.desc())
         .limit(50)
         .all()
     )
-    meme_att_map = load_attachments_map(db, "campus_meme", [m.id for m in rows])
+    meme_ids = [m.id for m in rows]
+    counts_by_meme: dict[str, dict[str, int]] = {}
+    my_reaction_by_meme: dict[str, str] = {}
+    if meme_ids:
+        for mid, rtype, cnt, is_mine in (
+            db.query(
+                CampusMemeReaction.memeId,
+                CampusMemeReaction.type,
+                func.count(CampusMemeReaction.id),
+                func.max(_case((CampusMemeReaction.userId == auth.user_id, 1), else_=0)),
+            )
+            .filter(CampusMemeReaction.memeId.in_(meme_ids))
+            .group_by(CampusMemeReaction.memeId, CampusMemeReaction.type)
+            .all()
+        ):
+            bucket = counts_by_meme.setdefault(mid, {"laugh": 0, "fire": 0, "skull": 0})
+            if rtype in bucket:
+                bucket[rtype] = int(cnt)
+            if is_mine:
+                my_reaction_by_meme[mid] = rtype
+
+    meme_att_map = load_attachments_map(db, "campus_meme", meme_ids)
     items = []
     for m in rows:
-        counts = {"laugh": 0, "fire": 0, "skull": 0}
-        my_reaction = ""
-        for r in m.reactions:
-            if r.type in counts:
-                counts[r.type] += 1
-            if r.userId == auth.user_id:
-                my_reaction = r.type
+        counts = counts_by_meme.get(m.id, {"laugh": 0, "fire": 0, "skull": 0})
+        my_reaction = my_reaction_by_meme.get(m.id, "")
         protected_attachments = protect_fun_zone_attachments(
             meme_att_map.get(m.id, []), "memes", m.id, m.authorId, bool(m.isAnonymous)
         )
@@ -543,11 +561,15 @@ def react_meme(
                 existing_row.type = body.type
                 db.commit()
 
-    rows = db.query(CampusMemeReaction).filter(CampusMemeReaction.memeId == meme.id).all()
     counts = {"laugh": 0, "fire": 0, "skull": 0}
-    for r in rows:
-        if r.type in counts:
-            counts[r.type] += 1
+    for rtype, cnt in (
+        db.query(CampusMemeReaction.type, func.count(CampusMemeReaction.id))
+        .filter(CampusMemeReaction.memeId == meme.id)
+        .group_by(CampusMemeReaction.type)
+        .all()
+    ):
+        if rtype in counts:
+            counts[rtype] = int(cnt)
     return {"reactions": counts, "myReaction": body.type}
 
 
@@ -561,19 +583,22 @@ def list_battles(
     counts_by_battle: dict[str, dict[str, int]] = {}
     my_votes: dict[str, str] = {}
     if battle_ids:
-        for bid, side, cnt in (
-            db.query(CampusBattleVote.battleId, CampusBattleVote.side, func.count(CampusBattleVote.id))
+        from sqlalchemy import case as _case
+
+        for bid, side, cnt, is_mine in (
+            db.query(
+                CampusBattleVote.battleId,
+                CampusBattleVote.side,
+                func.count(CampusBattleVote.id),
+                func.max(_case((CampusBattleVote.userId == auth.user_id, 1), else_=0)),
+            )
             .filter(CampusBattleVote.battleId.in_(battle_ids))
             .group_by(CampusBattleVote.battleId, CampusBattleVote.side)
             .all()
         ):
             counts_by_battle.setdefault(bid, {})[side] = int(cnt)
-        for bid, side in (
-            db.query(CampusBattleVote.battleId, CampusBattleVote.side)
-            .filter(CampusBattleVote.battleId.in_(battle_ids), CampusBattleVote.userId == auth.user_id)
-            .all()
-        ):
-            my_votes[bid] = side
+            if is_mine:
+                my_votes[bid] = side
 
     return {
         "battles": [
@@ -696,15 +721,35 @@ def list_creative_entries(
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    from sqlalchemy import case as _case
+
     rows = (
         db.query(CreativeEntry)
-        .options(selectinload(CreativeEntry.author), selectinload(CreativeEntry.likes))
+        .options(selectinload(CreativeEntry.author))
         .filter(CreativeEntry.moderationStatus == ModerationStatus.PUBLISHED)
         .order_by(CreativeEntry.createdAt.desc())
         .limit(50)
         .all()
     )
-    creative_att_map = load_attachments_map(db, "creative_entry", [e.id for e in rows])
+    entry_ids = [e.id for e in rows]
+    likes_count_map: dict[str, int] = {}
+    liked_by_me_set: set[str] = set()
+    if entry_ids:
+        for eid, cnt, is_mine in (
+            db.query(
+                CreativeEntryLike.entryId,
+                func.count(CreativeEntryLike.id),
+                func.max(_case((CreativeEntryLike.userId == auth.user_id, 1), else_=0)),
+            )
+            .filter(CreativeEntryLike.entryId.in_(entry_ids))
+            .group_by(CreativeEntryLike.entryId)
+            .all()
+        ):
+            likes_count_map[eid] = int(cnt)
+            if is_mine:
+                liked_by_me_set.add(eid)
+
+    creative_att_map = load_attachments_map(db, "creative_entry", entry_ids)
     items = []
     for e in rows:
         protected_attachments = protect_fun_zone_attachments(
@@ -724,8 +769,8 @@ def list_creative_entries(
                 "attachments": protected_attachments,
                 "isAnonymous": e.isAnonymous,
                 "author": None if e.isAnonymous else _public_author(e.author),
-                "likes": len(e.likes),
-                "likedByMe": any(l.userId == auth.user_id for l in e.likes),
+                "likes": likes_count_map.get(e.id, 0),
+                "likedByMe": e.id in liked_by_me_set,
                 "createdAt": e.createdAt.isoformat(),
             }
         )

@@ -668,7 +668,7 @@ export const apiClient = {
     });
   },
   reactCommunityMessage(communityId: string, messageId: string, emoji: string) {
-    return request<{ reactions: Record<string, number> }>(
+    return request<{ reactions: Record<string, number>; reactionRevision?: number }>(
       `/api/communities/${encodeURIComponent(communityId)}/messages/${encodeURIComponent(messageId)}/react`,
       { method: 'POST', body: JSON.stringify({ emoji }) }
     );

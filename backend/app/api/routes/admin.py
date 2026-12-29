@@ -284,6 +284,102 @@ def _post_rooms(post: Post) -> list[str]:
     return rooms
 
 
+def _emit_report_updated(report: Report, *, previous_status: str | None = None) -> dict:
+    payload: dict = {
+        "id": report.id,
+        "status": report.status.value,
+        "resolutionAction": report.resolutionAction,
+        "resolutionReason": report.resolutionReason,
+        "resolvedAt": report.resolvedAt.isoformat() if report.resolvedAt else None,
+    }
+    if previous_status is not None:
+        payload["previousStatus"] = previous_status
+    emit_realtime_sync("moderation:report_updated", {"report": payload}, rooms=["role:admin"])
+    return payload
+
+
+def _invalidate_and_emit_post_change(
+    db: Session,
+    post: Post,
+    *,
+    prev_status: ModerationStatus,
+    new_status: ModerationStatus,
+) -> None:
+    """Scoped post-commit cache invalidation + authorized realtime events for post status changes."""
+    from app.services.feed_cache import (
+        invalidate_comment_fragments,
+        invalidate_global_for_you_pool,
+        invalidate_post_fragments,
+    )
+
+    invalidate_global_for_you_pool(db)
+    invalidate_post_fragments(post.id, db)
+    invalidate_comment_fragments(post.id, db)
+
+    if new_status == ModerationStatus.REMOVED and prev_status != ModerationStatus.REMOVED:
+        emit_realtime_sync("post:deleted", {"id": post.id}, rooms=_post_rooms(post))
+    elif new_status == ModerationStatus.PUBLISHED and prev_status != ModerationStatus.PUBLISHED:
+        from app.api.routes.posts import _serialize_post
+        from app.services.media_attachments import load_attachments_map
+
+        # Only serialize surviving attachments; never resurrect cleaned-up private media.
+        att_map = load_attachments_map(db, "post", [post.id])
+        serialized = _serialize_post(post, "", post_attachments=att_map.get(post.id, []))
+        emit_realtime_sync("post:created", {"post": serialized}, rooms=_post_rooms(post))
+        emit_realtime_sync(
+            "post:owned",
+            {"postId": post.id, "isOwnPost": True},
+            rooms=[f"user:{post.authorId}"],
+        )
+
+
+def _invalidate_and_emit_comment_change(
+    db: Session,
+    comment: Comment,
+    *,
+    prev_status: ModerationStatus,
+    new_status: ModerationStatus,
+) -> None:
+    """Scoped post-commit cache invalidation + engagement delta + realtime events for comments."""
+    from app.services.feed_cache import (
+        invalidate_comment_fragments,
+        record_pool_engagement_delta,
+    )
+
+    invalidate_comment_fragments(comment.postId, db)
+    if prev_status == ModerationStatus.PUBLISHED and new_status != ModerationStatus.PUBLISHED:
+        record_pool_engagement_delta(db, comment.postId, "c", -1)
+    elif prev_status != ModerationStatus.PUBLISHED and new_status == ModerationStatus.PUBLISHED:
+        record_pool_engagement_delta(db, comment.postId, "c", 1)
+
+    parent_post = db.query(Post).filter(Post.id == comment.postId).first()
+    if parent_post is None:
+        return
+    if new_status == ModerationStatus.REMOVED and prev_status != ModerationStatus.REMOVED:
+        emit_realtime_sync(
+            "comment:deleted",
+            {"postId": parent_post.id, "commentId": comment.id},
+            rooms=_post_rooms(parent_post),
+        )
+    elif new_status == ModerationStatus.PUBLISHED and prev_status != ModerationStatus.PUBLISHED:
+        emit_realtime_sync(
+            "comment:created",
+            {
+                "postId": parent_post.id,
+                "parentId": comment.parentId,
+                "comment": {
+                    "id": comment.id,
+                    "postId": comment.postId,
+                    "parentId": comment.parentId,
+                    "isAnonymous": bool(comment.isAnonymous),
+                    "content": comment.content,
+                    "createdAt": comment.createdAt.isoformat(),
+                },
+            },
+            rooms=_post_rooms(parent_post),
+        )
+
+
 def _delete_reported_content(
     db: Session,
     report: Report,
@@ -879,7 +975,7 @@ def moderate_report_action(
     auth: AuthPayload = Depends(require_roles(*ADMIN_ROLES)),
     db: Session = Depends(get_db),
 ):
-    report = db.query(Report).filter(Report.id == report_id).first()
+    report = db.query(Report).filter(Report.id == report_id).with_for_update().first()
     if report is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Report not found.")
     if report.status in (ReportStatus.RESOLVED, ReportStatus.DISMISSED):
@@ -898,21 +994,43 @@ def moderate_report_action(
         clean_reason = "Content removed following moderation review."
 
     now = datetime.now(timezone.utc)
-    report.assignedAdminId = report.assignedAdminId or auth.user_id
-    report.resolvedById = auth.user_id
-    report.resolvedAt = now
-    report.resolutionAction = body.action
-    if clean_reason:
-        report.resolutionReason = clean_reason
+    target_status = ReportStatus.DISMISSED if body.action == "DISMISS" else ReportStatus.RESOLVED
+    # Conditional transition guard prevents dual commits even on engines without row locks.
+    claimed = (
+        db.query(Report)
+        .filter(
+            Report.id == report_id,
+            Report.status.notin_((ReportStatus.RESOLVED, ReportStatus.DISMISSED)),
+        )
+        .update(
+            {
+                Report.status: target_status,
+                Report.assignedAdminId: report.assignedAdminId or auth.user_id,
+                Report.resolvedById: auth.user_id,
+                Report.resolvedAt: now,
+                Report.resolutionAction: body.action,
+                **({Report.resolutionReason: clean_reason} if clean_reason else {}),
+            },
+            synchronize_session=False,
+        )
+    )
+    if claimed == 0:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This report has already been resolved.",
+        )
+    db.refresh(report)
 
     cleanup_ids: list[str] = []
     content_deleted = False
+    prev_post_status: ModerationStatus | None = None
+    prev_comment_status: ModerationStatus | None = None
     issued_slip: PinkSlip | None = None
     slip_notifs: list[Notification] = []
     escalated_to_super_admin = False
 
     if body.action == "DISMISS":
-        report.status = ReportStatus.DISMISSED
         db.add(
             AuditLog(
                 adminId=auth.user_id,
@@ -931,8 +1049,13 @@ def moderate_report_action(
             )
         )
     else:
-        report.status = ReportStatus.RESOLVED
         if body.action in {"DELETE_CONTENT", "DELETE_AND_PINK_SLIP"}:
+            if report.targetType == "Post":
+                _p0 = db.query(Post).filter(Post.id == report.targetId).first()
+                prev_post_status = _p0.moderationStatus if _p0 is not None else None
+            elif report.targetType == "Comment":
+                _c0 = db.query(Comment).filter(Comment.id == report.targetId).first()
+                prev_comment_status = _c0.moderationStatus if _c0 is not None else None
             content_deleted, cleanup_ids = _delete_reported_content(db, report)
             db.add(
                 AuditLog(
@@ -969,12 +1092,14 @@ def moderate_report_action(
                     target_uid = report.targetId
 
             if not target_uid:
+                db.rollback()
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail="Cannot issue a Pink Slip because the reported student could not be resolved.",
                 )
             target_user = db.query(User).filter(User.id == target_uid).first()
             if target_user is None:
+                db.rollback()
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Reported student not found.")
 
             issued_slip, _slip_num, escalated_to_super_admin, slip_notifs = _issue_pink_slip_tx(
@@ -1002,29 +1127,34 @@ def moderate_report_action(
         if report.targetType == "Post":
             target_post = db.query(Post).filter(Post.id == report.targetId).first()
             if target_post is not None:
-                emit_realtime_sync("post:deleted", {"id": target_post.id}, rooms=_post_rooms(target_post))
+                _invalidate_and_emit_post_change(
+                    db,
+                    target_post,
+                    prev_status=prev_post_status or ModerationStatus.PUBLISHED,
+                    new_status=ModerationStatus.REMOVED,
+                )
         elif report.targetType == "Comment":
             target_comment = db.query(Comment).filter(Comment.id == report.targetId).first()
             if target_comment is not None:
-                parent_post = db.query(Post).filter(Post.id == target_comment.postId).first()
-                if parent_post is not None:
-                    emit_realtime_sync(
-                        "comment:deleted",
-                        {"postId": parent_post.id, "commentId": target_comment.id},
-                        rooms=_post_rooms(parent_post),
-                    )
+                _invalidate_and_emit_comment_change(
+                    db,
+                    target_comment,
+                    prev_status=prev_comment_status or ModerationStatus.PUBLISHED,
+                    new_status=ModerationStatus.REMOVED,
+                )
+        elif report.targetType == "CommunityMessage":
+            target_msg = db.query(CommunityMessage).filter(CommunityMessage.id == report.targetId).first()
+            if target_msg is not None:
+                emit_realtime_sync(
+                    "community:message:deleted",
+                    {"communityId": target_msg.communityId, "messageId": target_msg.id},
+                    rooms=[f"community:{target_msg.communityId}"],
+                )
     if reporter_notif is not None:
         _emit_created_notifications([reporter_notif])
     if slip_notifs:
         _emit_created_notifications(slip_notifs)
-    report_payload = {
-        "id": report.id,
-        "status": report.status.value,
-        "resolutionAction": report.resolutionAction,
-        "resolutionReason": report.resolutionReason,
-        "resolvedAt": report.resolvedAt.isoformat() if report.resolvedAt else None,
-    }
-    emit_realtime_sync("moderation:report_updated", {"report": report_payload}, rooms=["role:admin"])
+    report_payload = _emit_report_updated(report)
     if issued_slip is not None:
         emit_realtime_sync(
             "moderation:enforcement_updated",
@@ -1058,7 +1188,7 @@ def update_report_status(
     auth: AuthPayload = Depends(require_roles(*ADMIN_ROLES)),
     db: Session = Depends(get_db),
 ):
-    report = db.query(Report).filter(Report.id == report_id).first()
+    report = db.query(Report).filter(Report.id == report_id).with_for_update().first()
     if report is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Report not found.")
     if report.status in (ReportStatus.RESOLVED, ReportStatus.DISMISSED):
@@ -1067,21 +1197,45 @@ def update_report_status(
             detail="This report has already been resolved.",
         )
 
-    report.status = ReportStatus(body.status)
-    report.assignedAdminId = report.assignedAdminId or auth.user_id
     clean_reason = clean_text(body.reason or "", max_length=500)
+    next_status = ReportStatus(body.status)
+    update_fields: dict = {
+        Report.status: next_status,
+        Report.assignedAdminId: report.assignedAdminId or auth.user_id,
+    }
     if body.status in {"RESOLVED", "DISMISSED", "ESCALATED"}:
-        report.resolvedById = auth.user_id
-        report.resolvedAt = datetime.now(timezone.utc)
-        report.resolutionAction = body.action or body.status
+        update_fields[Report.resolvedById] = auth.user_id
+        update_fields[Report.resolvedAt] = datetime.now(timezone.utc)
+        update_fields[Report.resolutionAction] = body.action or body.status
         if clean_reason:
-            report.resolutionReason = clean_reason
+            update_fields[Report.resolutionReason] = clean_reason
 
+    claimed = (
+        db.query(Report)
+        .filter(
+            Report.id == report_id,
+            Report.status.notin_((ReportStatus.RESOLVED, ReportStatus.DISMISSED)),
+        )
+        .update(update_fields, synchronize_session=False)
+    )
+    if claimed == 0:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This report has already been resolved.",
+        )
+    db.refresh(report)
+
+    removed_post: Post | None = None
+    prev_post_status: ModerationStatus | None = None
     if body.status == "RESOLVED" and report.targetType == "Post":
         target_post = db.query(Post).filter(Post.id == report.targetId).first()
-        if target_post:
+        if target_post is not None:
+            prev_post_status = target_post.moderationStatus
             target_post.moderationStatus = ModerationStatus.REMOVED
+            removed_post = target_post
 
+    created_notifs: list[Notification] = []
     # Notify relevant parties: Super Admins on escalation, reporter on final resolution/dismissal.
     if body.status == "ESCALATED":
         super_admins = (
@@ -1091,25 +1245,25 @@ def update_report_status(
         )
         for sa in super_admins:
             if sa.id != auth.user_id:
-                db.add(
-                    Notification(
-                        userId=sa.id,
-                        category="moderation_report",
-                        title=f"Report Escalated ({report.targetType})",
-                        body=clean_reason or f"Report {report.id} escalated for Super Admin review.",
-                        targetSection="admin",
-                    )
+                n = Notification(
+                    userId=sa.id,
+                    category="moderation_report",
+                    title=f"Report Escalated ({report.targetType})",
+                    body=clean_reason or f"Report {report.id} escalated for Super Admin review.",
+                    targetSection="admin",
                 )
+                db.add(n)
+                created_notifs.append(n)
     elif body.status in {"RESOLVED", "DISMISSED"} and report.reporterId != auth.user_id:
-        db.add(
-            Notification(
-                userId=report.reporterId,
-                category="moderation",
-                title=f"Report {body.status.title()}",
-                body=f"Your {report.targetType.lower()} report has been reviewed and marked {body.status.lower()}.",
-                targetSection="notifications",
-            )
+        n = Notification(
+            userId=report.reporterId,
+            category="moderation",
+            title=f"Report {body.status.title()}",
+            body=f"Your {report.targetType.lower()} report has been reviewed and marked {body.status.lower()}.",
+            targetSection="notifications",
         )
+        db.add(n)
+        created_notifs.append(n)
 
     db.add(
         AuditLog(
@@ -1121,14 +1275,17 @@ def update_report_status(
         )
     )
     db.commit()
-    return {
-        "report": {
-            "id": report.id,
-            "status": report.status.value,
-            "resolutionReason": report.resolutionReason,
-            "resolvedAt": report.resolvedAt.isoformat() if report.resolvedAt else None,
-        }
-    }
+    if removed_post is not None and prev_post_status is not None:
+        _invalidate_and_emit_post_change(
+            db,
+            removed_post,
+            prev_status=prev_post_status,
+            new_status=ModerationStatus.REMOVED,
+        )
+    if created_notifs:
+        _emit_created_notifications(created_notifs)
+    report_payload = _emit_report_updated(report)
+    return {"report": report_payload}
 
 
 @router.post("/reports/{report_id}/override")
@@ -1138,7 +1295,7 @@ def override_report_decision(
     auth: AuthPayload = Depends(require_roles(*SUPER_ROLES)),
     db: Session = Depends(get_db),
 ):
-    report = db.query(Report).filter(Report.id == report_id).first()
+    report = db.query(Report).filter(Report.id == report_id).with_for_update().first()
     if report is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Report not found.")
 
@@ -1160,7 +1317,8 @@ def override_report_decision(
         )
     )
     db.commit()
-    return {"report": {"id": report.id, "status": report.status.value, "resolutionReason": report.resolutionReason}}
+    report_payload = _emit_report_updated(report, previous_status=prev_status)
+    return {"report": report_payload}
 
 
 @router.get("/moderation/queue")
@@ -1633,10 +1791,12 @@ def moderate_post(
     if post is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Post not found.")
 
-    post.moderationStatus = ModerationStatus(body.status)
+    prev_status = post.moderationStatus
+    next_status = ModerationStatus(body.status)
+    post.moderationStatus = next_status
     cleanup_ids = (
         prepare_media_cleanup(db, post.imageUrls, exclude_post_id=post.id)
-        if post.moderationStatus == ModerationStatus.REMOVED and post.imageUrls
+        if next_status == ModerationStatus.REMOVED and post.imageUrls
         else []
     )
     reason_text = clean_text(body.reason or "", max_length=500)
@@ -1651,8 +1811,7 @@ def moderate_post(
     )
     db.commit()
     execute_media_cleanup(db, cleanup_ids)
-    if post.moderationStatus == ModerationStatus.REMOVED:
-        emit_realtime_sync("post:deleted", {"id": post.id}, rooms=_post_rooms(post))
+    _invalidate_and_emit_post_change(db, post, prev_status=prev_status, new_status=next_status)
     return {"post": {"id": post.id, "moderationStatus": post.moderationStatus.value}}
 
 
@@ -1666,6 +1825,7 @@ def restore_post(
     post = db.query(Post).filter(Post.id == post_id).first()
     if post is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Post not found.")
+    prev_status = post.moderationStatus
     post.moderationStatus = ModerationStatus.PUBLISHED
     db.add(
         AuditLog(
@@ -1676,6 +1836,12 @@ def restore_post(
         )
     )
     db.commit()
+    _invalidate_and_emit_post_change(
+        db,
+        post,
+        prev_status=prev_status,
+        new_status=ModerationStatus.PUBLISHED,
+    )
     return {"post": {"id": post.id, "moderationStatus": post.moderationStatus.value}}
 
 
@@ -1689,6 +1855,7 @@ def admin_remove_comment(
     comment = db.query(Comment).filter(Comment.id == comment_id).first()
     if comment is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Comment not found.")
+    prev_status = comment.moderationStatus
     clean_reason = clean_text(reason, max_length=400) or "Removed by administrator"
     comment.moderationStatus = ModerationStatus.REMOVED
     db.add(
@@ -1700,19 +1867,12 @@ def admin_remove_comment(
             metadataJson={"postId": comment.postId, "reason": clean_reason},
         )
     )
-    post = db.query(Post).filter(Post.id == comment.postId).first()
     db.commit()
-    rooms = ["campus:global"]
-    if post is not None and post.communityId:
-        rooms = (
-            ["campus:global", f"community:{post.communityId}"]
-            if post.isSharedToCampus
-            else [f"community:{post.communityId}"]
-        )
-    emit_realtime_sync(
-        "comment:deleted",
-        {"postId": comment.postId, "commentId": comment_id},
-        rooms=rooms,
+    _invalidate_and_emit_comment_change(
+        db,
+        comment,
+        prev_status=prev_status,
+        new_status=ModerationStatus.REMOVED,
     )
     return {"ok": True}
 

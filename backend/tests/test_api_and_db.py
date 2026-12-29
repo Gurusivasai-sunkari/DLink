@@ -199,6 +199,7 @@ def test_google_auth_domain_and_verification(client: TestClient, db_session: Ses
         if token == "valid-srmap-token-123":
             return {
                 "sub": "sub-srmap-99",
+                "iss": "accounts.google.com",
                 "email": "student.new@srmap.edu.in",
                 "email_verified": True,
                 "name": "New Student",
@@ -206,12 +207,14 @@ def test_google_auth_domain_and_verification(client: TestClient, db_session: Ses
         if token == "personal-gmail-token-123":
             return {
                 "sub": "sub-gmail-1",
+                "iss": "accounts.google.com",
                 "email": "someone@gmail.com",
                 "email_verified": True,
                 "name": "Personal User",
             }
         return {
             "sub": "sub-unverified-1",
+            "iss": "accounts.google.com",
             "email": "unverified@srmap.edu.in",
             "email_verified": False,
             "name": "Unverified",

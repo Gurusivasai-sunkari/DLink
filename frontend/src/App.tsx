@@ -1,4 +1,27 @@
 import { claimChatArrival, isUnreadChatArrival } from './services/communityUnread';
+import {
+  acceptArchiveEventVersion,
+  consumePendingOwnedPost,
+  purgePostFromFeedCache,
+  recordPendingOwnedPost,
+  resolveRecoveryCursor,
+} from './services/feedEventGuards';
+import {
+  resolveExplicitSuspendState,
+  shouldSurfaceAnnouncement,
+  type AnnouncementEventPayload,
+} from './services/adminActions';
+import {
+  applyBulkNotificationFallback,
+  resolveFunZoneScheduleRefresh,
+  type FunZoneSchedulePayload,
+} from './services/startupSync';
+import {
+  applyIncomingChatMessage,
+  clearDeletedChatMessage,
+  mergeChatReactionCounts,
+  reconcileSentChatAck,
+} from './services/communityChat';
 import { useLocalStorage } from './hooks/useLocalStorage';
 import { listenFunZoneContent, loadFunZoneContent, publishFunMetadata } from './services/funZoneContent';
 import { funZoneUnseen } from './services/funZoneUnseen';
@@ -600,6 +623,7 @@ function SessionApp({ initialNotice, resetView }: {
     posts: CommunityPost[];
     boundary: FeedBoundary;
     highlights: ForYouHighlight[];
+    cursor: string | null;
   }>());
   const headReadRef = useRef<{ generation: number; permission: number; promise: Promise<void> } | null>(null);
   const pageReadRef = useRef<{ generation: number } | null>(null);
@@ -924,14 +948,17 @@ function SessionApp({ initialNotice, resetView }: {
       const wire = wireFeedPage(response.posts, highlights);
       const incoming = response.posts.map((post) => mapBackendPost(post, uid)).filter(canRetainPost);
       if (feed.filter === 'for_you') setHomeHighlights(highlights);
-      feedCursorRef.current = typeof response.cursor === 'string' && response.cursor ? response.cursor : null;
+      const deferNewPosts = recovery && renderedFeedRef.current.posts.length > 0;
+      feedCursorRef.current = resolveRecoveryCursor(
+        feedCursorRef.current,
+        response.cursor,
+        deferNewPosts
+      );
       const serverHasMore = typeof response.hasMore === 'boolean' ? response.hasMore : wire.full;
       const next = feedBoundary(feedBoundaryRef.current, 1, wire.ids, serverHasMore, wire.slots);
       feedBoundaryRef.current = next;
       setRenderedBoundary(next);
       setHasMorePosts(next.hasMore);
-
-      const deferNewPosts = recovery && renderedFeedRef.current.posts.length > 0;
       if (deferNewPosts) {
         const known = new Set(renderedFeedRef.current.posts.map((post) => post.id));
         const unseen = incoming.filter((post) => !known.has(post.id) && matchesFeedScope(post, feed));
@@ -1003,15 +1030,25 @@ function SessionApp({ initialNotice, resetView }: {
           })
           .catch(() => { if (epoch === sessionEpoch.current) setNotificationsStatus('error'); });
 
+        // U01: Launch route-critical community & active-section hydration in parallel
+        // without blocking them behind Home feed readiness or failures.
         if (activeSectionRef.current === 'saved') void ensureSectionData('saved', activeRole);
-        await readFeedHead(feed, generation, currentUid, { preloaded: preloadedPostsPromise });
-        if (epoch !== sessionEpoch.current) return;
-
-        // Non-blocking background room subscription so realtime unread chat badges stay live on Home.
         void ensureSectionData('communities', activeRole);
-        if (activeSectionRef.current !== 'home' && activeSectionRef.current !== 'communities') {
+        if (
+          activeSectionRef.current !== 'home' &&
+          activeSectionRef.current !== 'communities' &&
+          activeSectionRef.current !== 'saved'
+        ) {
           void ensureSectionData(activeSectionRef.current, activeRole);
         }
+
+        // F02: Staff portals (Admin & Super Admin) do not render the student Home feed.
+        if (activeRole === 'super_admin' || activeRole === 'admin') {
+          if (preloadedPostsPromise) void preloadedPostsPromise.catch(() => undefined);
+          return;
+        }
+        await readFeedHead(feed, generation, currentUid, { preloaded: preloadedPostsPromise });
+        if (epoch !== sessionEpoch.current) return;
       } catch (err) {
         if (epoch !== sessionEpoch.current) return;
         if (ownsFeed() && !isCancelledRead(err)) {
@@ -1031,6 +1068,9 @@ function SessionApp({ initialNotice, resetView }: {
     let studyRead = 0;
     let studyDebounceTimer: number | null = null;
     const reactionVersions = new Map<string, number>();
+    const archiveVersions = new Map<string, number>();
+    const pendingOwnedPostIds = new Set<string>();
+    const seenAnnouncementKeys = new Set<string>();
     const refreshStudyFallback = () => {
       if (!isMountedRef.current || !hasBackendAuth()) return;
       // Never trigger campus-wide Study Hub refetches for users not using Study Hub.
@@ -1059,6 +1099,9 @@ function SessionApp({ initialNotice, resetView }: {
       realtimeClient.subscribe<{ post: any }>('post:created', (ev) => {
         if (!isMountedRef.current || !ev?.post?.id) return;
         const mapped = mapBackendPost(ev.post, currentUserIdRef.current);
+        if (consumePendingOwnedPost(pendingOwnedPostIds, mapped.id)) {
+          mapped.isOwnPost = true;
+        }
         if (!canRetainPost(mapped)) return;
         const activeFeed = feedSelectionRef.current;
         if (!matchesFeedScope(mapped, activeFeed)) return;
@@ -1075,17 +1118,50 @@ function SessionApp({ initialNotice, resetView }: {
       }),
       realtimeClient.subscribe<{ id: string; isArchived: boolean; version?: number }>('post:archived', (ev) => {
         if (!isMountedRef.current || !ev?.id || typeof ev.isArchived !== 'boolean') return;
+        if (!acceptArchiveEventVersion(archiveVersions, ev.id, ev.version).accept) return;
         if (ev.isArchived) {
           setPosts((prev) => prev.filter((p) => p.id !== ev.id));
           setPendingFeedPosts((prev) => prev.filter((p) => p.id !== ev.id));
+          purgePostFromFeedCache(feedCacheRef.current, ev.id);
         } else {
+          const alreadyPresent = renderedFeedRef.current.posts.some((p) => p.id === ev.id);
           updatePostInteraction(ev.id, (post) => ({ ...post, isArchived: false }));
+          if (!alreadyPresent && hasBackendAuth() && activeSectionRef.current === 'home') {
+            const activeFeed = feedSelectionRef.current;
+            const jitterMs = Math.floor(Math.random() * 1500);
+            window.setTimeout(() => {
+              if (!isMountedRef.current || activeSectionRef.current !== 'home') return;
+              if (renderedFeedRef.current.posts.some((p) => p.id === ev.id)) return;
+              void apiClient
+                .getPost(ev.id)
+                .then((res) => {
+                  if (!isMountedRef.current || !res?.post) return;
+                  const mapped = mapBackendPost(res.post, currentUserIdRef.current);
+                  if (!canRetainPost(mapped) || !matchesFeedScope(mapped, activeFeed)) return;
+                  if (renderedFeedRef.current.posts.some((p) => p.id === mapped.id)) return;
+                  setPendingFeedPosts((prev) =>
+                    queueIncomingFeedPost(
+                      renderedFeedRef.current.posts,
+                      prev,
+                      mapped,
+                      activeFeed,
+                      canRetainPost
+                    )
+                  );
+                })
+                .catch(() => {});
+            }, jitterMs);
+          }
         }
       }),
       realtimeClient.subscribe<{ postId: string; isOwnPost: boolean }>('post:owned', (ev) => {
         if (!isMountedRef.current || !ev?.postId || ev.isOwnPost !== true) return;
         // Private owner-only signal for approved anonymous posts: grant ownership
         // controls immediately without disclosing identity to unrelated viewers.
+        const present = renderedFeedRef.current.posts.some((p) => p.id === ev.postId);
+        if (!present) {
+          recordPendingOwnedPost(pendingOwnedPostIds, ev.postId);
+        }
         updatePostInteraction(ev.postId, (post) => ({ ...post, isOwnPost: true }));
         setPendingFeedPosts((prev) =>
           prev.map((p) => (p.id === ev.postId ? { ...p, isOwnPost: true } : p))
@@ -1187,7 +1263,11 @@ function SessionApp({ initialNotice, resetView }: {
         if (hasVersion) {
           const prevVersion = reactionVersions.get(ev.postId) ?? 0;
           if (ev.version! < prevVersion) return;
+          reactionVersions.delete(ev.postId);
           reactionVersions.set(ev.postId, ev.version!);
+          if (reactionVersions.size > 500) {
+            reactionVersions.delete(reactionVersions.keys().next().value!);
+          }
         } else if (reactionIntents.has(ev.postId)) {
           return;
         }
@@ -1232,6 +1312,21 @@ function SessionApp({ initialNotice, resetView }: {
           prev.map((r) => (r.id === ev.report.id ? { ...r, ...mapBackendReport(ev.report) } : r))
         );
       }),
+      realtimeClient.subscribe<{ announcement: AnnouncementEventPayload }>(
+        'admin:announcement_updated',
+        (ev) => {
+          if (!isMountedRef.current || !ev?.announcement) return;
+          const decision = shouldSurfaceAnnouncement(
+            ev.announcement,
+            isAdminRole(roleRef.current),
+            seenAnnouncementKeys
+          );
+          if (!decision.show) return;
+          if (decision.reason === 'published' && ev.announcement.title) {
+            showToast(`Announcement: ${ev.announcement.title}`, 'info');
+          }
+        }
+      ),
       realtimeClient.subscribe<{ postId: string; commentId: string; likes: number }>(
         'comment:liked',
         (ev) => {
@@ -1258,10 +1353,17 @@ function SessionApp({ initialNotice, resetView }: {
           const ids = ev.notificationIds;
           setNotifications((prev) => applyRemoteNotificationRead(prev, ids, confirmedNotificationReads.current));
         } else if (ev?.bulk && hasBackendAuth()) {
-          const inboxAtStart = new Map(collectionsRef.current.notifications.map((item) => [item.id, item]));
+          const baselineIds = new Set(collectionsRef.current.notifications.map((item) => item.id));
           apiClient.getNotifications().then((res) => {
             if (!isMountedRef.current || invalidated.current) return;
-            setNotifications((prev) => mergeRecoveryRecords(prev, res.notifications.map(mapBackendNotification), inboxAtStart));
+            setNotifications((prev) =>
+              applyBulkNotificationFallback(
+                prev,
+                res.notifications.map(mapBackendNotification),
+                baselineIds,
+                'read'
+              )
+            );
           }).catch(() => {});
         }
       }),
@@ -1271,10 +1373,17 @@ function SessionApp({ initialNotice, resetView }: {
           const ids = ev.notificationIds;
           setNotifications((prev) => applyRemoteNotificationDelete(prev, ids, clearedNotifications.current));
         } else if (ev?.bulk && hasBackendAuth()) {
-          const inboxAtStart = new Map(collectionsRef.current.notifications.map((item) => [item.id, item]));
+          const baselineIds = new Set(collectionsRef.current.notifications.map((item) => item.id));
           apiClient.getNotifications().then((res) => {
             if (!isMountedRef.current || invalidated.current) return;
-            setNotifications((prev) => mergeRecoveryRecords(prev, res.notifications.map(mapBackendNotification), inboxAtStart));
+            setNotifications((prev) =>
+              applyBulkNotificationFallback(
+                prev,
+                res.notifications.map(mapBackendNotification),
+                baselineIds,
+                'deleted'
+              )
+            );
           }).catch(() => {});
         }
       }),
@@ -1426,30 +1535,52 @@ function SessionApp({ initialNotice, resetView }: {
         (ev) => {
           if (!isMountedRef.current || !ev?.messageId) return;
           imageViewer.revokedItem('messageId', ev.messageId);
-          setCommunityMessages((prev) =>
-            prev.map((m) =>
-              m.id === ev.messageId ? { ...m, moderationStatus: 'removed' } : m
-            )
-          );
+          setCommunityMessages((prev) => clearDeletedChatMessage(prev, ev.messageId));
         }
       ),
-      realtimeClient.subscribe<{ communityId: string; messageId: string; reactions: Record<string, number> }>(
+      realtimeClient.subscribe<{
+        communityId: string;
+        messageId: string;
+        reactions: Record<string, number>;
+        reactionRevision?: number;
+      }>(
         'community:message:reacted',
         (ev) => {
           if (!isMountedRef.current || !ev?.messageId || !ev?.reactions) return;
           setCommunityMessages((prev) =>
-            prev.map((m) =>
-              m.id === ev.messageId ? { ...m, reactions: ev.reactions } : m
-            )
+            prev.map((m) => {
+              if (m.id !== ev.messageId) return m;
+              const merged = mergeChatReactionCounts(
+                m.reactions,
+                ev.reactions,
+                m.reactionRevision,
+                ev.reactionRevision
+              );
+              return merged ? { ...m, ...merged } : m;
+            })
           );
         }
       ),
-      realtimeClient.subscribe('fun_zone:schedule_updated', () => {
+      realtimeClient.subscribe<FunZoneSchedulePayload>('fun_zone:schedule_updated', (ev) => {
         if (!isMountedRef.current || !hasBackendAuth()) return;
-        if (sectionLoadStateRef.current.funZone === 'loaded') {
-          void loadFunZoneContent().catch(() => {});
-        } else {
+        const isVisible =
+          typeof document === 'undefined' || document.visibilityState === 'visible';
+        const plan = resolveFunZoneScheduleRefresh(
+          ev,
+          sectionLoadStateRef.current.funZone === 'loaded',
+          isVisible
+        );
+        if (plan.markIdle) {
           sectionLoadStateRef.current.funZone = 'idle';
+          return;
+        }
+        // U02: Never refetch memes/creative entries on QOTD/battle schedule changes.
+        // Refresh only the changed QOTD/battle stores when loaded and visible.
+        if (plan.refreshQotd) {
+          void apiClient.getQotd().catch(() => {});
+        }
+        if (plan.refreshBattles) {
+          void apiClient.listBattles().catch(() => {});
         }
       }),
       realtimeClient.subscribe<{ id?: string; note?: any }>('study:note_created', (ev) => {
@@ -1544,29 +1675,11 @@ function SessionApp({ initialNotice, resetView }: {
         if (!isMountedRef.current || !ownsSocket() || !roomAccess.current.allows(payload.communityId)) return;
         if (!claimChatArrival(payload.id, collectionsRef.current.communityMessages, seenRealtimeIdsRef.current)) return;
         setCommunityMessages((prev) => {
-          if (prev.some((m) => m.id === payload.id)) return prev;
-          const tempIdx = prev.findIndex(
-            (m) =>
-              m.id.startsWith('msg-tmp-') &&
-              m.communityId === payload.communityId &&
-              m.text === (payload.text ?? '') &&
-              Boolean(m.isAnonymous) === Boolean(payload.isAnonymous)
-          );
           const mapped = {
             ...mapBackendMessage(payload),
             isOwnMessage: payload.author?.id === currentUserIdRef.current,
           };
-          if (tempIdx !== -1) {
-            return prev.map((m, idx) =>
-              idx === tempIdx ? { ...mapped, isOwnMessage: m.isOwnMessage || mapped.isOwnMessage } : m
-            );
-          }
-          const next = [...prev, mapped];
-          if (next.length <= 300) return next;
-          const pendingOptimistic = next.filter((m) => m.id.startsWith('msg-tmp-'));
-          const settled = next.filter((m) => !m.id.startsWith('msg-tmp-'));
-          const keepCount = Math.max(0, 300 - pendingOptimistic.length);
-          return [...settled.slice(-keepCount), ...pendingOptimistic];
+          return applyIncomingChatMessage(prev, mapped);
         });
         if (isUnreadChatArrival(activeSectionRef.current, activeChatIdRef.current,
           payload.communityId, payload.author?.id === currentUserIdRef.current)) {
@@ -1609,6 +1722,17 @@ function SessionApp({ initialNotice, resetView }: {
     ownedToken.current = token;
     applyRole(profile.role);
     setStoredUser(profile);
+    // F02: Non-authoritative UI hint only — avoids speculative GET /api/posts on returning staff loads.
+    // Authorization always comes strictly from the backend getMe() response.
+    try {
+      if (profile.role === 'super_admin' || profile.role === 'admin') {
+        window.sessionStorage.setItem('dlink_skip_feed_preload', '1');
+      } else {
+        window.sessionStorage.removeItem('dlink_skip_feed_preload');
+      }
+    } catch {
+      // Storage unavailable; fall back cleanly.
+    }
     if (profile.role === 'student' && !profile.onboardingCompleted) {
       preloadedPostsPromise?.catch(() => undefined);
       return;
@@ -1629,6 +1753,7 @@ function SessionApp({ initialNotice, resetView }: {
       purgeLegacyUserStorage(window.localStorage);
       window.sessionStorage.removeItem('dlink_demo_active');
       window.sessionStorage.removeItem('dlink_communities_segment');
+      window.sessionStorage.removeItem('dlink_skip_feed_preload');
     } catch {
       // Session isolation does not depend on storage being available.
     }
@@ -1727,7 +1852,10 @@ function SessionApp({ initialNotice, resetView }: {
         headReadRef.current.permission === roomAccess.current.revision()) return;
     if (displayed.generation === generation && displayed.boundary.page) {
       writeBounded(feedCacheRef.current, previousKey, {
-        posts: displayed.posts, boundary: displayed.boundary, highlights: displayed.homeHighlights,
+        posts: displayed.posts,
+        boundary: displayed.boundary,
+        highlights: displayed.homeHighlights,
+        cursor: feedCursorRef.current,
       }, 12);
     }
     feedSelectionRef.current = feed;
@@ -1746,6 +1874,7 @@ function SessionApp({ initialNotice, resetView }: {
     const cached = feedCacheRef.current.get(key);
     const cachedPosts = cached?.posts.filter(canRetainPost) ?? [];
     feedBoundaryRef.current = cached?.boundary ?? emptyFeedBoundary;
+    feedCursorRef.current = cached?.cursor ?? null;
     pageReadRef.current = null;
     startTransition(() => {
       setFeedFilter(filter);
@@ -1867,8 +1996,15 @@ function SessionApp({ initialNotice, resetView }: {
     };
 
     const validateSession = (attempt: number) => {
+      let skipPreloadHint = false;
+      try {
+        skipPreloadHint = window.sessionStorage.getItem('dlink_skip_feed_preload') === '1';
+      } catch {
+        skipPreloadHint = false;
+      }
       const canSpeculateHomePosts =
         attempt === 0 &&
+        !skipPreloadHint &&
         parseSectionFromLocation() === 'home';
       const speculativePostsPromise = canSpeculateHomePosts
         ? apiClient.listPosts(feedReadArgs({ filter: 'for_you', tag: null }, 1), { scope: 'startup' })
@@ -3010,21 +3146,10 @@ function SessionApp({ initialNotice, resetView }: {
         try {
           const res = await apiClient.sendCommunityMessage(communityId, sendPayload);
           if (epoch !== sessionEpoch.current || !canCommit()) return;
-          setCommunityMessages((prev) => {
-            if (prev.some((m) => m.id === res.id)) {
-              return prev.filter((m) => m.id !== tempId);
-            }
-            return prev.map((m) =>
-              m.id === tempId
-                ? {
-                    ...m,
-                    id: res.id,
-                    attachments: res.attachments ?? m.attachments,
-                    timestamp: 'Just now',
-                  }
-                : m
-            );
-          });
+          setCommunityMessages((prev) => reconcileSentChatAck(prev, tempId, res));
+          if (res.heldForReview) {
+            showToast('Message held for moderation review.', 'warning');
+          }
         } catch (err) {
           if (epoch !== sessionEpoch.current || !canCommit()) return;
           if (err instanceof ApiError && denialStatus(err.status)) {
@@ -3086,7 +3211,21 @@ function SessionApp({ initialNotice, resetView }: {
       )
     );
     if (hasBackendAuth() && target) {
-      apiClient.reactCommunityMessage(target.communityId, messageId, emoji).catch((err) => {
+      apiClient.reactCommunityMessage(target.communityId, messageId, emoji).then((res) => {
+        if (!isMountedRef.current || !canCommit() || !res?.reactions) return;
+        setCommunityMessages((prev) =>
+          prev.map((m) => {
+            if (m.id !== messageId) return m;
+            const merged = mergeChatReactionCounts(
+              m.reactions,
+              res.reactions,
+              m.reactionRevision,
+              res.reactionRevision
+            );
+            return merged ? { ...m, ...merged } : m;
+          })
+        );
+      }).catch((err) => {
         if (!canCommit()) return;
         if (err instanceof ApiError && denialStatus(err.status)) {
           invalidateCommunity(target.communityId);
@@ -3590,19 +3729,28 @@ function SessionApp({ initialNotice, resetView }: {
                 .catch((err) => showToast(err instanceof Error ? err.message : 'Role update failed', 'warning'));
             }
           }}
-          onToggleSuspendStudent={(studentId, reason) => {
+          onToggleSuspendStudent={(studentId, reason, explicitSuspend) => {
             const target = studentDirectory.find((s) => s.id === studentId);
-            const nextSuspend = !(target?.isSuspended);
+            let nextSuspend: boolean;
+            try {
+              nextSuspend = resolveExplicitSuspendState(explicitSuspend, target);
+            } catch (err) {
+              showToast(err instanceof Error ? err.message : 'Unable to determine suspension action', 'warning');
+              return;
+            }
             if (hasBackendAuth()) {
-              apiClient
+              return apiClient
                 .toggleSuspendStudent(studentId, nextSuspend, reason)
                 .then(() => {
                   setStudentDirectory((prev) =>
                     prev.map((s) => (s.id === studentId ? { ...s, isSuspended: nextSuspend } : s))
                   );
-                  showToast('Account suspension status updated', 'warning');
+                  showToast(nextSuspend ? 'Account suspended' : 'Account suspension lifted', 'warning');
                 })
-                .catch((err) => showToast(err instanceof Error ? err.message : 'Suspend failed', 'warning'));
+                .catch((err) => {
+                  showToast(err instanceof Error ? err.message : 'Suspend failed', 'warning');
+                  throw err;
+                });
             }
           }}
           onResolveAppeal={(appealId, status) => {

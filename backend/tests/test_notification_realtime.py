@@ -154,12 +154,20 @@ def test_large_notification_collection_batches_sql_and_truncates_socket_payload(
     r_read = client.post("/api/users/notifications/read-all", headers=headers)
     assert r_read.status_code == 200
     assert len(r_read.json()["notificationIds"]) == 620
-    assert emitted[-1] == ("notification:read", {"bulk": True, "truncated": True}, (f"user:{u1_id}",))
+    ev_name, ev_payload, ev_rooms = emitted[-1]
+    assert ev_name == "notification:read"
+    assert ev_rooms == (f"user:{u1_id}",)
+    assert ev_payload["bulk"] is True and ev_payload["truncated"] is True
+    assert isinstance(ev_payload.get("committedAt"), str) and ev_payload["committedAt"]
 
     r_del = client.delete("/api/users/notifications", headers=headers)
     assert r_del.status_code == 200
     assert len(r_del.json()["notificationIds"]) == 620
-    assert emitted[-1] == ("notification:deleted", {"bulk": True, "truncated": True}, (f"user:{u1_id}",))
+    ev_name, ev_payload, ev_rooms = emitted[-1]
+    assert ev_name == "notification:deleted"
+    assert ev_rooms == (f"user:{u1_id}",)
+    assert ev_payload["bulk"] is True and ev_payload["truncated"] is True
+    assert isinstance(ev_payload.get("committedAt"), str) and ev_payload["committedAt"]
 
 
 def test_socket_emit_failure_does_not_reverse_committed_notification_mutation(

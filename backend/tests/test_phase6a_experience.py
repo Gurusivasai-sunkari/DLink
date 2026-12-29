@@ -61,6 +61,7 @@ def _mock_google(monkeypatch: pytest.MonkeyPatch, email: str, name: str, sub: st
             "email": email,
             "name": name,
             "sub": sub,
+            "iss": "accounts.google.com",
             "email_verified": verified,
         },
     )

@@ -19,6 +19,16 @@ from app.security.jwt import LEEWAY_SECONDS, decode_auth_token
 
 logger = logging.getLogger(__name__)
 
+_REALTIME_STATS: dict[str, int] = {
+    "heartbeatsReceived": 0,
+    "idleDisconnects": 0,
+}
+
+
+def get_realtime_stats() -> dict[str, int]:
+    """Return lightweight in-process realtime lifecycle counters."""
+    return dict(_REALTIME_STATS)
+
 
 def _extract_token(environ: dict[str, Any], auth: Any) -> str | None:
     if isinstance(auth, dict) and isinstance(auth.get("token"), str) and auth["token"].strip():
@@ -397,6 +407,27 @@ def create_socketio_server() -> socketio.AsyncServer:
             return {"ok": False, "error": "Session disconnected", "results": per_room}
         return {"ok": True, "results": per_room}
 
+    @sio.on("presence:heartbeat")
+    async def on_heartbeat(sid: str) -> dict[str, Any]:
+        # S01: Zero-DB foreground presence ping so active readers stay connected
+        # past the 240s idle threshold while hidden tabs sleep naturally.
+        try:
+            session = await sio.get_session(sid)
+        except KeyError:
+            return {"ok": False}
+        user_id = session.get("user_id") if session else None
+        if not user_id:
+            return {"ok": False}
+        if session.get("expires_at") is not None and session["expires_at"] + LEEWAY_SECONDS <= time.time():
+            await sio.disconnect(sid)
+            return {"ok": False}
+        try:
+            await sio.save_session(sid, {**session, "last_activity_at": time.time()})
+        except KeyError:
+            return {"ok": False}
+        _REALTIME_STATS["heartbeatsReceived"] += 1
+        return {"ok": True}
+
     @sio.on("community:leave")
     async def on_leave(sid: str, community_id: str) -> dict[str, Any]:
         if isinstance(community_id, str) and community_id.strip():
@@ -453,6 +484,24 @@ async def emit_realtime_event(
     clean_rooms = [r for r in dict.fromkeys(rooms) if r]
     if distributed and "campus:global" in clean_rooms:
         clean_rooms = ["campus:global"]
+    # R10-11: Fast path for a single distributed target room — avoids enumerating
+    # every participant SID into Python sets when no cross-room deduplication is needed.
+    if distributed and len(clean_rooms) == 1:
+        room = clean_rooms[0]
+        coro = sio.emit(event, payload, room=room)
+        if timeout_s is not None:
+            try:
+                await asyncio.wait_for(coro, timeout=timeout_s)
+            except Exception as exc:
+                logger.warning(
+                    "Distributed realtime emit failed/timed out for event=%s room=%s (%s)",
+                    event,
+                    room,
+                    type(exc).__name__,
+                )
+        else:
+            await coro
+        return
     delivered: set[str] = set()
     for room in clean_rooms:
         participants = {sid for sid, _ in sio.manager.get_participants("/", room)}
@@ -719,7 +768,9 @@ async def revalidate_local_sockets() -> tuple[int, int]:
                 pass
             total_revoked_users += 1
         if dormant_sids:
-            sids = [sid for sid in sids if sid not in set(dormant_sids)]
+            _REALTIME_STATS["idleDisconnects"] += len(dormant_sids)
+            dormant_set = set(dormant_sids)
+            sids = [sid for sid in sids if sid not in dormant_set]
             if not sids:
                 return (total_revoked_users, total_revoked_rooms)
     for start in range(0, len(user_ids), _REVALIDATE_BATCH_SIZE):

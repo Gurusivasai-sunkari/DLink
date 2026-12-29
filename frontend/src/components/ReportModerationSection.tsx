@@ -1,9 +1,10 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Search, ShieldAlert, SlidersHorizontal, Trash2 } from 'lucide-react';
 import type { Community, ModerationReport } from '../types';
 import { apiClient, isBackendConfigured } from '../services/api';
 import { mapBackendReport } from '../services/mappers';
 import { realtimeClient } from '../services/realtime';
+import { applyReportQueueTransition, isActiveReportFilter } from '../services/reportQueue';
 import { Modal } from './Modal';
 import GlassSelect from './ui/GlassSelect';
 import LabelInput from './ui/LabelInput';
@@ -32,6 +33,14 @@ export const ReportModerationSection: React.FC<ReportModerationSectionProps> = (
 }) => {
   const [reports, setReports] = useState<ModerationReport[]>(fallbackReports);
   const [total, setTotal] = useState<number>(fallbackReports.length);
+  const reportsRef = useRef<ModerationReport[]>(fallbackReports);
+  const totalRef = useRef<number>(fallbackReports.length);
+  const fallbackReportsRef = useRef<ModerationReport[]>(fallbackReports);
+  const loadSeqRef = useRef<number>(0);
+  const seenReportVersionsRef = useRef<Set<string>>(new Set());
+  reportsRef.current = reports;
+  totalRef.current = total;
+  fallbackReportsRef.current = fallbackReports;
   const [page, setPage] = useState<number>(1);
   const pageSize = 15;
 
@@ -101,17 +110,30 @@ export const ReportModerationSection: React.FC<ReportModerationSectionProps> = (
     }
   };
 
+  const [debouncedSearchQuery, setDebouncedSearchQuery] = useState(searchQuery);
+
+  useEffect(() => {
+    const trimmed = searchQuery.trim();
+    if (!trimmed) {
+      setDebouncedSearchQuery('');
+      return;
+    }
+    const timer = window.setTimeout(() => setDebouncedSearchQuery(searchQuery), 250);
+    return () => window.clearTimeout(timer);
+  }, [searchQuery]);
+
   const loadReports = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     if (!isBackendConfigured()) {
-      setReports(fallbackReports);
-      setTotal(fallbackReports.length);
+      setReports(fallbackReportsRef.current);
+      setTotal(fallbackReportsRef.current.length);
       return;
     }
     setLoading(true);
     setError(null);
     try {
       const res = await apiClient.listReports({
-        q: searchQuery.trim() || undefined,
+        q: debouncedSearchQuery.trim() || undefined,
         status: statusFilter,
         targetType: typeFilter,
         severity: severityFilter,
@@ -123,15 +145,19 @@ export const ReportModerationSection: React.FC<ReportModerationSectionProps> = (
         page,
         pageSize,
       });
+      if (seq !== loadSeqRef.current) return;
       setReports(res.reports.map(mapBackendReport));
       setTotal(res.total);
     } catch (err) {
+      if (seq !== loadSeqRef.current) return;
       setError(err instanceof Error ? err.message : 'Unable to load moderation reports.');
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [
-    searchQuery,
+    debouncedSearchQuery,
     statusFilter,
     typeFilter,
     severityFilter,
@@ -140,7 +166,6 @@ export const ReportModerationSection: React.FC<ReportModerationSectionProps> = (
     dateFrom,
     dateTo,
     page,
-    fallbackReports,
   ]);
 
   useEffect(() => {
@@ -153,28 +178,23 @@ export const ReportModerationSection: React.FC<ReportModerationSectionProps> = (
       (ev) => {
         if (!ev?.report?.id) return;
         const mapped = mapBackendReport(ev.report);
-        const isTerminal = mapped.status === 'Resolved' || mapped.status === 'Dismissed';
-        const isActiveView =
-          statusFilter === 'ACTIVE' || statusFilter === 'PENDING' || statusFilter === 'ESCALATED' || statusFilter === 'REVIEWED';
-        setReports((prev) => {
-          if (isTerminal && isActiveView) {
-            return prev.filter((r) => r.id !== mapped.id);
-          }
-          return prev.map((r) =>
-            r.id === mapped.id
-              ? {
-                  ...r,
-                  status: mapped.status,
-                  resolutionAction: mapped.resolutionAction,
-                  resolutionReason: mapped.resolutionReason,
-                  resolvedAt: mapped.resolvedAt,
-                }
-              : r
-          );
-        });
-        if (isTerminal && isActiveView) {
-          setTotal((t) => Math.max(0, t - 1));
-        } else if (isTerminal && statusFilter === 'HISTORY') {
+        const result = applyReportQueueTransition(
+          reportsRef.current,
+          totalRef.current,
+          mapped,
+          statusFilter,
+          seenReportVersionsRef.current
+        );
+        if (!result.applied) return;
+        if (result.reports !== reportsRef.current) {
+          reportsRef.current = result.reports;
+          setReports(result.reports);
+        }
+        if (result.total !== totalRef.current) {
+          totalRef.current = result.total;
+          setTotal(result.total);
+        }
+        if (result.needsRefresh) {
           void loadReports();
         }
       }
@@ -206,12 +226,26 @@ export const ReportModerationSection: React.FC<ReportModerationSectionProps> = (
         actionModal.action,
         trimmed || undefined
       );
-      const targetId = actionModal.report.id;
       setActionModal(null);
       setActionReason('');
-      if (statusFilter !== 'ALL' && statusFilter !== 'RESOLVED' && statusFilter !== 'DISMISSED') {
-        setReports((prev) => prev.filter((r) => r.id !== targetId));
-        setTotal((t) => Math.max(0, t - 1));
+      if (isActiveReportFilter(statusFilter) && res.report) {
+        const mapped = mapBackendReport(res.report);
+        const result = applyReportQueueTransition(
+          reportsRef.current,
+          totalRef.current,
+          mapped,
+          statusFilter,
+          seenReportVersionsRef.current
+        );
+        if (result.applied) {
+          reportsRef.current = result.reports;
+          totalRef.current = result.total;
+          setReports(result.reports);
+          setTotal(result.total);
+          if (result.needsRefresh) {
+            await loadReports();
+          }
+        }
       } else {
         await loadReports();
       }

@@ -890,6 +890,36 @@ def remove_community_member(
     return {"ok": True}
 
 
+def _get_visible_reply_parent(
+    db: Session,
+    community_id: str,
+    reply_to_id: str,
+) -> dict | None:
+    """Return a safe reply preview dict only for a published parent in the same community."""
+    replied = (
+        db.query(
+            CommunityMessage.id,
+            CommunityMessage.isAnonymous,
+            CommunityMessage.text,
+            User.displayName,
+        )
+        .outerjoin(User, CommunityMessage.authorId == User.id)
+        .filter(
+            CommunityMessage.id == reply_to_id,
+            CommunityMessage.communityId == community_id,
+            CommunityMessage.moderationStatus == ModerationStatus.PUBLISHED,
+        )
+        .first()
+    )
+    if replied is None:
+        return None
+    return {
+        "id": replied[0],
+        "authorLabel": "Anonymous Student" if replied[1] else (replied[3] or "Student"),
+        "text": (replied[2] or "")[:70],
+    }
+
+
 @router.get("/{community_id}/messages")
 def list_community_messages(
     community_id: str,
@@ -923,7 +953,12 @@ def list_community_messages(
             reply_u.displayName.label("reply_author_name"),
         )
         .outerjoin(author_u, author_u.id == CommunityMessage.authorId)
-        .outerjoin(reply_m, reply_m.id == CommunityMessage.replyToId)
+        .outerjoin(
+            reply_m,
+            (reply_m.id == CommunityMessage.replyToId)
+            & (reply_m.communityId == community_id)
+            & (reply_m.moderationStatus == ModerationStatus.PUBLISHED),
+        )
         .outerjoin(reply_u, reply_u.id == reply_m.authorId)
         .filter(
             CommunityMessage.communityId == community_id,
@@ -963,6 +998,7 @@ def list_community_messages(
                     else None
                 ),
                 "reactions": r.reactionsJson,
+                "reactionRevision": sum(int(v) for v in (r.reactionsJson or {}).values()),
                 "createdAt": r.createdAt.isoformat(),
             }
             for r in rows
@@ -1030,6 +1066,15 @@ def send_community_message(
         if existing is not None:
             return _serialize_existing_idempotent_message(db, existing, body)
 
+    reply_preview = None
+    if body.replyToId:
+        reply_preview = _get_visible_reply_parent(db, community_id, body.replyToId)
+        if reply_preview is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Reply target message not found in this community.",
+            )
+
     claimed_assets = (
         validate_and_claim_media_ids(
             db, body.mediaIds, user_id=auth.user_id, target_type="community_message"
@@ -1081,20 +1126,11 @@ def send_community_message(
 
     if msg.moderationStatus == ModerationStatus.PUBLISHED:
         author = None if msg.isAnonymous else (getattr(request.state, "current_user", None) or db.get(User, auth.user_id))
-        reply_payload = None
-        if msg.replyToId:
-            replied = (
-                db.query(CommunityMessage.id, CommunityMessage.isAnonymous, CommunityMessage.text, User.displayName)
-                .outerjoin(User, CommunityMessage.authorId == User.id)
-                .filter(CommunityMessage.id == msg.replyToId, CommunityMessage.communityId == community_id)
-                .first()
-            )
-            if replied is not None:
-                reply_payload = {
-                    "id": replied[0],
-                    "authorLabel": "Anonymous Student" if replied[1] else (replied[3] or "Student"),
-                    "text": (replied[2] or "")[:70],
-                }
+        reply_payload = (
+            _get_visible_reply_parent(db, community_id, msg.replyToId)
+            if msg.replyToId
+            else None
+        )
         realtime_payload = {
             "id": msg.id,
             "communityId": msg.communityId,
@@ -1126,7 +1162,7 @@ def send_community_message(
         "id": msg.id,
         "isOwnMessage": True,
         "attachments": serialized_attachments,
-        "heldForReview": decision.flagged,
+        "heldForReview": msg.moderationStatus != ModerationStatus.PUBLISHED,
     }
 
 
@@ -1153,6 +1189,7 @@ def react_community_message(
 
     reactions = dict(msg.reactionsJson or {})
     reactions[body.emoji] = int(reactions.get(body.emoji, 0)) + 1
+    reaction_revision = sum(int(v) for v in reactions.values())
     msg.reactionsJson = reactions
     db.commit()
     db.close()
@@ -1163,6 +1200,7 @@ def react_community_message(
                 "communityId": community_id,
                 "messageId": message_id,
                 "reactions": reactions,
+                "reactionRevision": reaction_revision,
             },
             rooms=[f"community:{community_id}"],
         )
@@ -1170,7 +1208,7 @@ def react_community_message(
         logging.getLogger(__name__).warning(
             "Chat reaction realtime broadcast failed after commit (%s)", type(exc).__name__
         )
-    return {"reactions": reactions}
+    return {"reactions": reactions, "reactionRevision": reaction_revision}
 
 
 @router.delete("/{community_id}/messages/{message_id}")

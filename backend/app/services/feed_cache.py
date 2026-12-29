@@ -106,6 +106,7 @@ _pool_snap_gens: dict[str, int] = {}
 _pool_local_deltas: dict[str, dict[str, int]] = {}
 _pool_delta_gens: dict[str, int] = {}
 _pool_refreshing: set[str] = set()
+_pool_refresh_events: dict[str, threading.Event] = {}
 _pool_stats: dict[str, int] = {"hits": 0, "swrServed": 0, "misses": 0, "regenerations": 0, "deltasApplied": 0}
 
 
@@ -366,6 +367,7 @@ def get_or_load_global_for_you_pool_with_deltas(
     stale_gen = 0
     return_deltas_gen: int | None = None
     return_val: Any = None
+    wait_event: threading.Event | None = None
     stat_key: str | None = None
 
     with _pool_sf_lock:
@@ -386,19 +388,28 @@ def get_or_load_global_for_you_pool_with_deltas(
                     stat_key = "swrServed"
                 else:
                     _pool_refreshing.add(bkey)
+                    _pool_refresh_events[bkey] = threading.Event()
                     should_refresh = True
                     stale_val = val
                     stale_gen = _pool_snap_gens.get(bkey, entry_gen)
             else:
                 if bkey in _pool_refreshing and not gen_mismatch:
                     stale_val = None
+                    wait_event = _pool_refresh_events.get(bkey)
                 else:
                     _pool_refreshing.add(bkey)
+                    _pool_refresh_events[bkey] = threading.Event()
                     should_refresh = True
         else:
-            _pool_refreshing.add(bkey)
-            should_refresh = True
-            _pool_stats["misses"] += 1
+            if bkey in _pool_refreshing:
+                # R10-01: Bounded cold-cache single-flight — wait for the single owner.
+                wait_event = _pool_refresh_events.get(bkey)
+                _pool_stats["misses"] += 1
+            else:
+                _pool_refreshing.add(bkey)
+                _pool_refresh_events[bkey] = threading.Event()
+                should_refresh = True
+                _pool_stats["misses"] += 1
 
     if return_val is not None:
         deltas = _read_deltas_for_gen(bkey, return_deltas_gen) if (return_deltas_gen is not None and return_deltas_gen >= 0) else {}
@@ -408,21 +419,43 @@ def get_or_load_global_for_you_pool_with_deltas(
         return (*return_val, deltas)
 
     if not should_refresh:
-        # Cold cache currently being populated by another thread: bounded short wait.
-        deadline = time.monotonic() + 2.0
-        while time.monotonic() < deadline:
-            time.sleep(0.01)
+        # Cold/expired cache currently being populated by a single local owner: wait on Event (no busy poll).
+        deadline = time.monotonic() + 3.0
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            if wait_event is not None:
+                wait_event.wait(timeout=min(remaining, 0.25))
+            else:
+                time.sleep(min(remaining, 0.01))
             found_val = None
-            found_gen = 0
+            found_snap_gen = 0
+            next_event: threading.Event | None = None
             with _pool_sf_lock:
                 entry = _pool_entries.get(bkey)
                 if entry is not None:
                     _pool_stats["hits"] += 1
-                    found_gen = entry[2]
                     found_val = entry[3]
+                    # Use snapshot delta epoch (fys), NOT invalidation gen (fyg).
+                    found_snap_gen = _pool_snap_gens.get(bkey, entry[2])
+                elif bkey not in _pool_refreshing:
+                    # Previous owner failed/cancelled without publishing; take over single-flight safely.
+                    _pool_refreshing.add(bkey)
+                    _pool_refresh_events[bkey] = threading.Event()
+                    should_refresh = True
+                    break
+                else:
+                    next_event = _pool_refresh_events.get(bkey)
             if found_val is not None:
-                return (*found_val, _read_deltas_for_gen(bkey, found_gen))
-        return (*loader(), {})
+                deltas = _read_deltas_for_gen(bkey, found_snap_gen) if found_snap_gen >= 0 else {}
+                if deltas:
+                    with _pool_sf_lock:
+                        _pool_stats["deltasApplied"] += 1
+                return (*found_val, deltas)
+            wait_event = next_event
+        if not should_refresh:
+            return (*loader(), {})
 
     rc = _get_redis_safe()
     lock_acquired = False
@@ -461,18 +494,24 @@ def get_or_load_global_for_you_pool_with_deltas(
         # Clear local delta bucket for the new snapshot epoch BEFORE loader() runs
         # so mutations arriving during loader() accumulate cleanly against snap_gen.
         with _pool_sf_lock:
+            start_local_gen = _pool_local_gens.get(bkey, 0)
             _pool_local_deltas[bkey] = {}
             _pool_delta_gens[bkey] = snap_gen
 
         fresh_val = loader()
+        # Verify no invalidation occurred while loader() was executing so stale results are never published.
+        post_remote_gen = _read_remote_gen(bkey)
         ttl = _POOL_FRESH_TTL_BASE + random.uniform(-1.0, _POOL_JITTER_RANGE)
         ts = time.monotonic()
         with _pool_sf_lock:
-            if len(_pool_entries) >= _DEFAULT_MAX_BINDS:
-                _pool_entries.clear()
-            _pool_entries[bkey] = (ts + ttl, ts + ttl + _POOL_SWR_GRACE_SECONDS, inval_gen, fresh_val)
-            _pool_local_gens[bkey] = inval_gen
-            _pool_snap_gens[bkey] = snap_gen
+            local_invalidated = _pool_local_gens.get(bkey, 0) != start_local_gen
+            remote_invalidated = (post_remote_gen is not None and post_remote_gen != inval_gen)
+            if not local_invalidated and not remote_invalidated:
+                if len(_pool_entries) >= _DEFAULT_MAX_BINDS:
+                    _pool_entries.clear()
+                _pool_entries[bkey] = (ts + ttl, ts + ttl + _POOL_SWR_GRACE_SECONDS, inval_gen, fresh_val)
+                _pool_local_gens[bkey] = inval_gen
+                _pool_snap_gens[bkey] = snap_gen
             _pool_stats["regenerations"] += 1
         return (*fresh_val, _read_deltas_for_gen(bkey, snap_gen))
     except Exception:
@@ -486,6 +525,9 @@ def get_or_load_global_for_you_pool_with_deltas(
             _release_redis_lock(rc, lock_key, lock_token)
         with _pool_sf_lock:
             _pool_refreshing.discard(bkey)
+            ev = _pool_refresh_events.pop(bkey, None)
+            if ev is not None:
+                ev.set()
 
 
 def get_or_load_global_for_you_pool(
@@ -724,15 +766,23 @@ def _set_fragments_generic(
     max_entries = _COMMENT_FRAGMENT_MAX if is_comment else _POST_FRAGMENT_MAX
     prefix = "comment" if is_comment else "post"
 
-    if epoch is None or revs is None:
-        eff_epoch, cur_revs = _read_epoch_and_revs(bkey, list(fragments.keys()), is_comment=is_comment)
-        if epoch is not None:
-            eff_epoch = epoch
-        if revs is not None:
-            cur_revs = revs
-    else:
+    # Never stamp old SQL data with a freshly re-read post-SQL revision when the
+    # caller captured read-time epoch/revs. Re-read only to detect concurrent
+    # invalidation (including cross-worker Redis invalidations) and drop stale fills.
+    if epoch is not None and revs is not None:
         eff_epoch = epoch
-        cur_revs = revs
+        write_revs = revs
+        cur_remote_ep, cur_remote_revs = _read_epoch_and_revs(
+            bkey, list(fragments.keys()), is_comment=is_comment
+        )
+    else:
+        cur_ep, cur_revs = _read_epoch_and_revs(
+            bkey, list(fragments.keys()), is_comment=is_comment
+        )
+        eff_epoch = epoch if epoch is not None else cur_ep
+        write_revs = revs if revs is not None else cur_revs
+        cur_remote_ep = cur_ep
+        cur_remote_revs = cur_revs
 
     now = time.monotonic()
     dropped = 0
@@ -746,9 +796,15 @@ def _set_fragments_generic(
         for pid, val in fragments.items():
             k = (bkey, pid)
             refreshing.discard(k)
-            write_rev = cur_revs.get(pid, 0)
-            # Stale-write guard: never publish if a newer invalidation happened during load.
-            if local_ep > eff_epoch or (local_revs is not None and local_revs.get(pid, 0) > write_rev):
+            write_rev = write_revs.get(pid, 0)
+            # Stale-write guard: never publish if a newer invalidation happened
+            # locally or in Redis during the DB load.
+            if (
+                local_ep > eff_epoch
+                or cur_remote_ep > eff_epoch
+                or (local_revs is not None and local_revs.get(pid, 0) > write_rev)
+                or cur_remote_revs.get(pid, 0) > write_rev
+            ):
                 dropped += 1
                 continue
             ttl = ttl_base + random.uniform(-jitter, jitter)
@@ -770,6 +826,16 @@ def release_fragment_refresh(db: Session, post_ids: list[str], *, is_comment: bo
         refreshing = _comment_refreshing if is_comment else _post_refreshing
         for pid in post_ids:
             refreshing.discard((bkey, pid))
+
+
+def get_cached_post_fragments_with_revs(
+    db: Session,
+    post_ids: list[str],
+    *,
+    epoch: int | None = None,
+) -> tuple[dict[str, dict[str, Any]], int, dict[str, int]]:
+    """Return ({post_id: viewer_neutral_fragment}, active_epoch, read_time_revs)."""
+    return _get_fragments_generic(db, post_ids, is_comment=False, epoch=epoch)
 
 
 def get_cached_post_fragments(
@@ -837,6 +903,16 @@ def invalidate_post_fragments(post_id: str | None = None, db: Session | None = N
                 _frag_stats["redisCalls"] += 1
         except Exception:
             pass
+
+
+def get_cached_comment_fragments_with_revs(
+    db: Session,
+    post_ids: list[str],
+    *,
+    epoch: int | None = None,
+) -> tuple[dict[str, tuple[list[Any], dict[str, int], dict[str, int]]], int, dict[str, int]]:
+    """Return ({post_id: (previews, like_counts, counts_dict)}, active_epoch, read_time_revs)."""
+    return _get_fragments_generic(db, post_ids, is_comment=True, epoch=epoch)
 
 
 def get_cached_comment_fragments(

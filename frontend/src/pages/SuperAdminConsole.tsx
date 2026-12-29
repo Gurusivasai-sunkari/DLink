@@ -87,7 +87,7 @@ interface SuperAdminConsoleProps {
     reason?: string,
     temporaryPassword?: string
   ) => void;
-  onToggleSuspendStudent: (studentId: string, reason?: string) => void;
+  onToggleSuspendStudent: (studentId: string, reason?: string, suspend?: boolean) => Promise<void> | void;
   onResolveAppeal: (appealId: string, status: 'Approved' | 'Rejected') => void;
   onCommunitiesChanged?: () => void;
   onSignOut?: () => void;
@@ -197,6 +197,7 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
     displayName: string;
     isSuspended: boolean;
   } | null>(null);
+  const [suspendBusy, setSuspendBusy] = useState(false);
   const [suspendReason, setSuspendReason] = useState('');
 
   // Pink slip reversal
@@ -607,9 +608,8 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
   });
 
   useEffect(() => {
-    const q = studentSearch.trim();
-    if (!q && directoryPage === 1 && directoryRows === null) return;
     const seq = ++directorySeqRef.current;
+    const q = studentSearch.trim();
     setDirectoryLoading(true);
     const timer = window.setTimeout(() => {
       void apiClient
@@ -631,7 +631,7 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
         .finally(() => {
           if (seq === directorySeqRef.current) setDirectoryLoading(false);
         });
-    }, 250);
+    }, q ? 250 : 0);
     return () => window.clearTimeout(timer);
   }, [studentSearch, directoryPage]);
 
@@ -685,18 +685,33 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
     }
   };
 
-  const handleConfirmSuspend = (e: React.FormEvent) => {
+  const handleConfirmSuspend = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!suspendTarget || suspendReason.trim().length < 3) return;
-    onToggleSuspendStudent(suspendTarget.id, suspendReason.trim());
-    setFeedback(
-      `${suspendTarget.isSuspended ? 'Lifted suspension for' : 'Suspended'} ${suspendTarget.displayName}.`
-    );
-    setSuspendTarget(null);
-    setSuspendReason('');
-    setTimeout(() => {
+    if (!suspendTarget || suspendBusy || suspendReason.trim().length < 3) return;
+    const target = suspendTarget;
+    const reason = suspendReason.trim();
+    const nextSuspend = !target.isSuspended;
+    setSuspendBusy(true);
+    setErrorMsg(null);
+    try {
+      await onToggleSuspendStudent(target.id, reason, nextSuspend);
+      setStaffAccounts((prev) =>
+        prev.map((s) => (s.id === target.id ? { ...s, isSuspended: nextSuspend } : s))
+      );
+      setDirectoryRows((prev) =>
+        prev ? prev.map((s) => (s.id === target.id ? { ...s, isSuspended: nextSuspend } : s)) : prev
+      );
+      setFeedback(
+        `${nextSuspend ? 'Suspended' : 'Lifted suspension for'} ${target.displayName}.`
+      );
+      setSuspendTarget(null);
+      setSuspendReason('');
       void apiClient.getGovernanceOverview().then(setOverview).catch(() => undefined);
-    }, 400);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to update account suspension status.');
+    } finally {
+      setSuspendBusy(false);
+    }
   };
 
   const handleConfirmReverseSlip = async (e: React.FormEvent) => {

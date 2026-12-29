@@ -68,7 +68,7 @@ def verify_google_id_token(token: str) -> VerifiedGoogleIdentity:
     )
 
     issuer = str(payload.get("iss", "")).strip()
-    if issuer and issuer not in VALID_GOOGLE_ISSUERS:
+    if not issuer or issuer not in VALID_GOOGLE_ISSUERS:
         raise PermissionError("Invalid Google token issuer.")
 
     google_id = str(payload.get("sub", "")).strip()
@@ -76,7 +76,9 @@ def verify_google_id_token(token: str) -> VerifiedGoogleIdentity:
         raise PermissionError("Google subject identifier is missing.")
 
     email = str(payload.get("email", "")).lower().strip()
-    email_verified = bool(payload.get("email_verified", False))
+    # Strict boolean identity: reject strings like "false", ints, or malformed claims.
+    raw_verified = payload.get("email_verified")
+    email_verified = raw_verified is True
     if not email or not email_verified:
         raise PermissionError("Verified Google account email is required.")
 

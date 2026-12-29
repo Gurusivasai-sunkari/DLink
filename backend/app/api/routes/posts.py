@@ -53,7 +53,7 @@ from app.services.feed_cache import (
     get_cached_global_for_you_pool,
     get_cached_global_highlights,
     get_cached_joined_communities,
-    get_cached_post_fragments,
+    get_cached_post_fragments_with_revs,
     get_cached_topic_affinities,
     get_or_load_global_for_you_pool,
     get_or_load_global_for_you_pool_with_deltas,
@@ -96,8 +96,8 @@ from app.security.sanitize import clean_name, clean_text, require_text, validate
 from app.integrations.realtime.socketio_server import emit_realtime_sync
 from app.services.notifications import emit_report_notifications_sync, notify_staff_on_new_report
 from app.services.saved_posts import (
-    bookmark_states, post_visibility_condition, saved_comment_context,
-    saved_reaction_context, select_saved_page,
+    bookmark_states, load_compact_viewer_context_batch, post_visibility_condition,
+    saved_comment_context, saved_reaction_context, select_saved_page,
 )
 from app.services.feed_session import (
     decode_cursor,
@@ -107,6 +107,41 @@ from app.services.feed_session import (
 from app.services.post_media_privacy import (
     protect_attachments, protect_legacy_images, asset_read_plan, legacy_read_plan, read_media_bytes,
 )
+
+_ARCHIVE_VERSION_LOCK = threading.Lock()
+_LAST_ARCHIVE_VERSION = 0
+
+
+_VERSION_KEY_TTL_SECONDS = 604800  # 7 days; timestamp prefix prevents regression after expiry.
+
+
+def _next_archive_version(post_id: str = "") -> int:
+    """Return a monotonic archive-specific revision independent of reaction versions."""
+    global _LAST_ARCHIVE_VERSION
+    now_ms = time.time_ns() // 1_000_000
+    if post_id:
+        try:
+            from app.integrations.redis_client import get_redis_client
+            rclient = get_redis_client()
+            if rclient is not None:
+                prefix = get_settings().effective_redis_prefix
+                akey = f"{prefix}:arver:{post_id}"
+                seq = int(rclient.incr(akey))
+                if seq == 1 and hasattr(rclient, "expire"):
+                    rclient.expire(akey, _VERSION_KEY_TTL_SECONDS)
+                candidate = (now_ms << 10) | (seq & 0x3FF)
+                with _ARCHIVE_VERSION_LOCK:
+                    nxt = candidate if candidate > _LAST_ARCHIVE_VERSION else _LAST_ARCHIVE_VERSION + 1
+                    _LAST_ARCHIVE_VERSION = nxt
+                    return min(nxt, _MAX_JS_SAFE_INT)
+        except Exception:
+            pass
+    with _ARCHIVE_VERSION_LOCK:
+        candidate = now_ms << 10
+        nxt = candidate if candidate > _LAST_ARCHIVE_VERSION else _LAST_ARCHIVE_VERSION + 1
+        _LAST_ARCHIVE_VERSION = nxt
+        return min(nxt, _MAX_JS_SAFE_INT)
+
 
 _REACTION_VERSION_LOCK = threading.Lock()
 _LAST_REACTION_VERSION = 0
@@ -130,7 +165,10 @@ def _next_reaction_version(post_id: str = "") -> int:
             rclient = get_redis_client()
             if rclient is not None:
                 prefix = get_settings().effective_redis_prefix
-                seq = int(rclient.incr(f"{prefix}:rxver:{post_id}"))
+                rkey = f"{prefix}:rxver:{post_id}"
+                seq = int(rclient.incr(rkey))
+                if seq == 1 and hasattr(rclient, "expire"):
+                    rclient.expire(rkey, _VERSION_KEY_TTL_SECONDS)
                 candidate = (now_ms << 10) | (seq & 0x3FF)
                 with _REACTION_VERSION_LOCK:
                     nxt = candidate if candidate > _LAST_REACTION_VERSION else _LAST_REACTION_VERSION + 1
@@ -1339,6 +1377,7 @@ def _list_posts_inner(
         )
         resumed_snap = None
         resumed_offset = start
+        cursor_expired_fallback = False
         if cursor:
             decoded = decode_cursor(cursor, user_id=auth.user_id, expected_scope_key=scope_key)
             if decoded is not None:
@@ -1348,36 +1387,90 @@ def _list_posts_inner(
                 )
                 if resumed_snap is not None:
                     resumed_offset = cur_offset
-
-        if resumed_snap is not None:
-            if resumed_offset < len(resumed_snap.ordered_post_ids):
-                page_ids = list(resumed_snap.ordered_post_ids[resumed_offset : resumed_offset + limit])
-                highlights_out = []
-                feed_session_id_out = resumed_snap.session_id
-                next_cursor_out = feed_session_store.next_cursor(resumed_snap, resumed_offset + len(page_ids))
-                has_more_out = next_cursor_out is not None
-                if next_cursor_out is None and len(resumed_snap.ordered_post_ids) >= 200:
-                    # Allow callers to discover older eligible posts beyond the 200-ID snapshot.
-                    has_more_out = True
+                else:
+                    cursor_expired_fallback = True
             else:
-                # Beyond the ranked 200-ID snapshot: fall back cleanly to chronological SQL continuation
-                # excluding already-shown snapshot IDs so there are zero duplicates.
-                extra_rows = [
-                    row[0]
-                    for row in id_query.filter(~Post.id.in_(resumed_snap.ordered_post_ids))
-                    .order_by(Post.createdAt.desc(), Post.id.desc())
-                    .offset(resumed_offset - len(resumed_snap.ordered_post_ids))
-                    .limit(limit + 1)
-                    .all()
-                ]
-                has_more_out = len(extra_rows) > limit
-                page_ids = extra_rows[:limit]
-                highlights_out = []
-                feed_session_id_out = resumed_snap.session_id
-                next_cursor_out = None
-        else:
+                cursor_expired_fallback = True
+
+        # P08: HeavyFeedAdmissionMiddleware bypasses admission when a cursor query param
+        # is present. If that cursor is expired/invalid/lost across workers, acquire a
+        # bounded heavy-feed permit before running a full ranking fallback (or return 409).
+        fallback_gate = None
+        fallback_gate_acquired = False
+        if cursor_expired_fallback:
+            fallback_gate = _HEAVY_FEED_SEMAPHORE
+            if not fallback_gate.acquire(blocking=False):
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Feed session expired. Please refresh.",
+                )
+            fallback_gate_acquired = True
+
+        try:
+            if resumed_snap is not None:
+                if resumed_offset < len(resumed_snap.ordered_post_ids):
+                    page_ids = list(resumed_snap.ordered_post_ids[resumed_offset : resumed_offset + limit])
+                    highlights_out = []
+                    feed_session_id_out = resumed_snap.session_id
+                    next_off = resumed_offset + len(page_ids)
+                    next_cursor_out = feed_session_store.next_cursor(resumed_snap, next_off)
+                    has_more_out = next_cursor_out is not None
+                    if next_cursor_out is None and len(resumed_snap.ordered_post_ids) >= 200:
+                        # P07: Check whether eligible older posts exist beyond the 200-ID
+                        # ranked snapshot and issue a signed continuation cursor if so.
+                        has_extra = (
+                            id_query.filter(~Post.id.in_(resumed_snap.ordered_post_ids))
+                            .limit(1)
+                            .first()
+                            is not None
+                        )
+                        has_more_out = has_extra
+                        if has_extra:
+                            next_cursor_out = feed_session_store.next_cursor(
+                                resumed_snap, next_off, allow_continuation=True
+                            )
+                else:
+                    # Beyond the ranked 200-ID snapshot: fall back cleanly to chronological SQL
+                    # continuation excluding already-shown snapshot IDs so there are zero duplicates.
+                    extra_offset = resumed_offset - len(resumed_snap.ordered_post_ids)
+                    extra_rows = [
+                        row[0]
+                        for row in id_query.filter(~Post.id.in_(resumed_snap.ordered_post_ids))
+                        .order_by(Post.createdAt.desc(), Post.id.desc())
+                        .offset(extra_offset)
+                        .limit(limit + 1)
+                        .all()
+                    ]
+                    has_more_out = len(extra_rows) > limit
+                    page_ids = extra_rows[:limit]
+                    highlights_out = []
+                    feed_session_id_out = resumed_snap.session_id
+                    next_cursor_out = (
+                        feed_session_store.next_cursor(
+                            resumed_snap,
+                            resumed_offset + len(page_ids),
+                            allow_continuation=True,
+                        )
+                        if has_more_out and page_ids
+                        else None
+                    )
+        finally:
+            # Release fallback permit only if we are NOT about to execute ranking below.
+            if fallback_gate_acquired and resumed_snap is not None:
+                fallback_gate.release()
+                fallback_gate_acquired = False
+
+        if resumed_snap is None:
+            # Release fallback_gate cleanly after ranking completes or raises.
+            try:
+                is_global_for_you = not communityId and not category and not tag_slug
+                use_shared_pool = is_global_for_you and get_settings().environment != "test"
+            except Exception:
+                if fallback_gate_acquired and fallback_gate is not None:
+                    fallback_gate.release()
+                    fallback_gate_acquired = False
+                raise
             is_global_for_you = not communityId and not category and not tag_slug
-            use_shared_pool = is_global_for_you and get_settings().environment != "test"
 
             def _load_global_pool():
                 raw_cands = (
@@ -2029,8 +2122,21 @@ def _list_posts_inner(
             )
             page_ids = list(snap.ordered_post_ids[start : start + limit])
             feed_session_id_out = snap.session_id
-            next_cursor_out = feed_session_store.next_cursor(snap, start + len(page_ids))
+            next_off = start + len(page_ids)
+            next_cursor_out = feed_session_store.next_cursor(snap, next_off)
             has_more_out = next_cursor_out is not None
+            if next_cursor_out is None and len(snap.ordered_post_ids) >= 200:
+                has_extra = (
+                    id_query.filter(~Post.id.in_(snap.ordered_post_ids))
+                    .limit(1)
+                    .first()
+                    is not None
+                )
+                has_more_out = has_extra
+                if has_extra:
+                    next_cursor_out = feed_session_store.next_cursor(
+                        snap, next_off, allow_continuation=True
+                    )
             highlights_out = []
             if highlight_candidates and page == 1:
                 ranked_hl = diversify_ranked_items(highlight_candidates, ctx, limit=4)
@@ -2039,6 +2145,10 @@ def _list_posts_inner(
                     for idx, it in enumerate(ranked_hl)
                     if it.payload is not None
                 ]
+
+        if fallback_gate_acquired and fallback_gate is not None:
+            fallback_gate.release()
+            fallback_gate_acquired = False
 
     if not page_ids and not highlights_out:
         empty_payload: dict[str, Any] = {"posts": [], "highlights": [], "page": page, "limit": limit}
@@ -2062,7 +2172,7 @@ def _list_posts_inner(
         )
         sliced_ids = [pid for pid in page_ids if pid in live_allowed_ids]
 
-        frag_hits, frag_epoch = get_cached_post_fragments(db, sliced_ids)
+        frag_hits, frag_epoch, frag_revs = get_cached_post_fragments_with_revs(db, sliced_ids)
         missed_ids = [pid for pid in sliced_ids if pid not in frag_hits]
         if missed_ids:
             try:
@@ -2077,7 +2187,7 @@ def _list_posts_inner(
                     p.id: _build_public_post_fragment(p, miss_att_map.get(p.id, []))
                     for p in hydrated_miss
                 }
-                set_cached_post_fragments(db, new_frags, epoch=frag_epoch)
+                set_cached_post_fragments(db, new_frags, epoch=frag_epoch, revs=frag_revs)
                 frag_hits.update(new_frags)
             except Exception:
                 release_fragment_refresh(db, missed_ids, is_comment=False)
@@ -2086,37 +2196,32 @@ def _list_posts_inner(
         ordered_frags = [frag_hits[pid] for pid in sliced_ids if pid in frag_hits]
         sliced_ids = [f["id"] for f in ordered_frags]
 
-        bookmarked_ids = set()
-        poll_counts_map: dict[str, dict[str, int]] = {}
-        user_poll_votes_map: dict[str, str] = {}
-        if sliced_ids:
-            bookmarked_ids = {
-                row[0]
-                for row in db.query(Bookmark.postId)
-                .filter(Bookmark.userId == auth.user_id, Bookmark.postId.in_(sliced_ids))
-                .all()
-            }
-            poll_post_ids = [f["id"] for f in ordered_frags if f["_pollJson"] is not None]
-            if poll_post_ids:
-                for pid, option_id, cnt, is_mine in (
-                    db.query(
-                        PollVote.postId,
-                        PollVote.optionId,
-                        func.count(PollVote.id),
-                        func.max(case((PollVote.userId == auth.user_id, 1), else_=0)),
-                    )
-                    .filter(PollVote.postId.in_(poll_post_ids))
-                    .group_by(PollVote.postId, PollVote.optionId)
-                    .all()
-                ):
-                    poll_counts_map.setdefault(pid, {})[option_id] = int(cnt)
-                    if is_mine:
-                        user_poll_votes_map[pid] = option_id
-
-        reaction_counts_map, my_reactions_map = saved_reaction_context(db, sliced_ids, auth.user_id)
         comment_previews_map, preview_likes_map, comment_counts_map = saved_comment_context(
-            db, sliced_ids, auth.user_id
+            db, sliced_ids, auth.user_id, skip_viewer_likes=True
         )
+        all_preview_comment_ids = [
+            c.id for c_list in comment_previews_map.values() for c in c_list
+        ]
+        poll_post_ids = [f["id"] for f in ordered_frags if f["_pollJson"] is not None]
+        (
+            bookmarked_ids,
+            reaction_counts_map,
+            my_reactions_map,
+            poll_counts_map,
+            user_poll_votes_map,
+            liked_comment_ids,
+        ) = load_compact_viewer_context_batch(
+            db,
+            sliced_ids,
+            auth.user_id,
+            poll_post_ids=poll_post_ids or None,
+            comment_ids=all_preview_comment_ids or None,
+        )
+        if liked_comment_ids:
+            preview_likes_map = {
+                cid: (preview_likes_map.get(cid, (0, False))[0], cid in liked_comment_ids)
+                for cid in set(preview_likes_map) | liked_comment_ids
+            }
         sanitized = [
             _assemble_compact_post_from_fragment(
                 frag,
@@ -2709,7 +2814,7 @@ def toggle_archive_post(
     invalidate_post_fragments(post.id, db)
     invalidate_comment_fragments(post.id, db)
     target_rooms = list(dict.fromkeys([*_post_target_rooms(post), f"user:{post.authorId}"]))
-    version = _next_reaction_version(post.id)
+    version = _next_archive_version(post.id)
     if changed:
         emit_realtime_sync(
             "post:archived",

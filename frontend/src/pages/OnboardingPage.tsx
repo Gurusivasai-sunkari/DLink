@@ -2,6 +2,11 @@ import React, { useRef, useState } from 'react';
 import { ArrowLeft } from 'lucide-react';
 import type { UserProfile } from '../types';
 import { apiClient } from '../services/api';
+import {
+  COLLEGE_EMAIL_DOMAIN,
+  isValidCollegeEmailDomain,
+  normalizeCollegeEmail,
+} from '../utils/collegeEmail';
 import { TermsModal } from '../components/TermsModal';
 import LabelInput from '../components/ui/LabelInput';
 import { GlassDateReel } from '../components/ui/GlassDateReel';
@@ -50,7 +55,7 @@ export const OnboardingPage: React.FC<OnboardingPageProps> = ({
     if (submitStatus !== 'idle') return;
     setError(null);
 
-    const normalizedCollegeEmail = collegeEmail.trim().toLowerCase();
+    const normalizedCollegeEmail = normalizeCollegeEmail(collegeEmail);
     if (
       !normalizedCollegeEmail ||
       !registrationNumber.trim() ||
@@ -61,11 +66,8 @@ export const OnboardingPage: React.FC<OnboardingPageProps> = ({
       setError('All registration fields are mandatory.');
       return;
     }
-    if (
-      !/^[^\s@]+@[^\s@.]+(\.[^\s@.]+)*\.[^\s@.]{2,}$/.test(normalizedCollegeEmail) ||
-      normalizedCollegeEmail.split('@')[1] !== 'srmap.edu.in'
-    ) {
-      setError('College email must be an @srmap.edu.in address.');
+    if (!isValidCollegeEmailDomain(normalizedCollegeEmail)) {
+      setError(`College email must be an @${COLLEGE_EMAIL_DOMAIN} address.`);
       return;
     }
     if (!termsAccepted) {

@@ -92,11 +92,12 @@ function Get-SecretMap {
     } catch { $secrets.Clear(); throw }
     finally { $value=$null }
 }
-function Test-LocalConfiguration([string]$ParametersPath, [string]$SettingsPath, [switch]$CheckSecrets) {
+function Test-LocalConfiguration([string]$ParametersPath, [string]$SettingsPath, [switch]$CheckSecrets, [switch]$UseSitecontainers) {
     Assert-Condition ($PSVersionTable.PSVersion -ge [version]'5.1') 'PowerShell 5.1 or later is required.'
     $p = Read-JsonMap $ParametersPath
     $s = Read-JsonMap $SettingsPath
     $required = @('subscriptionId','tenantId','resourceGroup','location','planName','webAppName','sku','image','frontendOrigin','environmentId','customApiHostname','healthCheckPath','tags','attestations')
+    if ($UseSitecontainers) { $required += @('redisImage','uvicornWorkers') }
     Assert-Condition (@($required | Where-Object { -not $p.ContainsKey($_) }).Count -eq 0) 'Required parameter field missing.'
     Assert-Condition (@($p.Keys | Where-Object { $_ -notin $required }).Count -eq 0) 'Unknown parameter field.'
     foreach ($key in @('subscriptionId','tenantId')) {
@@ -116,7 +117,11 @@ function Test-LocalConfiguration([string]$ParametersPath, [string]$SettingsPath,
     Assert-Condition ($p.healthCheckPath -ceq '/api/health/live') 'DB-free liveness health check (/api/health/live) is required for recurring Azure probes.'
     Assert-Condition ($p.tags -is [System.Collections.IDictionary]) 'tags must be an object.'
     foreach ($key in $p.tags.Keys) { Assert-Condition ($key -notmatch '(?i)secret|password|token|credential' -and -not (Test-Placeholder ([string]$p.tags[$key]))) 'Invalid tag.' }
-    $fixed = @{ ENVIRONMENT='production'; PORT='8080'; REDIS_ENABLED='false'; REALTIME_MANAGER='memory'; RATE_LIMIT_BACKEND='memory'; MULTI_INSTANCE_MODE='false'; MEDIA_STORAGE_PROVIDER='s3_compatible'; S3_REGION='auto'; VIDEO_STREAM_ENABLED='false' }
+    $fixed = if ($UseSitecontainers -and [string]$p.uvicornWorkers -ceq '2') {
+        @{ ENVIRONMENT='production'; PORT='8080'; REDIS_ENABLED='true'; REDIS_URL='redis://127.0.0.1:6379/0'; REALTIME_MANAGER='redis'; RATE_LIMIT_BACKEND='redis'; MULTI_INSTANCE_MODE='true'; MEDIA_STORAGE_PROVIDER='s3_compatible'; S3_REGION='auto'; VIDEO_STREAM_ENABLED='false' }
+    } else {
+        @{ ENVIRONMENT='production'; PORT='8080'; REDIS_ENABLED='false'; REALTIME_MANAGER='memory'; RATE_LIMIT_BACKEND='memory'; MULTI_INSTANCE_MODE='false'; MEDIA_STORAGE_PROVIDER='s3_compatible'; S3_REGION='auto'; VIDEO_STREAM_ENABLED='false' }
+    }
     foreach ($key in $fixed.Keys) { Assert-Condition ($s.ContainsKey($key) -and [string]$s[$key] -ceq $fixed[$key]) "Invalid or missing $key." }
     $inventory = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'configuration-inventory.json') -Raw | ConvertFrom-Json
     $allowed = @($inventory | Where-Object { $_.category -notin @('B','F','G') } | ForEach-Object { $_.name }) + @('UVICORN_LIMIT_CONCURRENCY','UVICORN_BACKLOG')
@@ -160,9 +165,15 @@ function Test-LocalConfiguration([string]$ParametersPath, [string]$SettingsPath,
     foreach ($key in @('existingSuperAdminConfirmed','schemaCompatibilityConfirmed','performanceValuesApproved','proxyContractVerified','capacityAndQuotaReviewed','maintenanceWindowApproved')) {
         Assert-Condition ($p.attestations.ContainsKey($key) -and $p.attestations[$key] -is [bool] -and $p.attestations[$key]) "Deployment prerequisite not confirmed: $key"
     }
-    $template = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'appservice.bicep') -Raw
-    $types = @([regex]::Matches($template, "(?m)^\s*resource\s+\w+\s+'([^']+)'" ) | ForEach-Object { $_.Groups[1].Value })
-    Assert-Condition ($types.Count -eq 2 -and @($types | Where-Object { $_ -notin @('Microsoft.Web/serverfarms@2025-03-01','Microsoft.Web/sites@2025-03-01') }).Count -eq 0) 'Unexpected resource declarations.'
+    if ($UseSitecontainers) {
+        $template = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'appservice-sitecontainers.bicep') -Raw
+        $types = @([regex]::Matches($template, "(?m)^\s*resource\s+\w+\s+'([^']+)'" ) | ForEach-Object { $_.Groups[1].Value })
+        Assert-Condition ($types.Count -eq 4 -and @($types | Where-Object { $_ -notin @('Microsoft.Web/serverfarms@2025-03-01','Microsoft.Web/sites@2025-03-01','Microsoft.Web/sites/sitecontainers@2025-03-01') }).Count -eq 0) 'Unexpected sitecontainers resource declarations.'
+    } else {
+        $template = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'appservice.bicep') -Raw
+        $types = @([regex]::Matches($template, "(?m)^\s*resource\s+\w+\s+'([^']+)'" ) | ForEach-Object { $_.Groups[1].Value })
+        Assert-Condition ($types.Count -eq 2 -and @($types | Where-Object { $_ -notin @('Microsoft.Web/serverfarms@2025-03-01','Microsoft.Web/sites@2025-03-01') }).Count -eq 0) 'Unexpected resource declarations.'
+    }
     Assert-Condition ($template -notmatch '(?m)^\s*module\s') 'Unexpected Bicep module declaration.'
     if ($CheckSecrets) {
         $secretMap=$null
@@ -170,7 +181,7 @@ function Test-LocalConfiguration([string]$ParametersPath, [string]$SettingsPath,
     }
     return @{ Parameters=$p; Settings=$s }
 }
-function Test-OnlineTarget($P, [switch]$AllowExisting) {
+function Test-OnlineTarget($P, [switch]$AllowExisting, [switch]$UseSitecontainers) {
     Assert-Condition ($null -ne (Get-Command az -ErrorAction SilentlyContinue)) 'Azure CLI is required for online mode.'
     $account = Invoke-AzJson @('account','show','--subscription',$P.subscriptionId)
     Assert-Condition ($account.id -eq $P.subscriptionId -and $account.tenantId -eq $P.tenantId -and $account.state -eq 'Enabled') 'Subscription or tenant mismatch, or subscription disabled.'
@@ -188,7 +199,8 @@ function Test-OnlineTarget($P, [switch]$AllowExisting) {
     foreach ($r in $resources) {
         if ($r.name -in @($P.webAppName,$P.planName)) {
             Assert-Condition ($expected.ContainsKey($r.type) -and $expected[$r.type] -eq $r.name) 'Resource name/type collision.'
-            Assert-Condition ($AllowExisting -and $r.tags -and $r.tags['dlink-toolkit'] -eq 'FINAL-05C.2' -and $r.tags.environment -eq $P.environmentId) 'Existing resource collision; explicit AllowExisting and matching ownership required.'
+            $expectedToolkitTag = if ($UseSitecontainers) { 'PERF-06-SITECONTAINERS' } else { 'FINAL-05C.2' }
+            Assert-Condition ($AllowExisting -and $r.tags -and $r.tags['dlink-toolkit'] -eq $expectedToolkitTag -and $r.tags.environment -eq $P.environmentId) 'Existing resource collision; explicit AllowExisting and matching ownership required.'
             if ($r.type -eq 'Microsoft.Web/sites') { $foundApp = $true }
             if ($r.type -eq 'Microsoft.Web/serverfarms') {
                 $plan = Invoke-AzJson @('appservice','plan','show','--name',$P.planName,'--resource-group',$P.resourceGroup,'--subscription',$P.subscriptionId)
@@ -203,7 +215,11 @@ function Test-OnlineTarget($P, [switch]$AllowExisting) {
         $app = Invoke-AzJson @('webapp','show','--name',$P.webAppName,'--resource-group',$P.resourceGroup,'--subscription',$P.subscriptionId)
         Assert-Condition ($app.serverFarmId -eq $planId) 'Existing application uses another plan.'
         $config = Invoke-AzJson @('webapp','config','show','--name',$P.webAppName,'--resource-group',$P.resourceGroup,'--subscription',$P.subscriptionId)
-        Assert-Condition ($config.linuxFxVersion -like 'DOCKER|*') 'Existing app does not use the classic container model.'
+        if ($UseSitecontainers) {
+            Assert-Condition ($config.linuxFxVersion -ceq 'SITECONTAINERS') 'Existing app does not use the SITECONTAINERS model.'
+        } else {
+            Assert-Condition ($config.linuxFxVersion -like 'DOCKER|*') 'Existing app does not use the classic container model.'
+        }
         Assert-Condition (-not $config.appCommandLine) 'Existing startup command override requires separate review.'
     } else {
         $available = Invoke-AzJson @('rest','--method','post','--url',"https://management.azure.com/subscriptions/$($P.subscriptionId)/providers/Microsoft.Web/checknameavailability?api-version=2025-03-01",'--body',('{"name":"' + $P.webAppName + '","type":"Microsoft.Web/sites"}'),'--subscription',$P.subscriptionId)

@@ -267,10 +267,13 @@ def google_sign_in(body: GoogleSignInRequest, db: Session = Depends(get_db)):
 @router.post("/onboarding")
 def complete_onboarding(
     body: OnboardingRequest,
+    request: Request,
     auth: AuthPayload = Depends(get_current_user_allow_onboarding),
     db: Session = Depends(get_db),
 ):
-    user = db.query(User).filter(User.id == auth.user_id).first()
+    user = getattr(request.state, "current_user", None)
+    if user is None or user.id != auth.user_id:
+        user = db.query(User).filter(User.id == auth.user_id).first()
     if user is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found.")
     if user.onboardingCompleted:
@@ -286,23 +289,28 @@ def complete_onboarding(
     college_email = body.collegeEmail
     reg_no = body.registrationNumber
 
-    dup_reg = (
-        db.query(User)
-        .filter(func.upper(User.registrationNumber) == reg_no, User.id != user.id)
-        .first()
-    )
-    if dup_reg is not None:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Registration number is already linked to an existing account.",
-        )
+    # Single combined duplicate check (cuts 2 sequential DB round trips -> 1) while
+    # preserving exact per-field 409 error messages when either or both conflict.
+    from sqlalchemy import or_ as _or
 
-    dup_email = (
-        db.query(User)
-        .filter(func.lower(User.collegeEmail) == college_email, User.id != user.id)
-        .first()
+    dup_rows = (
+        db.query(User.registrationNumber, User.collegeEmail)
+        .filter(
+            User.id != user.id,
+            _or(
+                func.upper(User.registrationNumber) == reg_no,
+                func.lower(User.collegeEmail) == college_email,
+            ),
+        )
+        .all()
     )
-    if dup_email is not None:
+    if dup_rows:
+        has_reg_dup = any((r[0] or "").strip().upper() == reg_no for r in dup_rows)
+        if has_reg_dup:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Registration number is already linked to an existing account.",
+            )
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="College email is already linked to an existing account.",

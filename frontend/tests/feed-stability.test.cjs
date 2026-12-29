@@ -127,7 +127,7 @@ test('App.tsx routes post:created through pendingFeedPosts instead of directly p
   const appSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'App.tsx'), 'utf8');
   const marker = appSrc.indexOf("'post:created'");
   assert.ok(marker > 0, 'post:created subscription should exist');
-  const handlerBlock = appSrc.slice(marker, marker + 700);
+  const handlerBlock = appSrc.slice(marker, marker + 900);
   assert.ok(handlerBlock.includes('queueIncomingFeedPost'), 'post:created must queue incoming posts via queueIncomingFeedPost');
   assert.ok(!handlerBlock.includes('setPosts('), 'post:created must not directly mutate live posts order');
 });

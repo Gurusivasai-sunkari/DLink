@@ -13,17 +13,30 @@ export interface RealtimeMessagePayload {
   createdAt: string;
 }
 
+const MAX_BULK_BATCH = 50;
+const BULK_ACK_TIMEOUT_MS = 10000;
+const HEARTBEAT_INTERVAL_MS = 90000;
+
 export class RealtimeService {
   constructor(private readonly createSocket: typeof io = io) {}
 
   private socket: Socket | null = null;
+  private connectionGen = 0;
   private joinedRooms = new Set<string>();
+  private confirmedRooms = new Set<string>();
+  private pendingRooms = new Set<string>();
   private joinAttempts = new Map<string, object>();
+  private retryTimers = new Set<ReturnType<typeof setTimeout>>();
+  private roomRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private bulkQueue: Array<{ ids: string[]; attemptNum: number }> = [];
+  private bulkInFlight = false;
+  private bulkAckTimer?: ReturnType<typeof setTimeout>;
   private onRoomDenied?: (id: string) => void;
   private socketOwner?: AbortSignal;
   private stopOnlineListener?: () => void;
   private stopVisibilityListener?: () => void;
-  private retryTimer?: number;
+  private retryTimer?: ReturnType<typeof setTimeout>;
+  private heartbeatTimer?: ReturnType<typeof setInterval>;
   private eventListeners = new Map<string, Set<(payload: any) => void>>();
 
   subscribe<T = any>(event: string, handler: (payload: T) => void): () => void {
@@ -38,6 +51,46 @@ export class RealtimeService {
       current?.delete(handler);
       if (current?.size === 0) this.eventListeners.delete(event);
     };
+  }
+
+  private clearAllJoinTimers(): void {
+    if (this.bulkAckTimer !== undefined) {
+      clearTimeout(this.bulkAckTimer);
+      this.bulkAckTimer = undefined;
+    }
+    for (const t of this.retryTimers) {
+      clearTimeout(t);
+    }
+    this.retryTimers.clear();
+    for (const t of this.roomRetryTimers.values()) {
+      clearTimeout(t);
+    }
+    this.roomRetryTimers.clear();
+    this.bulkQueue = [];
+    this.bulkInFlight = false;
+  }
+
+  private startHeartbeat(sock: Socket, isCurrent: () => boolean): void {
+    this.stopHeartbeat();
+    const isVisible = () =>
+      typeof document === 'undefined' || document.visibilityState === 'visible';
+    // Bounded jitter (±15s around 90s) avoids synchronized heartbeat bursts at 1,000 sockets.
+    const jitteredMs = HEARTBEAT_INTERVAL_MS - 15000 + Math.floor(Math.random() * 30000);
+    this.heartbeatTimer = setInterval(() => {
+      if (!isCurrent() || !sock.connected) return;
+      if (!isVisible()) return;
+      sock.emit('presence:heartbeat');
+    }, jitteredMs);
+    if (typeof this.heartbeatTimer === 'object' && this.heartbeatTimer !== null && 'unref' in this.heartbeatTimer) {
+      (this.heartbeatTimer as { unref?: () => void }).unref?.();
+    }
+  }
+
+  private stopHeartbeat(): void {
+    if (this.heartbeatTimer !== undefined) {
+      clearInterval(this.heartbeatTimer);
+      this.heartbeatTimer = undefined;
+    }
   }
 
   connect(
@@ -67,11 +120,12 @@ export class RealtimeService {
       timeout: 20000,
     });
 
+    const gen = ++this.connectionGen;
     this.socket = sock;
     this.socketOwner = sessionBoundary.capture().signal;
     this.onRoomDenied = handlers.onRoomDenied;
     const owner = this.socketOwner;
-    const isCurrent = () => !owner.aborted && this.socket === sock;
+    const isCurrent = () => !owner.aborted && this.socket === sock && this.connectionGen === gen;
     let authRejected = false;
     let idleDisconnected = false;
 
@@ -88,9 +142,16 @@ export class RealtimeService {
 
     if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
       const handleVisibility = () => {
-        if (document.visibilityState !== 'visible' || !isCurrent() || authRejected) return;
-        if (!sock.connected && !sock.active) {
-          sock.connect();
+        if (!isCurrent() || authRejected) return;
+        if (document.visibilityState === 'visible') {
+          if (!sock.connected && !sock.active) {
+            sock.connect();
+          } else if (sock.connected) {
+            sock.emit('presence:heartbeat');
+          }
+          this.startHeartbeat(sock, isCurrent);
+        } else {
+          this.stopHeartbeat();
         }
       };
       document.addEventListener('visibilitychange', handleVisibility);
@@ -110,22 +171,33 @@ export class RealtimeService {
       idleDisconnected = false;
       exhaustedRetryAttempt = 0;
       clearRetryTimer();
+      // Fresh socket connection: reset per-connection confirmed/pending state and rejoin once.
+      this.confirmedRooms.clear();
+      this.pendingRooms.clear();
+      this.joinAttempts.clear();
+      this.clearAllJoinTimers();
+      this.startHeartbeat(sock, isCurrent);
       handlers.onConnectChange?.(true);
       const rooms = Array.from(this.joinedRooms);
       if (rooms.length === 1) {
         this.requestJoin(sock, rooms[0]);
       } else if (rooms.length > 1) {
-        this.requestJoinMany(sock, rooms);
+        this.enqueueBulkJoin(sock, rooms, 0);
       }
     });
 
     sock.on('session:idle_disconnect', () => {
       if (!isCurrent()) return;
       idleDisconnected = true;
+      this.stopHeartbeat();
     });
 
     sock.on('disconnect', (reason) => {
       if (!isCurrent()) return;
+      this.stopHeartbeat();
+      this.confirmedRooms.clear();
+      this.pendingRooms.clear();
+      this.clearAllJoinTimers();
       handlers.onConnectChange?.(false);
       // Do not treat intentional server-side idle dormancy disconnect as revocation.
       if (reason === 'io server disconnect' && !idleDisconnected) {
@@ -148,8 +220,6 @@ export class RealtimeService {
       if (!isCurrent() || authRejected) return;
       handlers.onConnectChange?.(false);
       handlers.onError?.('Live chat connection is temporarily unavailable.', { isAuthError: false });
-      // Bounded post-exhaustion retry with jitter so long backend outages recover
-      // automatically without manual refresh while respecting auth rejection/logout.
       if (typeof window !== 'undefined' && typeof window.setTimeout === 'function') {
         clearRetryTimer();
         exhaustedRetryAttempt = Math.min(exhaustedRetryAttempt + 1, 6);
@@ -172,23 +242,110 @@ export class RealtimeService {
     });
   }
 
-  private requestJoinMany(socket: Socket, ids: string[], attemptNum = 0) {
-    const deduped = Array.from(new Set(ids.filter(Boolean)));
+  private enqueueBulkJoin(socket: Socket, ids: string[], attemptNum = 0): void {
+    const deduped = Array.from(new Set(ids.filter((id) => Boolean(id) && this.joinedRooms.has(id))));
     if (deduped.length === 0) return;
-    if (deduped.length > 50) {
-      for (let i = 0; i < deduped.length; i += 50) {
-        this.requestJoinMany(socket, deduped.slice(i, i + 50), attemptNum);
-      }
+    for (const id of deduped) {
+      this.pendingRooms.add(id);
+    }
+    for (let i = 0; i < deduped.length; i += MAX_BULK_BATCH) {
+      this.bulkQueue.push({ ids: deduped.slice(i, i + MAX_BULK_BATCH), attemptNum });
+    }
+    this.drainBulkQueue(socket);
+  }
+
+  private drainBulkQueue(socket: Socket): void {
+    if (this.bulkInFlight) return;
+    const owner = this.socketOwner;
+    const gen = this.connectionGen;
+    if (!owner || owner.aborted || socket !== this.socket || !socket.connected) return;
+
+    while (this.bulkQueue.length > 0) {
+      const next = this.bulkQueue.shift()!;
+      const activeIds = next.ids.filter((id) => this.joinedRooms.has(id) && !this.confirmedRooms.has(id));
+      if (activeIds.length === 0) continue;
+      this.sendBulkBatch(socket, activeIds, next.attemptNum, gen);
       return;
     }
-    const unique = deduped;
+  }
+
+  private scheduleBatchRetry(socket: Socket, ids: string[], attemptNum: number, gen: number): void {
     const owner = this.socketOwner;
+    if (!owner || owner.aborted || gen !== this.connectionGen) return;
+    const eligible = ids.filter((id) => this.joinedRooms.has(id) && !this.confirmedRooms.has(id));
+    if (eligible.length === 0) return;
+    const delayMs = 800 * Math.pow(2, attemptNum) + Math.floor(Math.random() * 400);
+    const attemptTokens = new Map<string, object>();
+    for (const id of eligible) {
+      const token = this.joinAttempts.get(id) ?? {};
+      this.joinAttempts.set(id, token);
+      attemptTokens.set(id, token);
+    }
+    const timer = setTimeout(() => {
+      this.retryTimers.delete(timer);
+      if (owner.aborted || socket !== this.socket || gen !== this.connectionGen || !socket.connected) {
+        return;
+      }
+      // P09: Fence delayed retries by current attempt token and desired room membership.
+      const stillDesired = eligible.filter(
+        (id) =>
+          this.joinedRooms.has(id) &&
+          !this.confirmedRooms.has(id) &&
+          this.joinAttempts.get(id) === attemptTokens.get(id)
+      );
+      if (stillDesired.length > 0) {
+        this.enqueueBulkJoin(socket, stillDesired, attemptNum + 1);
+      }
+    }, delayMs);
+    this.retryTimers.add(timer);
+  }
+
+  private sendBulkBatch(socket: Socket, unique: string[], attemptNum: number, gen: number): void {
+    const owner = this.socketOwner;
+    if (!owner || owner.aborted || socket !== this.socket || gen !== this.connectionGen) return;
+
+    this.bulkInFlight = true;
+    let settled = false;
     const attemptMap = new Map<string, object>();
     for (const id of unique) {
       const token = {};
       attemptMap.set(id, token);
       this.joinAttempts.set(id, token);
+      this.pendingRooms.add(id);
     }
+
+    const finishBatch = () => {
+      if (settled) return false;
+      settled = true;
+      if (this.bulkAckTimer !== undefined) {
+        clearTimeout(this.bulkAckTimer);
+        this.bulkAckTimer = undefined;
+      }
+      this.bulkInFlight = false;
+      return true;
+    };
+
+    // P10: ACK timeout prevents queue deadlock on dropped ACKs without falling back to N single joins.
+    this.bulkAckTimer = setTimeout(() => {
+      if (!finishBatch()) return;
+      if (owner.aborted || socket !== this.socket || gen !== this.connectionGen) return;
+      const retryable: string[] = [];
+      for (const id of unique) {
+        if (this.joinAttempts.get(id) === attemptMap.get(id) && this.joinedRooms.has(id)) {
+          if (attemptNum < 3) {
+            retryable.push(id);
+          } else {
+            this.pendingRooms.delete(id);
+            this.joinAttempts.delete(id);
+          }
+        }
+      }
+      if (retryable.length > 0) {
+        this.scheduleBatchRetry(socket, retryable, attemptNum, gen);
+      }
+      this.drainBulkQueue(socket);
+    }, BULK_ACK_TIMEOUT_MS);
+
     socket.emit(
       'community:join_many',
       unique,
@@ -198,47 +355,62 @@ export class RealtimeService {
         error?: string;
         results?: Record<string, { ok: boolean; error?: string; code?: string }>;
       }) => {
-        if (!owner || owner.aborted || socket !== this.socket) return;
+        if (!finishBatch()) return;
+        if (owner.aborted || socket !== this.socket || gen !== this.connectionGen) return;
         const transientRetry: string[] = [];
         const results = resp?.results;
         if (!results || typeof results !== 'object') {
-          // Older backend without community:join_many support: fall back to single joins.
+          // Never fan out to N individual requests on malformed/transient overload responses.
           for (const id of unique) {
             if (this.joinAttempts.get(id) === attemptMap.get(id) && this.joinedRooms.has(id)) {
-              this.requestJoin(socket, id, attemptNum);
+              if (attemptNum < 3) {
+                transientRetry.push(id);
+              } else {
+                this.pendingRooms.delete(id);
+                this.joinAttempts.delete(id);
+              }
             }
           }
-          return;
-        }
-        for (const id of unique) {
-          if (this.joinAttempts.get(id) !== attemptMap.get(id)) continue;
-          this.joinAttempts.delete(id);
-          const entry = results[id];
-          if (!entry || entry.ok) continue;
-          const code = entry.code || resp?.code || '';
-          const msg = entry.error || resp?.error || '';
-          if (msg === 'Session disconnected') continue;
-          const isTransient =
-            code === 'TEMPORARY_BACKEND_FAILURE' ||
-            code === 'RETRYABLE_CAPACITY_FAILURE' ||
-            /unavailable|temporarily|timeout|capacity/i.test(msg);
-          if (isTransient) {
-            if (attemptNum < 3 && this.joinedRooms.has(id)) {
-              transientRetry.push(id);
+        } else {
+          for (const id of unique) {
+            if (this.joinAttempts.get(id) !== attemptMap.get(id)) continue;
+            this.joinAttempts.delete(id);
+            this.pendingRooms.delete(id);
+            if (!this.joinedRooms.has(id)) continue;
+            const entry = results[id];
+            if (!entry) {
+              // Missing per-room result is treated as transient, never silently assumed ok.
+              if (attemptNum < 3) {
+                transientRetry.push(id);
+              }
+              continue;
             }
-          } else {
-            this.joinedRooms.delete(id);
-            this.onRoomDenied?.(id);
+            if (entry.ok) {
+              this.confirmedRooms.add(id);
+              continue;
+            }
+            const code = entry.code || resp?.code || '';
+            const msg = entry.error || resp?.error || '';
+            if (msg === 'Session disconnected') continue;
+            const isTransient =
+              code === 'TEMPORARY_BACKEND_FAILURE' ||
+              code === 'RETRYABLE_CAPACITY_FAILURE' ||
+              /unavailable|temporarily|timeout|capacity/i.test(msg);
+            if (isTransient) {
+              if (attemptNum < 3 && this.joinedRooms.has(id)) {
+                transientRetry.push(id);
+              }
+            } else {
+              this.joinedRooms.delete(id);
+              this.confirmedRooms.delete(id);
+              this.onRoomDenied?.(id);
+            }
           }
         }
         if (transientRetry.length > 0) {
-          const delayMs = 800 * Math.pow(2, attemptNum) + Math.floor(Math.random() * 400);
-          setTimeout(() => {
-            if (!owner.aborted && socket === this.socket && socket.connected) {
-              this.requestJoinMany(socket, transientRetry, attemptNum + 1);
-            }
-          }, delayMs);
+          this.scheduleBatchRetry(socket, transientRetry, attemptNum, gen);
         }
+        this.drainBulkQueue(socket);
       }
     );
   }
@@ -246,39 +418,74 @@ export class RealtimeService {
   private requestJoin(socket: Socket, id: string, attemptNum = 0) {
     const attempt = {};
     const owner = this.socketOwner;
+    const gen = this.connectionGen;
+    const existingTimer = this.roomRetryTimers.get(id);
+    if (existingTimer !== undefined) {
+      clearTimeout(existingTimer);
+      this.roomRetryTimers.delete(id);
+    }
     this.joinAttempts.set(id, attempt);
+    this.pendingRooms.add(id);
     socket.emit('community:join', id, (result?: { ok: boolean; error?: string; code?: string }) => {
-      if (!owner || owner.aborted || socket !== this.socket || this.joinAttempts.get(id) !== attempt) return;
-      this.joinAttempts.delete(id);
-      if (result?.ok === false && result.error !== 'Session disconnected') {
-        const msg = result.error || '';
-        const code = result.code || '';
-        const isTransient =
-          code === 'TEMPORARY_BACKEND_FAILURE' ||
-          code === 'RETRYABLE_CAPACITY_FAILURE' ||
-          /unavailable|temporarily|timeout|capacity/i.test(msg);
-        if (isTransient) {
-          // Keep room membership intent on transient infrastructure failures and
-          // retry with bounded exponential backoff + jitter.
-          if (attemptNum < 3 && this.joinedRooms.has(id)) {
-            const delayMs = 800 * Math.pow(2, attemptNum) + Math.floor(Math.random() * 400);
-            setTimeout(() => {
-              if (!owner.aborted && socket === this.socket && socket.connected && this.joinedRooms.has(id)) {
-                this.requestJoin(socket, id, attemptNum + 1);
-              }
-            }, delayMs);
-          }
-          return;
-        }
-        this.joinedRooms.delete(id);
-        this.onRoomDenied?.(id);
+      if (
+        !owner ||
+        owner.aborted ||
+        socket !== this.socket ||
+        gen !== this.connectionGen ||
+        this.joinAttempts.get(id) !== attempt
+      ) {
+        return;
       }
+      this.joinAttempts.delete(id);
+      this.pendingRooms.delete(id);
+      if (!this.joinedRooms.has(id)) return;
+      if (result?.ok !== false) {
+        this.confirmedRooms.add(id);
+        return;
+      }
+      if (result.error === 'Session disconnected') return;
+      const msg = result.error || '';
+      const code = result.code || '';
+      const isTransient =
+        code === 'TEMPORARY_BACKEND_FAILURE' ||
+        code === 'RETRYABLE_CAPACITY_FAILURE' ||
+        /unavailable|temporarily|timeout|capacity/i.test(msg);
+      if (isTransient) {
+        if (attemptNum < 3 && this.joinedRooms.has(id)) {
+          const delayMs = 800 * Math.pow(2, attemptNum) + Math.floor(Math.random() * 400);
+          const timer = setTimeout(() => {
+            this.roomRetryTimers.delete(id);
+            if (
+              !owner.aborted &&
+              socket === this.socket &&
+              gen === this.connectionGen &&
+              socket.connected &&
+              this.joinedRooms.has(id) &&
+              !this.confirmedRooms.has(id)
+            ) {
+              this.requestJoin(socket, id, attemptNum + 1);
+            }
+          }, delayMs);
+          this.roomRetryTimers.set(id, timer);
+        }
+        return;
+      }
+      this.joinedRooms.delete(id);
+      this.confirmedRooms.delete(id);
+      this.onRoomDenied?.(id);
     });
   }
 
   joinCommunity(communityId: string): void {
+    if (!communityId) return;
     this.joinedRooms.add(communityId);
-    if (this.socket?.connected) this.requestJoin(this.socket, communityId);
+    if (
+      this.socket?.connected &&
+      !this.confirmedRooms.has(communityId) &&
+      !this.pendingRooms.has(communityId)
+    ) {
+      this.requestJoin(this.socket, communityId);
+    }
   }
 
   joinCommunities(communityIds: string[]): void {
@@ -286,35 +493,44 @@ export class RealtimeService {
     if (deduped.length === 0) return;
     const toJoin: string[] = [];
     for (const id of deduped) {
-      if (!this.joinedRooms.has(id)) {
-        this.joinedRooms.add(id);
-        toJoin.push(id);
-      } else if (this.socket?.connected) {
+      this.joinedRooms.add(id);
+      // P11: Only emit joins for rooms not already confirmed or pending on this socket.
+      if (!this.confirmedRooms.has(id) && !this.pendingRooms.has(id)) {
         toJoin.push(id);
       }
     }
     if (this.socket?.connected && toJoin.length > 0) {
-      if (toJoin.length === 1) {
+      if (toJoin.length === 1 && !this.bulkInFlight) {
         this.requestJoin(this.socket, toJoin[0]);
       } else {
-        this.requestJoinMany(this.socket, toJoin);
+        this.enqueueBulkJoin(this.socket, toJoin, 0);
       }
     }
   }
 
   leaveCommunity(communityId: string): void {
+    const roomTimer = this.roomRetryTimers.get(communityId);
+    if (roomTimer !== undefined) {
+      clearTimeout(roomTimer);
+      this.roomRetryTimers.delete(communityId);
+    }
     this.joinAttempts.delete(communityId);
     this.joinedRooms.delete(communityId);
+    this.confirmedRooms.delete(communityId);
+    this.pendingRooms.delete(communityId);
     if (this.socket?.connected) {
       this.socket.emit('community:leave', communityId);
     }
   }
 
   disconnect(): void {
+    this.connectionGen += 1;
+    this.stopHeartbeat();
     this.stopOnlineListener?.();
     this.stopOnlineListener = undefined;
     this.stopVisibilityListener?.();
     this.stopVisibilityListener = undefined;
+    this.clearAllJoinTimers();
     if (this.retryTimer !== undefined) {
       clearTimeout(this.retryTimer);
       this.retryTimer = undefined;
@@ -327,6 +543,8 @@ export class RealtimeService {
       this.socket = null;
     }
     this.joinedRooms.clear();
+    this.confirmedRooms.clear();
+    this.pendingRooms.clear();
     this.joinAttempts.clear();
     this.socketOwner = undefined;
     this.onRoomDenied = undefined;

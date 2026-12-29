@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -191,6 +192,7 @@ def get_my_profile_stats(
     db: Session = Depends(get_db),
 ):
     from sqlalchemy import select as _select
+    from app.services.saved_posts import published_visible
 
     my_posts_sq = (
         _select(func.count(Post.id))
@@ -214,8 +216,7 @@ def get_my_profile_stats(
         .join(Post, Bookmark.postId == Post.id)
         .where(
             Bookmark.userId == auth.user_id,
-            Post.moderationStatus == ModerationStatus.PUBLISHED,
-            Post.isArchived.is_(False),
+            published_visible(auth),
         )
         .scalar_subquery()
     )
@@ -377,7 +378,7 @@ def list_notifications(
     rows = (
         db.query(Notification)
         .filter(Notification.userId == auth.user_id)
-        .order_by(Notification.createdAt.desc())
+        .order_by(Notification.createdAt.desc(), Notification.id.desc())
         .limit(50)
         .all()
     )
@@ -406,7 +407,11 @@ def _emit_user_notification_sync(user_id: str, event: str, notification_ids: lis
         return
     # Avoid oversized Socket.IO frames on huge inboxes; client falls back to bounded reconciliation.
     payload: dict[str, object] = (
-        {"bulk": True, "truncated": True}
+        {
+            "bulk": True,
+            "truncated": True,
+            "committedAt": datetime.now(timezone.utc).isoformat(),
+        }
         if len(notification_ids) > _NOTIFICATION_BATCH_SIZE
         else {"notificationIds": notification_ids, "bulk": bulk}
     )

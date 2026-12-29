@@ -17,7 +17,7 @@ $runtime = $null
 $body = $null
 $parameters=$null; $credentials=$null; $secretMap=$null; $existing=$null; $state=$null; $validated=$null
 try {
-    $validated=Test-LocalConfiguration $ParametersPath $SettingsPath
+    $validated=Test-LocalConfiguration $ParametersPath $SettingsPath -UseSitecontainers:$UseSitecontainers
     $p=$validated.Parameters
     $templateFile = if ($UseSitecontainers) { 'appservice-sitecontainers.bicep' } else { 'appservice.bicep' }
     if (-not $Execute) {
@@ -48,7 +48,7 @@ try {
     } else {
         Assert-CompiledTemplate $template
     }
-    $target=Test-OnlineTarget $p -AllowExisting:$AllowExisting
+    $target=Test-OnlineTarget $p -AllowExisting:$AllowExisting -UseSitecontainers:$UseSitecontainers
     $credentials = Invoke-AzJson @('account','get-access-token','--subscription',$p.subscriptionId,'--resource','https://management.azure.com/')
     Assert-Condition ($credentials.subscription -eq $p.subscriptionId -and $credentials.tenant -eq $p.tenantId) 'ARM token target mismatch.'
     $token = $credentials.accessToken
@@ -61,6 +61,9 @@ try {
         $existing = $null
         # Preserve unrelated settings, but never preserve migration/bootstrap/local overrides.
         foreach ($key in @('DIRECT_URL','SUPER_ADMIN_INITIAL_PASSWORD','SUPER_ADMIN_EMAIL','SUPER_ADMIN_REG_NO','REDIS_URL','REDIS_KEY_PREFIX','S3_BUCKET_NAME','PYTHONPATH','PYTHONHOME')) {
+            if ($UseSitecontainers -and $key -ceq 'REDIS_URL' -and $runtime.ContainsKey('REDIS_URL') -and [string]$runtime['REDIS_URL'] -ceq 'redis://127.0.0.1:6379/0') {
+                continue
+            }
             Assert-Condition (-not $runtime.ContainsKey($key)) "Existing forbidden setting requires separate review before deployment: $key"
         }
         foreach ($key in $runtime.Keys) {
@@ -70,9 +73,18 @@ try {
     foreach ($key in $validated.Settings.Keys) { $runtime[$key] = $validated.Settings[$key] }
     foreach ($key in $secretMap.Keys) { $runtime[$key] = $secretMap[$key] }
     $runtime.DOCKER_REGISTRY_SERVER_URL = 'https://ghcr.io'
+    $ghcrUser = if ($UseSitecontainers) { $secretMap.DOCKER_REGISTRY_SERVER_USERNAME } else { $null }
+    $ghcrPass = if ($UseSitecontainers) { $secretMap.DOCKER_REGISTRY_SERVER_PASSWORD } else { $null }
     $secretMap.Clear()
     $parameters = @{}
     foreach ($key in Get-DeploymentParameterNames) { if ($key -ne 'runtimeSettings') { $parameters[$key] = @{ value=$p[$key] } } }
+    if ($UseSitecontainers) {
+        $parameters.redisImage = @{ value=$p.redisImage }
+        $parameters.uvicornWorkers = @{ value=$p.uvicornWorkers }
+        $parameters.ghcrUsername = @{ value=$ghcrUser }
+        $parameters.ghcrToken = @{ value=$ghcrPass }
+        $ghcrUser = $null; $ghcrPass = $null
+    }
     $parameters.runtimeSettings = @{ value=$runtime }
     $body = @{ properties=@{ mode='Incremental'; debugSetting=@{detailLevel='none'}; template=$template; parameters=$parameters } }
     $deploymentName = 'dlink-' + [DateTime]::UtcNow.ToString('yyyyMMddHHmmss') + '-' + [guid]::NewGuid().ToString('N').Substring(0,8)

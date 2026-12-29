@@ -40,10 +40,20 @@ Assert-Check ($es.AUTH_IDLE_DISCONNECT_SECONDS -eq '240') "AUTH_IDLE_DISCONNECT_
 Assert-Check ($es.OMP_NUM_THREADS -eq '1' -and $es.OPENBLAS_NUM_THREADS -eq '1') "Native BLAS threads must be bounded to 1"
 Assert-Check ($es.REDIS_URL -match '127\.0\.0\.1:6379') "REDIS_URL must bind to localhost 127.0.0.1:6379"
 
-# 5. Redis sidecar security: localhost-only, 128mb noeviction, no inherited secrets
+# 5. Main private GHCR auth contract (UserCredentials) & Redis sidecar isolation (Anonymous, no inherited secrets)
+$main = $t.resources | Where-Object { $_.type -eq 'Microsoft.Web/sites/sitecontainers' -and $_.name -like "*'main'*" }
+Assert-Check ($null -ne $main) "Missing main sitecontainer resource"
+Assert-Check ($main.properties.isMain -eq $true) "Main sitecontainer must have isMain=true"
+Assert-Check ($main.properties.authType -eq 'UserCredentials') "Private GHCR main container must use UserCredentials, not Anonymous"
+Assert-Check ($main.properties.userName -eq "[parameters('ghcrUsername')]") "Main container userName must come from ghcrUsername parameter"
+Assert-Check ($main.properties.passwordSecret -eq "[parameters('ghcrToken')]") "Main container passwordSecret must come from secure ghcrToken parameter"
+Assert-Check ($t.parameters.ghcrToken.type -eq 'secureString') "ghcrToken parameter must be secureString"
+
 $redis = $t.resources | Where-Object { $_.type -eq 'Microsoft.Web/sites/sitecontainers' -and $_.name -like "*'redis'*" }
 Assert-Check ($null -ne $redis) "Missing redis sidecar resource"
 Assert-Check ($redis.properties.isMain -eq $false) "Redis sidecar must have isMain=false"
+Assert-Check ($redis.properties.authType -eq 'Anonymous') "Redis sidecar must use Anonymous auth"
+Assert-Check ($null -eq $redis.properties.userName -and $null -eq $redis.properties.passwordSecret) "Redis sidecar must NOT receive registry credentials"
 Assert-Check ($redis.properties.inheritAppSettingsAndConnectionStrings -eq $false) "Redis sidecar must NOT inherit app settings/secrets"
 Assert-Check ($redis.properties.startUpCommand -match '--bind 127\.0\.0\.1') "Redis must bind to 127.0.0.1 only"
 Assert-Check ($redis.properties.startUpCommand -match '--maxmemory 128mb') "Redis must enforce 128mb limit"

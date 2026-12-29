@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { COLLEGE_EMAIL_DOMAIN, isValidCollegeEmailDomain, isValidCollegeEmailFormat } from "../../utils/collegeEmail";
 
 type Kind = "email" | "password" | "text";
 
@@ -31,7 +32,6 @@ const S = 0.78;
 const MAIL = 15;
 const MAIL_GAP = 8;
 const EYE = 30;
-const EMAIL_RE = /^[^\s@]+@[^\s@.]+(\.[^\s@.]+)*\.[^\s@.]{2,}$/;
 
 const DEFAULT_COLORS = {
   text: "#18181B",
@@ -42,11 +42,7 @@ const DEFAULT_COLORS = {
 };
 
 function isValidEmail(val: string, requireCollegeDomain: boolean): boolean {
-  const trimmed = val.trim().toLowerCase();
-  if (!EMAIL_RE.test(trimmed)) return false;
-  if (!requireCollegeDomain) return true;
-  const parts = trimmed.split("@");
-  return parts.length === 2 && parts[1] === "srmap.edu.in";
+  return requireCollegeDomain ? isValidCollegeEmailDomain(val) : isValidCollegeEmailFormat(val);
 }
 
 export default function LabelInput({
@@ -326,7 +322,7 @@ export default function LabelInput({
           className="lbi-err mt-1 px-1 text-[11px] font-medium"
           style={{ color: c.error }}
         >
-          {requireCollegeDomain ? "Enter a valid @srmap.edu.in email" : "Enter a valid email"}
+          {requireCollegeDomain ? `Enter a valid @${COLLEGE_EMAIL_DOMAIN} email` : "Enter a valid email"}
         </div>
       )}
     </div>

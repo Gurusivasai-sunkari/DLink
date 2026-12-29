@@ -8,7 +8,7 @@ import json
 from typing import Any
 
 from fastapi import HTTPException
-from sqlalchemy import and_, case, exists, func, or_, select, true, union_all
+from sqlalchemy import and_, case, exists, func, literal, or_, select, true, union_all
 from sqlalchemy.orm import Session, aliased
 
 from app.models import Bookmark, Comment, CommentLike, Community, CommunityMember, ModerationStatus, Post, PostReaction, User, UserRole
@@ -128,7 +128,14 @@ class PreviewComment:
     moderationStatus: ModerationStatus = ModerationStatus.PUBLISHED
 
 
-def saved_comment_context(db: Session, post_ids: list[str], viewer: str, *, use_cache: bool = True):
+def saved_comment_context(
+    db: Session,
+    post_ids: list[str],
+    viewer: str,
+    *,
+    use_cache: bool = True,
+    skip_viewer_likes: bool = False,
+):
     """Three parents and two replies per parent, plus true aggregate counts. No ORM trees.
 
     Materializes the bounded preview ID lists in Python so PostgreSQL uses exact
@@ -143,7 +150,7 @@ def saved_comment_context(db: Session, post_ids: list[str], viewer: str, *, use_
         return {}, {}, {}
 
     from app.services.feed_cache import (
-        get_cached_comment_fragments,
+        get_cached_comment_fragments_with_revs,
         release_fragment_refresh,
         set_cached_comment_fragments,
     )
@@ -153,9 +160,10 @@ def saved_comment_context(db: Session, post_ids: list[str], viewer: str, *, use_
     counts: dict[str, dict[str, int]] = {}
     missed_ids: list[str] = []
     cache_epoch: int | None = None
+    cache_revs: dict[str, int] | None = None
 
     if use_cache:
-        hits, cache_epoch = get_cached_comment_fragments(db, post_ids)
+        hits, cache_epoch, cache_revs = get_cached_comment_fragments_with_revs(db, post_ids)
         for pid in post_ids:
             entry = hits.get(pid)
             if entry is not None:
@@ -293,7 +301,7 @@ def saved_comment_context(db: Session, post_ids: list[str], viewer: str, *, use_
                     lc_for_post = {c.id: miss_like_counts[c.id] for c in c_list if c.id in miss_like_counts}
                     cnt_entry = miss_counts.get(pid, {})
                     to_cache[pid] = (c_list, lc_for_post, cnt_entry)
-                set_cached_comment_fragments(db, to_cache, epoch=cache_epoch)
+                set_cached_comment_fragments(db, to_cache, epoch=cache_epoch, revs=cache_revs)
 
             comments.update(miss_comments)
             like_counts.update(miss_like_counts)
@@ -305,7 +313,7 @@ def saved_comment_context(db: Session, post_ids: list[str], viewer: str, *, use_
 
     all_preview_ids = [c.id for c_list in comments.values() for c in c_list]
     liked_by_me: set[str] = set()
-    if all_preview_ids:
+    if all_preview_ids and not skip_viewer_likes:
         liked_by_me = {
             row[0]
             for row in db.query(CommentLike.commentId)
@@ -317,6 +325,97 @@ def saved_comment_context(db: Session, post_ids: list[str], viewer: str, *, use_
         for cid in set(like_counts) | liked_by_me
     }
     return comments, likes, counts
+
+
+def load_compact_viewer_context_batch(
+    db: Session,
+    post_ids: list[str],
+    viewer: str,
+    *,
+    poll_post_ids: list[str] | None = None,
+    comment_ids: list[str] | None = None,
+):
+    """Fetch bookmark, reaction, optional poll, and optional comment-like viewer state
+    in a single UNION ALL round trip with zero Cartesian multiplication (REVIEW-10C.1).
+    """
+    bookmarked_ids: set[str] = set()
+    reaction_counts: dict[str, dict[str, int]] = {}
+    my_reactions: dict[str, str] = {}
+    poll_counts: dict[str, dict[str, int]] = {}
+    user_poll_votes: dict[str, str] = {}
+    liked_comment_ids: set[str] = set()
+    if not post_ids:
+        return (
+            bookmarked_ids,
+            reaction_counts,
+            my_reactions,
+            poll_counts,
+            user_poll_votes,
+            liked_comment_ids,
+        )
+
+    branches = [
+        db.query(
+            literal("bm").label("kind"),
+            Bookmark.postId.label("eid"),
+            literal("").label("sub"),
+            literal(0).label("cnt"),
+            literal(1).label("own"),
+        ).filter(Bookmark.userId == viewer, Bookmark.postId.in_(post_ids)).statement,
+        db.query(
+            literal("rx").label("kind"),
+            PostReaction.postId.label("eid"),
+            PostReaction.type.label("sub"),
+            func.count(PostReaction.id).label("cnt"),
+            func.max(case((PostReaction.userId == viewer, 1), else_=0)).label("own"),
+        ).filter(PostReaction.postId.in_(post_ids)).group_by(PostReaction.postId, PostReaction.type).statement,
+    ]
+    if poll_post_ids:
+        from app.models import PollVote
+
+        branches.append(
+            db.query(
+                literal("pv").label("kind"),
+                PollVote.postId.label("eid"),
+                PollVote.optionId.label("sub"),
+                func.count(PollVote.id).label("cnt"),
+                func.max(case((PollVote.userId == viewer, 1), else_=0)).label("own"),
+            ).filter(PollVote.postId.in_(poll_post_ids)).group_by(PollVote.postId, PollVote.optionId).statement
+        )
+    if comment_ids:
+        branches.append(
+            db.query(
+                literal("cl").label("kind"),
+                CommentLike.commentId.label("eid"),
+                literal("").label("sub"),
+                literal(0).label("cnt"),
+                literal(1).label("own"),
+            ).filter(CommentLike.userId == viewer, CommentLike.commentId.in_(comment_ids)).statement
+        )
+
+    combined = union_all(*branches)
+    for kind, eid, sub, cnt, own in db.execute(combined).all():
+        if kind == "bm":
+            bookmarked_ids.add(eid)
+        elif kind == "rx":
+            reaction_counts.setdefault(eid, {})[sub] = int(cnt)
+            if own:
+                my_reactions[eid] = sub
+        elif kind == "pv":
+            poll_counts.setdefault(eid, {})[sub] = int(cnt)
+            if own:
+                user_poll_votes[eid] = sub
+        elif kind == "cl":
+            liked_comment_ids.add(eid)
+
+    return (
+        bookmarked_ids,
+        reaction_counts,
+        my_reactions,
+        poll_counts,
+        user_poll_votes,
+        liked_comment_ids,
+    )
 
 
 def saved_reaction_context(db: Session, post_ids: list[str], viewer: str):

@@ -759,7 +759,7 @@ export const PostDetailPage: React.FC<PostDetailPageProps> = ({
                   <input
                     ref={replyImageInputRef}
                     type="file"
-                    accept="image/jpeg,image/png,image/webp"
+                    accept="image/jpeg,image/png,image/webp,image/heic,image/heif,.heic,.heif"
                     disabled={isSubmittingReply || replyImages.length >= MAX_REPLY_IMAGES}
                     onChange={handleSelectReplyImages}
                     className="hidden"

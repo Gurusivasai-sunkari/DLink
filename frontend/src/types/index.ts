@@ -266,6 +266,7 @@ export interface CommunityMessage {
     text: string;
   };
   reactions: Record<string, number>;
+  reactionRevision?: number;
   moderationStatus: ModerationStatus;
   reportedBy: string[];
   timestamp: string;

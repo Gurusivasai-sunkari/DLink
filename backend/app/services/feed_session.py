@@ -121,11 +121,50 @@ def decode_cursor(
         if scope_b.decode("ascii") != expected_scope_key:
             return None
         offset = int(offset_b.decode("ascii"))
-        if offset < 0 or offset > _MAX_CANDIDATES:
+        if offset < 0 or offset > 5000:
             return None
         return session_id_b.decode("ascii"), offset
     except Exception:
         return None
+
+
+_HEX24_CHARS = frozenset("0123456789abcdef")
+
+
+def _encode_session_payload(user_id: str, scope_key: str, ids: tuple[str, ...]) -> str:
+    """Lossless compact encoding for Redis feed sessions (R10-02).
+
+    Reduces Redis MEMORY USAGE by ~41% for standard 24-char hex IDs while
+    remaining UTF-8 JSON compatible (safe with decode_responses=True) and
+    preserving exact fallback for any non-hex24 identifiers.
+    """
+    if ids and all(len(i) == 24 and all(c in _HEX24_CHARS for c in i) for i in ids):
+        raw_bin = b"".join(bytes.fromhex(i) for i in ids)
+        return json.dumps(
+            {
+                "v": 2,
+                "u": user_id,
+                "s": scope_key,
+                "h": base64.urlsafe_b64encode(raw_bin).decode("ascii").rstrip("="),
+            },
+            separators=(",", ":"),
+        )
+    return json.dumps({"u": user_id, "s": scope_key, "ids": list(ids)}, separators=(",", ":"))
+
+
+def _decode_session_payload(raw: str | bytes) -> tuple[str | None, str | None, tuple[str, ...]]:
+    data = json.loads(raw)
+    u = data.get("u")
+    s = data.get("s")
+    if data.get("v") == 2 and isinstance(data.get("h"), str):
+        b64 = data["h"]
+        padded = b64 + "=" * (-len(b64) % 4)
+        raw_bin = base64.urlsafe_b64decode(padded.encode("ascii"))
+        if len(raw_bin) % 12 != 0:
+            raise ValueError("Invalid compact feed session binary length")
+        ids = tuple(raw_bin[i : i + 12].hex() for i in range(0, len(raw_bin), 12))
+        return u, s, ids
+    return u, s, tuple(data.get("ids") or ())
 
 
 class _FeedSessionStore:
@@ -169,7 +208,7 @@ class _FeedSessionStore:
         rclient = get_redis_client()
         if rclient is not None:
             try:
-                body = json.dumps({"u": user_id, "s": scope_key, "ids": list(ids)}, separators=(",", ":"))
+                body = _encode_session_payload(user_id, scope_key, ids)
                 rclient.set(self._redis_key(bkey, sid), body, ex=_SESSION_TTL_SECONDS)
                 return snap
             except Exception as exc:
@@ -199,15 +238,15 @@ class _FeedSessionStore:
             try:
                 raw = rclient.get(self._redis_key(bkey, session_id))
                 if raw is not None:
-                    data = json.loads(raw)
-                    if data.get("u") != user_id or data.get("s") != scope_key:
+                    u, s, ids = _decode_session_payload(raw)
+                    if u != user_id or s != scope_key:
                         return None
                     return FeedSessionSnapshot(
                         session_id=session_id,
                         bind_key=bkey,
                         user_id=user_id,
                         scope_key=scope_key,
-                        ordered_post_ids=tuple(data.get("ids") or ()),
+                        ordered_post_ids=ids,
                         created_at_mono=now,
                     )
                 return None
@@ -226,8 +265,14 @@ class _FeedSessionStore:
             self._sessions.move_to_end(session_id)
             return snap
 
-    def next_cursor(self, snap: FeedSessionSnapshot, next_offset: int) -> str | None:
-        if next_offset >= len(snap.ordered_post_ids):
+    def next_cursor(
+        self,
+        snap: FeedSessionSnapshot,
+        next_offset: int,
+        *,
+        allow_continuation: bool = False,
+    ) -> str | None:
+        if next_offset >= len(snap.ordered_post_ids) and not allow_continuation:
             return None
         return _sign_cursor(snap.session_id, snap.user_id, snap.scope_key, next_offset)
 

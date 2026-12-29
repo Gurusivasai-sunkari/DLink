@@ -15,6 +15,11 @@ param customApiHostname string = ''
 param uvicornWorkers string = '2'
 @allowed(['/api/health/live'])
 param healthCheckPath string = '/api/health/live'
+@description('Read-only GHCR username for pulling the private main backend image.')
+param ghcrUsername string
+@description('Read-only GHCR token/PAT injected securely at deploy time for main only.')
+@secure()
+param ghcrToken string
 param tags object = {}
 // Complete secrets/settings merged in memory before deployment. Never output this object.
 @secure()
@@ -105,7 +110,9 @@ resource mainContainer 'Microsoft.Web/sites/sitecontainers@2025-03-01' = {
     image: image
     isMain: true
     targetPort: '8080'
-    authType: 'Anonymous'
+    authType: 'UserCredentials'
+    userName: ghcrUsername
+    passwordSecret: ghcrToken
     inheritAppSettingsAndConnectionStrings: true
   }
 }

@@ -186,6 +186,7 @@ def test_full_student_anonymous_and_admin_e2e_workflows(e2e_db, monkeypatch: pyt
         "app.integrations.authentication.google_oauth.id_token.verify_oauth2_token",
         lambda token, _req, _aud: {
             "sub": "google-e2e-1",
+            "iss": "accounts.google.com",
             "email": "e2e.student@srmap.edu.in",
             "email_verified": True,
             "name": "E2E Student",
