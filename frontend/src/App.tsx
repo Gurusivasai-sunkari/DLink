@@ -1521,6 +1521,18 @@ function SessionApp({ initialNotice, resetView }: {
     const ownsResult = ownFeedRequest(feedRequestSeqRef, nextGeneration);
     const cached = feedCacheRef.current.get(key);
     const cachedPosts = cached?.posts.filter(canRetainPost) ?? [];
+    const seededPosts = cachedPosts.length > 0
+      ? cachedPosts
+      : renderedFeedRef.current.posts.filter((post) => {
+          if (!canRetainPost(post) || post.category === 'question') return false;
+          if (filter === 'opinions' && post.category !== 'opinion') return false;
+          if (filter === 'confessions' && post.category !== 'confession') return false;
+          if (tag) {
+            const target = tag.replace(/^#/, '').toLowerCase();
+            if (!post.tags.some((t) => t.replace(/^#/, '').toLowerCase() === target)) return false;
+          }
+          return true;
+        });
     feedBoundaryRef.current = cached?.boundary ?? emptyFeedBoundary;
     pageReadRef.current = null;
     startTransition(() => {
@@ -1532,10 +1544,10 @@ function SessionApp({ initialNotice, resetView }: {
       setLoadingMorePosts(false);
       setBackendLoading(false);
       setBackendError(null);
-      setPosts(cachedPosts);
+      setPosts(seededPosts);
       setHomeHighlights(cached?.highlights ?? []);
       setHasMorePosts(feedBoundaryRef.current.hasMore);
-      setFeedLoading(!cached);
+      setFeedLoading(!cached && seededPosts.length === 0);
     });
     const done = loadingProgress.start();
     try {
@@ -2981,7 +2993,7 @@ function SessionApp({ initialNotice, resetView }: {
     !(activeSection === 'communities' && activeCommunityChatId);
   useNavigationScroll(scrollEnabled ? JSON.stringify([
     activeSection,
-    activeSection === 'home' ? [feedFilter, activeTagFilter] : null,
+    activeSection === 'home' ? activeTagFilter : null,
     activeSection === 'post-detail' ? activePostId : null,
     activeSection === 'profile' ? viewingStudent?.id ?? user.id : null,
     activeSection === 'communities' ? [communitiesSegment, activeCommunityDetailId] : null,

@@ -3,7 +3,7 @@ import { accountStorageKey } from '../../services/sessionStoragePolicy';
 import { sessionBoundary } from '../../services/sessionBoundary';
 import { createMutationLocks, clearSubmittedDraft } from '../../services/mutationOwnership';
 import React, { startTransition, useEffect, useMemo, useRef, useState } from 'react';
-import { motion, useReducedMotion } from 'framer-motion';
+import { AnimatePresence, LayoutGroup, motion, useReducedMotion } from 'framer-motion';
 import {
   ArrowBigUp,
   Award,
@@ -179,63 +179,65 @@ const StudyHubTabBar: React.FC<{
   }, [activeTab]);
 
   return (
-    <div className="flex justify-center px-1 will-change-transform" style={{ contain: 'layout paint' }}>
-      <div
-        role="tablist"
-        aria-label="Study Experience and Doubt Hub"
-        className="relative grid w-full max-w-[340px] sm:max-w-sm mx-auto grid-cols-2 rounded-full border border-black/[0.08] bg-[#F5F3EE] p-1"
-      >
-        {[
-          {
-            id: 'experiences' as const,
-            label: 'Study Experience',
-            icon: BookOpen,
-          },
-          {
-            id: 'doubts' as const,
-            label: 'Doubt Hub',
-            icon: HelpCircle,
-          },
-        ].map((tab) => {
-          const Icon = tab.icon;
-          const active = uiTab === tab.id;
-          return (
-            <button
-              key={tab.id}
-              role="tab"
-              type="button"
-              aria-selected={active}
-              onClick={() => {
-                if (tab.id !== uiTab) {
-                  pendingTapRef.current = tab.id;
-                  setUiTab(tab.id);
-                  startTransition(() => {
-                    onSelectTab(tab.id);
-                  });
-                }
-              }}
-              className={cn(
-                'relative z-10 inline-flex items-center justify-center gap-1.5 rounded-full px-2.5 py-1.5 text-xs sm:text-sm font-semibold transition-colors cursor-pointer motion-reduce:transition-none',
-                active ? 'text-white' : 'text-[#52525B] hover:text-[#18181B]'
-              )}
-            >
-              {active && (
-                <motion.span
-                  layoutId="studyhub-main-segment"
-                  transition={
-                    prefersReducedMotion
-                      ? { duration: 0 }
-                      : { type: 'spring', stiffness: 460, damping: 34 }
+    <div className="flex justify-center px-1">
+      <LayoutGroup id="studyhub-tabs">
+        <div
+          role="tablist"
+          aria-label="Study Experience and Doubt Hub"
+          className="relative grid w-full max-w-[340px] sm:max-w-sm mx-auto grid-cols-2 rounded-full border border-black/[0.08] bg-[#F5F3EE] p-1"
+        >
+          {[
+            {
+              id: 'experiences' as const,
+              label: 'Study Experience',
+              icon: BookOpen,
+            },
+            {
+              id: 'doubts' as const,
+              label: 'Doubt Hub',
+              icon: HelpCircle,
+            },
+          ].map((tab) => {
+            const Icon = tab.icon;
+            const active = uiTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                role="tab"
+                type="button"
+                aria-selected={active}
+                onClick={() => {
+                  if (tab.id !== uiTab) {
+                    pendingTapRef.current = tab.id;
+                    setUiTab(tab.id);
+                    startTransition(() => {
+                      onSelectTab(tab.id);
+                    });
                   }
-                  className="absolute inset-0 -z-10 rounded-full bg-[#20211F] shadow-xs will-change-transform"
-                />
-              )}
-              <Icon className="h-3.5 w-3.5 shrink-0" />
-              <span className="truncate">{tab.label}</span>
-            </button>
-          );
-        })}
-      </div>
+                }}
+                className={cn(
+                  'relative inline-flex items-center justify-center gap-1.5 rounded-full px-2.5 py-1.5 text-xs sm:text-sm font-semibold cursor-pointer',
+                  active ? 'text-white' : 'text-[#52525B] hover:text-[#18181B]'
+                )}
+              >
+                {active && (
+                  <motion.span
+                    layoutId="studyhub-main-segment"
+                    transition={
+                      prefersReducedMotion
+                        ? { duration: 0 }
+                        : { type: 'spring', stiffness: 340, damping: 32 }
+                    }
+                    className="absolute inset-0 z-0 rounded-full bg-[#20211F] shadow-xs will-change-transform"
+                  />
+                )}
+                <Icon className="relative z-10 h-3.5 w-3.5 shrink-0" />
+                <span className="relative z-10 truncate">{tab.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </LayoutGroup>
     </div>
   );
 });
@@ -498,7 +500,7 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
   const isKeyboardOpen = useKeyboardOpen();
 
   return (
-    <div className="space-y-4 overflow-x-hidden pb-24">
+    <div className="min-h-[65vh] space-y-4 overflow-x-hidden pb-24">
       {/* Compact Dark Sliding Pill/Bubble Toggle: Study Experience | Doubt Hub */}
       <StudyHubTabBar
         activeTab={activeTab}
@@ -506,9 +508,17 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
         prefersReducedMotion={Boolean(prefersReducedMotion)}
       />
 
+      <AnimatePresence mode="wait" initial={false}>
       {/* TAB 1: STUDY EXPERIENCE */}
       {activeTab === 'experiences' && (
-        <div style={{ contain: 'layout paint' }} className="space-y-3.5 animate-fade-up">
+        <motion.div
+          key="experiences"
+          initial={prefersReducedMotion ? { opacity: 1 } : { opacity: 0, y: 18 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: -6 }}
+          transition={{ duration: prefersReducedMotion ? 0 : 0.18, ease: [0.22, 1, 0.36, 1] }}
+          className="space-y-3.5 will-change-[transform,opacity] motion-reduce:transition-none"
+        >
           <div className="w-full px-4 py-1 overflow-x-auto whitespace-nowrap no-scrollbar">
             <BouncingDotTabs
               labels={['All', ...EXPERIENCE_CATEGORIES]}
@@ -538,6 +548,15 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
             />
           </div>
 
+          <AnimatePresence mode="wait" initial={false}>
+          <motion.div
+            key={expFilter}
+            initial={prefersReducedMotion ? { opacity: 1 } : { opacity: 0, y: 18 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: -6 }}
+            transition={{ duration: prefersReducedMotion ? 0 : 0.18, ease: [0.22, 1, 0.36, 1] }}
+            className="will-change-[transform,opacity] motion-reduce:transition-none"
+          >
           {filteredExperiences.length === 0 ? (
             <div className="rounded-2xl border border-[#E7E3DC] bg-white p-8 text-center space-y-2">
               <p className="text-sm font-semibold text-[#20211F]">
@@ -665,12 +684,21 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
               })}
             </div>
           )}
-        </div>
+          </motion.div>
+          </AnimatePresence>
+        </motion.div>
       )}
 
       {/* TAB 2: DOUBT HUB */}
       {activeTab === 'doubts' && (
-        <div style={{ contain: 'layout paint' }} className="space-y-2.5 animate-fade-up">
+        <motion.div
+          key="doubts"
+          initial={prefersReducedMotion ? { opacity: 1 } : { opacity: 0, y: 18 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: -6 }}
+          transition={{ duration: prefersReducedMotion ? 0 : 0.18, ease: [0.22, 1, 0.36, 1] }}
+          className="space-y-2.5 will-change-[transform,opacity] motion-reduce:transition-none"
+        >
           {/* 3 Simple Status Filter Chips: All | Unanswered | Solved */}
           <div className="w-full px-3 overflow-x-auto whitespace-nowrap no-scrollbar">
             <BouncingDotTabs
@@ -701,6 +729,15 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
             />
           </div>
 
+          <AnimatePresence mode="wait" initial={false}>
+          <motion.div
+            key={doubtStatus}
+            initial={prefersReducedMotion ? { opacity: 1 } : { opacity: 0, y: 18 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: -6 }}
+            transition={{ duration: prefersReducedMotion ? 0 : 0.18, ease: [0.22, 1, 0.36, 1] }}
+            className="will-change-[transform,opacity] motion-reduce:transition-none"
+          >
           {filteredDoubts.length === 0 ? (
             <div className="rounded-2xl border border-[#E7E3DC] bg-white p-8 text-center">
               <p className="text-sm font-semibold text-[#20211F]">
@@ -1040,8 +1077,11 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
               );
             })
           )}
-        </div>
+          </motion.div>
+          </AnimatePresence>
+        </motion.div>
       )}
+      </AnimatePresence>
 
       {/* Bottom-Right Floating Action Button matching Home Feed */}
       {!isKeyboardOpen && (
