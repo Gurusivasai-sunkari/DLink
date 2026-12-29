@@ -333,8 +333,14 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
 
   useEffect(() => {
     void loadGovernanceData();
-    void loadFunZoneQueue();
-  }, [loadGovernanceData, loadFunZoneQueue]);
+  }, [loadGovernanceData]);
+
+  // REVIEW-11B.1 Item 08: Lazy-load Fun Zone queue only when the Fun Zone module is opened.
+  useEffect(() => {
+    if (activeModule === 'fun-zone') {
+      void loadFunZoneQueue();
+    }
+  }, [activeModule, loadFunZoneQueue]);
 
   // Real-time cross-portal synchronization for Fun Zone Queue, Hashtags, and Governance
   useEffect(() => {
@@ -608,8 +614,12 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
   });
 
   useEffect(() => {
-    const seq = ++directorySeqRef.current;
     const q = studentSearch.trim();
+    // REVIEW-11B.1 Item 08: Defer initial directory fetch until a module needing it is active.
+    if (activeModule !== 'staff' && activeModule !== 'communities' && !q) {
+      return;
+    }
+    const seq = ++directorySeqRef.current;
     setDirectoryLoading(true);
     const timer = window.setTimeout(() => {
       void apiClient
@@ -633,7 +643,7 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
         });
     }, q ? 250 : 0);
     return () => window.clearTimeout(timer);
-  }, [studentSearch, directoryPage]);
+  }, [activeModule, studentSearch, directoryPage]);
 
   const filteredStudents = directoryRows !== null
     ? directoryRows

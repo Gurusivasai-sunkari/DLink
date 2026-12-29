@@ -14,7 +14,7 @@ Cloudflare Pages completely independent.
 - Region: `indiasouthcentral` (Hyderabad)
 - Workers: `UVICORN_WORKERS=2` (or `1` fallback with `uvicornWorkers: "1"`)
 - Sidecar: Localhost-only Redis (`127.0.0.1:6379`, `--maxmemory 128mb`, `--maxmemory-policy noeviction`, `--save "" --appendonly no`)
-- Database: Neon PostgreSQL Singapore (pooled URL, `DB_POOL_SIZE=3`, `DB_MAX_OVERFLOW=5` per worker)
+- Database: Neon PostgreSQL Singapore (pooled URL, `DB_POOL_SIZE=6`, `DB_MAX_OVERFLOW=2` per worker; max 16 physical connections across 2 workers)
 - Media: Cloudflare R2 (public + private buckets)
 - Frontend: Cloudflare Pages
 

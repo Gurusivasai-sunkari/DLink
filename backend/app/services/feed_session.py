@@ -31,6 +31,7 @@ import threading
 import time
 from collections import OrderedDict
 from dataclasses import dataclass
+from datetime import datetime, timezone
 
 from sqlalchemy.orm import Session
 
@@ -42,6 +43,7 @@ logger = logging.getLogger(__name__)
 
 _MAX_SESSIONS = 2048
 _MAX_CANDIDATES = 200
+_MAX_CONTINUATION_OFFSET = 50000
 _SESSION_TTL_SECONDS = 300
 
 
@@ -92,6 +94,92 @@ def _sign_cursor(session_id: str, user_id: str, scope_key: str, offset: int) -> 
     return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
 
 
+def _datetime_to_epoch_us(dt: datetime) -> int:
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    else:
+        dt = dt.astimezone(timezone.utc)
+    epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
+    delta = dt - epoch
+    return ((delta.days * 86400) + delta.seconds) * 1_000_000 + delta.microseconds
+
+
+def _epoch_us_to_datetime(us: int) -> datetime:
+    from datetime import timedelta
+    return datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(microseconds=us)
+
+
+def encode_keyset_cursor(
+    *,
+    session_id: str,
+    user_id: str,
+    scope_key: str,
+    offset: int,
+    anchor_created_at: datetime,
+    anchor_post_id: str,
+) -> str | None:
+    """Encode an HMAC-signed viewer/scope-bound keyset continuation cursor.
+
+    Survives 5-minute Redis session TTL expiry on deep scroll (page 11+, 500+ posts)
+    without re-ranking or falling back to SQL OFFSET.
+    """
+    if offset < 0 or offset > _MAX_CONTINUATION_OFFSET or not anchor_post_id:
+        return None
+    secret = _resolve_token_secret()
+    ts_us = _datetime_to_epoch_us(anchor_created_at)
+    # Encode post_id in urlsafe base64 so arbitrary ID characters (e.g. '.', '-') stay unambiguous.
+    pid_b64 = base64.urlsafe_b64encode(anchor_post_id.encode("utf-8")).rstrip(b"=").decode("ascii")
+    payload = f"k.{session_id}.{scope_key}.{offset}.{ts_us}.{pid_b64}".encode("ascii")
+    mac = hmac.new(
+        secret,
+        payload + b"." + user_id.encode("utf-8"),
+        hashlib.sha256,
+    ).digest()[:12]
+    raw = payload + b"." + base64.urlsafe_b64encode(mac).rstrip(b"=")
+    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+def decode_keyset_cursor(
+    cursor: str | None,
+    *,
+    user_id: str,
+    expected_scope_key: str,
+) -> tuple[str, int, datetime, str] | None:
+    """Validate and decode a signed keyset cursor -> (session_id, offset, anchor_dt, anchor_id)."""
+    if not cursor or len(cursor) > 512:
+        return None
+    try:
+        secret = _resolve_token_secret()
+        padded = cursor + "=" * (-len(cursor) % 4)
+        raw = base64.urlsafe_b64decode(padded.encode("ascii"))
+        parts = raw.split(b".")
+        if len(parts) != 7 or parts[0] != b"k":
+            return None
+        prefix_b, session_id_b, scope_b, offset_b, ts_b, pid_b, sig_b = parts
+        payload = b".".join((prefix_b, session_id_b, scope_b, offset_b, ts_b, pid_b))
+        expected_mac = hmac.new(
+            secret,
+            payload + b"." + user_id.encode("utf-8"),
+            hashlib.sha256,
+        ).digest()[:12]
+        expected_sig = base64.urlsafe_b64encode(expected_mac).rstrip(b"=")
+        if not hmac.compare_digest(sig_b, expected_sig):
+            return None
+        if scope_b.decode("ascii") != expected_scope_key:
+            return None
+        offset = int(offset_b.decode("ascii"))
+        if offset < 0 or offset > _MAX_CONTINUATION_OFFSET:
+            return None
+        ts_us = int(ts_b.decode("ascii"))
+        pid_padded = pid_b + b"=" * (-len(pid_b) % 4)
+        anchor_id = base64.urlsafe_b64decode(pid_padded).decode("utf-8")
+        if not anchor_id:
+            return None
+        return session_id_b.decode("ascii"), offset, _epoch_us_to_datetime(ts_us), anchor_id
+    except Exception:
+        return None
+
+
 def decode_cursor(
     cursor: str | None,
     *,
@@ -99,8 +187,12 @@ def decode_cursor(
     expected_scope_key: str,
 ) -> tuple[str, int] | None:
     """Validate and decode an opaque viewer-bound, scope-bound cursor."""
-    if not cursor or len(cursor) > 256:
+    if not cursor or len(cursor) > 512:
         return None
+    # Support signed keyset cursors transparently for callers needing only (session_id, offset).
+    ks = decode_keyset_cursor(cursor, user_id=user_id, expected_scope_key=expected_scope_key)
+    if ks is not None:
+        return ks[0], ks[1]
     try:
         secret = _resolve_token_secret()
         padded = cursor + "=" * (-len(cursor) % 4)
@@ -121,7 +213,7 @@ def decode_cursor(
         if scope_b.decode("ascii") != expected_scope_key:
             return None
         offset = int(offset_b.decode("ascii"))
-        if offset < 0 or offset > 5000:
+        if offset < 0 or offset > _MAX_CONTINUATION_OFFSET:
             return None
         return session_id_b.decode("ascii"), offset
     except Exception:
@@ -272,6 +364,9 @@ class _FeedSessionStore:
         *,
         allow_continuation: bool = False,
     ) -> str | None:
+        # REVIEW-11A (E01): Never generate a cursor offset that decode_cursor() would reject.
+        if next_offset < 0 or next_offset > _MAX_CONTINUATION_OFFSET:
+            return None
         if next_offset >= len(snap.ordered_post_ids) and not allow_continuation:
             return None
         return _sign_cursor(snap.session_id, snap.user_id, snap.scope_key, next_offset)

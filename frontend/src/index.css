@@ -8,6 +8,9 @@
 
 /* Short touch feedback keeps repeated feed and chat actions responsive. */
 @layer base {
+  html {
+    scrollbar-gutter: stable;
+  }
   button, a, input, textarea, select {
     -webkit-tap-highlight-color: transparent;
   }

@@ -61,12 +61,24 @@ try {
         $existing = $null
         # Preserve unrelated settings, but never preserve migration/bootstrap/local overrides.
         foreach ($key in @('DIRECT_URL','SUPER_ADMIN_INITIAL_PASSWORD','SUPER_ADMIN_EMAIL','SUPER_ADMIN_REG_NO','REDIS_URL','REDIS_KEY_PREFIX','S3_BUCKET_NAME','PYTHONPATH','PYTHONHOME')) {
-            if ($UseSitecontainers -and $key -ceq 'REDIS_URL' -and $runtime.ContainsKey('REDIS_URL') -and [string]$runtime['REDIS_URL'] -ceq 'redis://127.0.0.1:6379/0') {
-                continue
+            if ($UseSitecontainers -and $key -ceq 'REDIS_URL' -and $runtime.ContainsKey('REDIS_URL')) {
+                $existingRedisUrl = [string]$runtime['REDIS_URL']
+                if ($existingRedisUrl -ceq 'redis://127.0.0.1:6379/0' -or [string]::IsNullOrWhiteSpace($existingRedisUrl)) {
+                    if ([string]$p.uvicornWorkers -cne '2') {
+                        # REVIEW-11A (A02): Clear stale localhost REDIS_URL when transitioning 2 -> 1 worker fallback.
+                        $runtime.Remove('REDIS_URL')
+                    }
+                    continue
+                }
             }
             Assert-Condition (-not $runtime.ContainsKey($key)) "Existing forbidden setting requires separate review before deployment: $key"
         }
         foreach ($key in $runtime.Keys) {
+            if ($UseSitecontainers -and $key -ceq 'UVICORN_WORKERS') {
+                # REVIEW-11A (A02): Accept previously managed UVICORN_WORKERS values ('1' or '2') on redeploy/rollback.
+                Assert-Condition ([string]$runtime[$key] -cin @('1','2')) 'Existing UVICORN_WORKERS value is unsupported and requires manual review.'
+                continue
+            }
             Assert-Condition ($key -notmatch '(?i)DEBUG|DEMO|MIGRAT|INIT_DB|CREATE_TABLE|RUN_MIGRATIONS|WEBSITE_RUN_FROM_PACKAGE' -and ($key -notmatch '^(UVICORN_|WEB_CONCURRENCY$)' -or $key -in @('UVICORN_LIMIT_CONCURRENCY','UVICORN_BACKLOG'))) 'Existing startup/development override requires manual review.'
         }
     }

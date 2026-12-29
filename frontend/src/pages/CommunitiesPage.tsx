@@ -938,7 +938,7 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
                   if (tab === 'chats') setShowExplore(false);
                 }}
                 className={cn(
-                  'relative z-10 inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs sm:text-[13px] font-semibold transition-colors cursor-pointer',
+                  'relative inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs sm:text-[13px] font-semibold cursor-pointer',
                   active ? 'text-white' : 'text-[#52525B] hover:text-[#18181B]'
                 )}
               >
@@ -950,14 +950,14 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
                         ? { duration: 0 }
                         : { type: 'spring', stiffness: 460, damping: 34 }
                     }
-                    className="absolute inset-0 -z-10 rounded-full bg-[#3F4E42]"
+                    className="absolute inset-0 z-0 rounded-full bg-[#3F4E42]"
                   />
                 )}
-                <span>{tab === 'communities' ? 'Communities' : 'Chats'}</span>
+                <span className="relative z-10">{tab === 'communities' ? 'Communities' : 'Chats'}</span>
                 {tab === 'chats' && totalUnread > 0 && (
                   <span
                     className={cn(
-                      'rounded-full px-1.5 py-0.5 text-[10px] font-bold leading-none',
+                      'relative z-10 rounded-full px-1.5 py-0.5 text-[10px] font-bold leading-none',
                       active
                         ? 'bg-white/20 text-white'
                         : 'bg-[#3F4E42] text-white'

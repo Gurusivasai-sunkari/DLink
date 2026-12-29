@@ -126,8 +126,19 @@ function Test-LocalConfiguration([string]$ParametersPath, [string]$SettingsPath,
     $inventory = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'configuration-inventory.json') -Raw | ConvertFrom-Json
     $allowed = @($inventory | Where-Object { $_.category -notin @('B','F','G') } | ForEach-Object { $_.name }) + @('UVICORN_LIMIT_CONCURRENCY','UVICORN_BACKLOG')
     $allowed = @($allowed | Where-Object { $_ -notin @('SUPER_ADMIN_REG_NO','SUPER_ADMIN_EMAIL','S3_BUCKET_NAME','FRONTEND_URL','REDIS_KEY_PREFIX','REDIS_CONNECT_TIMEOUT_SECONDS','REDIS_OPERATION_TIMEOUT_SECONDS') })
+    # REVIEW-11A (A01): Permit REDIS_URL exclusively for the two-worker localhost sidecar topology.
+    # Its exact value 'redis://127.0.0.1:6379/0' is strictly enforced by $fixed above.
+    if ($UseSitecontainers -and [string]$p.uvicornWorkers -ceq '2') {
+        $allowed += 'REDIS_URL'
+    }
     foreach ($key in $s.Keys) {
         Assert-Condition ($key -cin $allowed) 'Unknown or forbidden runtime setting name.'
+        # REVIEW-11A (A01): REDIS_URL='redis://127.0.0.1:6379/0' is strictly enforced by $fixed above;
+        # exempt it from Test-Placeholder's loopback check so valid localhost sidecar configs pass.
+        if ($UseSitecontainers -and [string]$p.uvicornWorkers -ceq '2' -and $key -ceq 'REDIS_URL') {
+            Assert-Condition ($s[$key] -is [string] -and $s[$key] -ceq 'redis://127.0.0.1:6379/0') "Missing or placeholder runtime setting: $key"
+            continue
+        }
         Assert-Condition ($s[$key] -is [string] -and -not (Test-Placeholder $s[$key])) "Missing or placeholder runtime setting: $key"
     }
     foreach ($key in @('MEDIA_MAX_DAILY_UPLOADS','MEDIA_MAX_USER_BYTES','AUTH_REVALIDATE_INTERVAL_SECONDS')) {

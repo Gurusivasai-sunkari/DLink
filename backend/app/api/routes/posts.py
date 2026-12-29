@@ -12,7 +12,7 @@ from fastapi.responses import JSONResponse, Response
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field, field_validator, model_validator, model_validator
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy import String, and_, case, func, literal, select, union_all
+from sqlalchemy import String, and_, case, func, literal, or_, select, union_all
 from sqlalchemy.orm import Session, defer, joinedload, load_only, selectinload
 
 from app.core.config import get_settings
@@ -101,6 +101,8 @@ from app.services.saved_posts import (
 )
 from app.services.feed_session import (
     decode_cursor,
+    decode_keyset_cursor,
+    encode_keyset_cursor,
     feed_session_store,
     make_scope_key,
 )
@@ -1260,6 +1262,12 @@ def list_posts(
             compact=compact,
         )
     finally:
+        # REVIEW-11A (B01): Guarantee any fallback heavy-feed permit acquired on expired/invalid
+        # cursor is released exactly once on every exit path, exception, or early return.
+        fb = getattr(request.state, "_fallback_feed_permit", None)
+        if fb is not None:
+            fb.release()
+            request.state._fallback_feed_permit = None
         if heavy_feed and lease is not None:
             lease.finish()
 
@@ -1378,36 +1386,98 @@ def _list_posts_inner(
         resumed_snap = None
         resumed_offset = start
         cursor_expired_fallback = False
+        keyset_anchor: tuple[str, int, Any, str] | None = None
         if cursor:
-            decoded = decode_cursor(cursor, user_id=auth.user_id, expected_scope_key=scope_key)
-            if decoded is not None:
-                sid, cur_offset = decoded
+            ks_decoded = decode_keyset_cursor(cursor, user_id=auth.user_id, expected_scope_key=scope_key)
+            if ks_decoded is not None:
+                ks_sid, ks_offset, ks_dt, ks_id = ks_decoded
+                keyset_anchor = ks_decoded
+                resumed_offset = ks_offset
                 resumed_snap = feed_session_store.get(
-                    db, session_id=sid, user_id=auth.user_id, scope_key=scope_key
+                    db, session_id=ks_sid, user_id=auth.user_id, scope_key=scope_key
                 )
-                if resumed_snap is not None:
-                    resumed_offset = cur_offset
+                # Note: Even if Redis TTL expired (resumed_snap is None), a valid HMAC-signed
+                # keyset cursor lets us continue cleanly without re-ranking or needing a heavy permit!
+            else:
+                decoded = decode_cursor(cursor, user_id=auth.user_id, expected_scope_key=scope_key)
+                if decoded is not None:
+                    sid, cur_offset = decoded
+                    resumed_snap = feed_session_store.get(
+                        db, session_id=sid, user_id=auth.user_id, scope_key=scope_key
+                    )
+                    if resumed_snap is not None:
+                        resumed_offset = cur_offset
+                    else:
+                        cursor_expired_fallback = True
                 else:
                     cursor_expired_fallback = True
-            else:
-                cursor_expired_fallback = True
 
-        # P08: HeavyFeedAdmissionMiddleware bypasses admission when a cursor query param
-        # is present. If that cursor is expired/invalid/lost across workers, acquire a
-        # bounded heavy-feed permit before running a full ranking fallback (or return 409).
-        fallback_gate = None
-        fallback_gate_acquired = False
+        # P08 / REVIEW-11A (B01): HeavyFeedAdmissionMiddleware bypasses admission when a cursor
+        # query param is present. If that cursor is expired/invalid/lost across workers, acquire a
+        # bounded heavy-feed permit with structured single-release ownership tied to request.state.
+        class _FallbackPermit:
+            __slots__ = ("_gate", "_released")
+
+            def __init__(self, gate):
+                self._gate = gate
+                self._released = False
+
+            def release(self):
+                if not self._released:
+                    self._released = True
+                    self._gate.release()
+
+        fallback_permit: _FallbackPermit | None = None
         if cursor_expired_fallback:
-            fallback_gate = _HEAVY_FEED_SEMAPHORE
-            if not fallback_gate.acquire(blocking=False):
+            if not _HEAVY_FEED_SEMAPHORE.acquire(blocking=False):
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
                     detail="Feed session expired. Please refresh.",
                 )
-            fallback_gate_acquired = True
+            fallback_permit = _FallbackPermit(_HEAVY_FEED_SEMAPHORE)
+            request.state._fallback_feed_permit = fallback_permit
 
+        keyset_handled = False
         try:
-            if resumed_snap is not None:
+            if keyset_anchor is not None:
+                # REVIEW-11B.1 Item 05/06: O(1) keyset continuation (createdAt DESC, id DESC)
+                # excluding snapshot IDs when the session snapshot is still available, and
+                # surviving 5-minute Redis session TTL expiry seamlessly with zero re-ranking.
+                ks_sid, ks_offset, ks_dt, ks_id = keyset_anchor
+                ks_query = id_query.filter(
+                    or_(
+                        Post.createdAt < ks_dt,
+                        and_(Post.createdAt == ks_dt, Post.id < ks_id),
+                    )
+                )
+                if resumed_snap is not None and resumed_snap.ordered_post_ids:
+                    ks_query = ks_query.filter(~Post.id.in_(resumed_snap.ordered_post_ids))
+                extra_rows = (
+                    ks_query.with_entities(Post.id, Post.createdAt)
+                    .order_by(Post.createdAt.desc(), Post.id.desc())
+                    .limit(limit + 1)
+                    .all()
+                )
+                has_more_out = len(extra_rows) > limit
+                page_pairs = extra_rows[:limit]
+                page_ids = [r[0] for r in page_pairs]
+                highlights_out = []
+                feed_session_id_out = ks_sid
+                if has_more_out and page_pairs:
+                    last_id, last_dt = page_pairs[-1]
+                    cand_cursor = encode_keyset_cursor(
+                        session_id=ks_sid,
+                        user_id=auth.user_id,
+                        scope_key=scope_key,
+                        offset=ks_offset + len(page_ids),
+                        anchor_created_at=last_dt,
+                        anchor_post_id=last_id,
+                    )
+                    next_cursor_out = cand_cursor if cand_cursor != cursor else None
+                else:
+                    next_cursor_out = None
+                keyset_handled = True
+            elif resumed_snap is not None:
                 if resumed_offset < len(resumed_snap.ordered_post_ids):
                     page_ids = list(resumed_snap.ordered_post_ids[resumed_offset : resumed_offset + limit])
                     highlights_out = []
@@ -1430,47 +1500,46 @@ def _list_posts_inner(
                                 resumed_snap, next_off, allow_continuation=True
                             )
                 else:
-                    # Beyond the ranked 200-ID snapshot: fall back cleanly to chronological SQL
-                    # continuation excluding already-shown snapshot IDs so there are zero duplicates.
-                    extra_offset = resumed_offset - len(resumed_snap.ordered_post_ids)
-                    extra_rows = [
-                        row[0]
-                        for row in id_query.filter(~Post.id.in_(resumed_snap.ordered_post_ids))
+                    # Beyond the ranked 200-ID snapshot: first page after snapshot excludes
+                    # all snapshot IDs and transitions immediately to a signed keyset cursor
+                    # anchored on the last post returned (zero deep SQL OFFSET going forward).
+                    extra_offset = max(0, resumed_offset - len(resumed_snap.ordered_post_ids))
+                    extra_q = (
+                        id_query.filter(~Post.id.in_(resumed_snap.ordered_post_ids))
+                        .with_entities(Post.id, Post.createdAt)
                         .order_by(Post.createdAt.desc(), Post.id.desc())
-                        .offset(extra_offset)
-                        .limit(limit + 1)
-                        .all()
-                    ]
+                    )
+                    if extra_offset > 0:
+                        extra_q = extra_q.offset(extra_offset)
+                    extra_rows = extra_q.limit(limit + 1).all()
                     has_more_out = len(extra_rows) > limit
-                    page_ids = extra_rows[:limit]
+                    page_pairs = extra_rows[:limit]
+                    page_ids = [r[0] for r in page_pairs]
                     highlights_out = []
                     feed_session_id_out = resumed_snap.session_id
-                    next_cursor_out = (
-                        feed_session_store.next_cursor(
-                            resumed_snap,
-                            resumed_offset + len(page_ids),
-                            allow_continuation=True,
+                    if has_more_out and page_pairs:
+                        last_id, last_dt = page_pairs[-1]
+                        cand_cursor = encode_keyset_cursor(
+                            session_id=resumed_snap.session_id,
+                            user_id=auth.user_id,
+                            scope_key=scope_key,
+                            offset=resumed_offset + len(page_ids),
+                            anchor_created_at=last_dt,
+                            anchor_post_id=last_id,
                         )
-                        if has_more_out and page_ids
-                        else None
-                    )
+                        next_cursor_out = cand_cursor if cand_cursor != cursor else None
+                    else:
+                        next_cursor_out = None
         finally:
             # Release fallback permit only if we are NOT about to execute ranking below.
-            if fallback_gate_acquired and resumed_snap is not None:
-                fallback_gate.release()
-                fallback_gate_acquired = False
+            if fallback_permit is not None and (resumed_snap is not None or keyset_handled):
+                fallback_permit.release()
+                request.state._fallback_feed_permit = None
+                fallback_permit = None
 
-        if resumed_snap is None:
-            # Release fallback_gate cleanly after ranking completes or raises.
-            try:
-                is_global_for_you = not communityId and not category and not tag_slug
-                use_shared_pool = is_global_for_you and get_settings().environment != "test"
-            except Exception:
-                if fallback_gate_acquired and fallback_gate is not None:
-                    fallback_gate.release()
-                    fallback_gate_acquired = False
-                raise
+        if resumed_snap is None and not keyset_handled:
             is_global_for_you = not communityId and not category and not tag_slug
+            use_shared_pool = is_global_for_you and get_settings().environment != "test"
 
             def _load_global_pool():
                 raw_cands = (
@@ -2103,7 +2172,7 @@ def _list_posts_inner(
 
         # Separate post pagination from widget highlights so page 1 returns a full
         # page of ranked posts and subsequent pages never skip or duplicate posts.
-        if resumed_snap is None:
+        if resumed_snap is None and not keyset_handled:
             if fast_rank_data is not None:
                 fcands, frmap, fcmap, fbmap = fast_rank_data
                 ordered_ids = diversify_fast_candidates(
@@ -2120,6 +2189,13 @@ def _list_posts_inner(
                 scope_key=scope_key,
                 ordered_post_ids=ordered_ids,
             )
+            if cursor_expired_fallback and start >= len(snap.ordered_post_ids):
+                # REVIEW-11B.1 Item 06: Never silently slice past a fresh 200-ID ranked snapshot
+                # and return an incorrect empty final page when a legacy deep cursor expires.
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Feed session expired. Please refresh.",
+                )
             page_ids = list(snap.ordered_post_ids[start : start + limit])
             feed_session_id_out = snap.session_id
             next_off = start + len(page_ids)
@@ -2146,9 +2222,10 @@ def _list_posts_inner(
                     if it.payload is not None
                 ]
 
-        if fallback_gate_acquired and fallback_gate is not None:
-            fallback_gate.release()
-            fallback_gate_acquired = False
+        if fallback_permit is not None:
+            fallback_permit.release()
+            request.state._fallback_feed_permit = None
+            fallback_permit = None
 
     if not page_ids and not highlights_out:
         empty_payload: dict[str, Any] = {"posts": [], "highlights": [], "page": page, "limit": limit}

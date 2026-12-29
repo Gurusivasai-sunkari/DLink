@@ -32,6 +32,7 @@ import { FullscreenImageViewer } from './components/media/FullscreenImageViewer'
 import { imageViewer } from './components/media/imageViewerState';
 import { normalizeSearchQuery } from './services/remoteSearch';
 import { createInFlightReads, createRecoveryCycle, isCancelledRead } from './services/inFlightReads';
+import { planReconnectRecovery } from './services/realtimeRecoveryPolicy';
 import {
   claimFeedPage, emptyFeedBoundary, feedBoundary, feedKey, feedReadArgs, flushPendingFeedPosts,
   matchesFeedScope, mergeChatHistory, mergeRecoveryRecords,
@@ -1042,8 +1043,12 @@ function SessionApp({ initialNotice, resetView }: {
           void ensureSectionData(activeSectionRef.current, activeRole);
         }
 
-        // F02: Staff portals (Admin & Super Admin) do not render the student Home feed.
-        if (activeRole === 'super_admin' || activeRole === 'admin') {
+        // F02 (REVIEW-11B): Super Admin never renders the student Home feed.
+        // Ordinary Admin may access Home, so skip Home feed only when viewing the Admin portal.
+        if (
+          activeRole === 'super_admin' ||
+          (activeRole === 'admin' && activeSectionRef.current === 'admin')
+        ) {
           if (preloadedPostsPromise) void preloadedPostsPromise.catch(() => undefined);
           return;
         }
@@ -1625,48 +1630,95 @@ function SessionApp({ initialNotice, resetView }: {
         if (ownsSocket() && err instanceof ApiError && err.status === 403) {
           endSession('home', 'Your access changed. Sign in again.', 'warning');
         }
+      }).finally(() => {
+        // REVIEW-11B (RT03): Always reset the in-flight auth verification latch
+        // so future reconnects and revalidations are never permanently suppressed.
+        checkingSocketAuth = false;
       });
     };
     disposeRecoveryRef.current?.();
     let connectedLast = false;
+    let deferredRecovery = false;
     const recovery = createRecoveryCycle(async (boundary) => {
       if (!ownsSocket() || !hasBackendAuth()) return;
+      const plan = planReconnectRecovery({
+        role: roleRef.current,
+        activeSection: activeSectionRef.current,
+        activeChatId: activeChatIdRef.current,
+        isHidden: typeof document !== 'undefined' && document.hidden,
+        funZoneLoaded: sectionLoadStateRef.current.funZone === 'loaded',
+        studyHubLoaded: sectionLoadStateRef.current.study === 'loaded',
+      });
+      if (plan.deferred) {
+        deferredRecovery = true;
+        return;
+      }
+      deferredRecovery = false;
       const generation = feedRequestSeqRef.current;
       const feed = feedSelectionRef.current;
       const activeCid = activeChatIdRef.current;
       const inboxAtStart = new Map(collectionsRef.current.notifications.map((item) => [item.id, item]));
       const rosterAtStart = new Map(collectionsRef.current.communities.map((item) => [item.id, item]));
-      const reads = [
-        apiClient.getNotifications({ after: boundary }).then((res) => {
-          if (ownsSocket() && isMountedRef.current) {
-            setNotifications((prev) => !ownsSocket() ? prev
-              : mergeRecoveryRecords(prev, res.notifications.map(mapBackendNotification), inboxAtStart));
-            setNotificationsStatus('ready');
-          }
-        }),
-        apiClient.listCommunities(undefined, { after: boundary }).then((res) => {
-          if (ownsSocket() && isMountedRef.current) {
-            const live = new Map(collectionsRef.current.communities.map((item) => [item.id, item]));
-            const roster = res.communities.map(mapBackendCommunity).map((item) => {
-              const before = rosterAtStart.get(item.id);
-              const current = live.get(item.id);
-              // Preserve a server-confirmed join that finished after this read started.
-              return current?.isJoined && !before?.isJoined ? { ...item, isJoined: true, membershipStatus: current.membershipStatus } : item;
-            });
-            reconcileCommunities(roster);
-          }
-        }),
-        readFeedHead(feed, generation, currentUserIdRef.current, { recoveryAfter: boundary }),
-        ...(activeCid ? [loadCommunityMessages(activeCid, boundary)] : []),
-        ...(sectionLoadStateRef.current.funZone === 'loaded' ? [loadFunZoneContent(boundary)] : []),
-      ];
+      const reads: Promise<unknown>[] = [];
+      if (plan.notifications) {
+        reads.push(
+          apiClient.getNotifications({ after: boundary }).then((res) => {
+            if (ownsSocket() && isMountedRef.current) {
+              setNotifications((prev) => !ownsSocket() ? prev
+                : mergeRecoveryRecords(prev, res.notifications.map(mapBackendNotification), inboxAtStart));
+              setNotificationsStatus('ready');
+            }
+          }),
+        );
+      }
+      if (plan.communities) {
+        reads.push(
+          apiClient.listCommunities(undefined, { after: boundary }).then((res) => {
+            if (ownsSocket() && isMountedRef.current) {
+              const live = new Map(collectionsRef.current.communities.map((item) => [item.id, item]));
+              const roster = res.communities.map(mapBackendCommunity).map((item) => {
+                const before = rosterAtStart.get(item.id);
+                const current = live.get(item.id);
+                // Preserve a server-confirmed join that finished after this read started.
+                return current?.isJoined && !before?.isJoined ? { ...item, isJoined: true, membershipStatus: current.membershipStatus } : item;
+              });
+              reconcileCommunities(roster);
+            }
+          }),
+        );
+      }
+      if (plan.feedHead) {
+        reads.push(readFeedHead(feed, generation, currentUserIdRef.current, { recoveryAfter: boundary }));
+      }
+      if (plan.activeChat && activeCid) {
+        reads.push(loadCommunityMessages(activeCid, boundary));
+      }
+      if (plan.funZone) {
+        reads.push(loadFunZoneContent(boundary));
+      }
+      if (plan.saved) {
+        const savedRead = savedCollection.reconnect();
+        if (savedRead) reads.push(savedRead);
+      }
       await Promise.allSettled(reads);
     }, (work) => {
       const timer = window.setTimeout(work, 200 + Math.floor(Math.random() * 1400));
       return () => window.clearTimeout(timer);
     });
+    const handleVisibilityRecovery = () => {
+      if (typeof document !== 'undefined' && !document.hidden && deferredRecovery && ownsSocket()) {
+        deferredRecovery = false;
+        recovery.reconnect();
+      }
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityRecovery);
+    }
     disposeRecoveryRef.current = () => {
       connectionLive = false;
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityRecovery);
+      }
       recovery.dispose();
     };
     hasSocketConnectedRef.current = false;
@@ -1694,7 +1746,7 @@ function SessionApp({ initialNotice, resetView }: {
         connectedLast = connected;
         if (!connected) return;
         setRealtimeError(null);
-        if (hasSocketConnectedRef.current) { recovery.reconnect(); void savedCollection.reconnect(); }
+        if (hasSocketConnectedRef.current) { recovery.reconnect(); }
         hasSocketConnectedRef.current = true;
       },
       onRoomDenied: invalidateCommunity,
@@ -1873,6 +1925,18 @@ function SessionApp({ initialNotice, resetView }: {
     const ownsResult = ownFeedRequest(feedRequestSeqRef, nextGeneration);
     const cached = feedCacheRef.current.get(key);
     const cachedPosts = cached?.posts.filter(canRetainPost) ?? [];
+    const seededPosts = cachedPosts.length > 0
+      ? cachedPosts
+      : renderedFeedRef.current.posts.filter((post) => {
+          if (!canRetainPost(post) || post.category === 'question') return false;
+          if (filter === 'opinions' && post.category !== 'opinion') return false;
+          if (filter === 'confessions' && post.category !== 'confession') return false;
+          if (tag) {
+            const target = tag.replace(/^#/, '').toLowerCase();
+            if (!post.tags.some((t) => t.replace(/^#/, '').toLowerCase() === target)) return false;
+          }
+          return true;
+        });
     feedBoundaryRef.current = cached?.boundary ?? emptyFeedBoundary;
     feedCursorRef.current = cached?.cursor ?? null;
     pageReadRef.current = null;
@@ -1885,10 +1949,10 @@ function SessionApp({ initialNotice, resetView }: {
       setLoadingMorePosts(false);
       setBackendLoading(false);
       setBackendError(null);
-      setPosts(cachedPosts);
+      setPosts(seededPosts);
       setHomeHighlights(cached?.highlights ?? []);
       setHasMorePosts(feedBoundaryRef.current.hasMore);
-      setFeedLoading(!cached);
+      setFeedLoading(!cached && seededPosts.length === 0);
     });
     const done = loadingProgress.start();
     try {
@@ -3360,7 +3424,7 @@ function SessionApp({ initialNotice, resetView }: {
     !(activeSection === 'communities' && activeCommunityChatId);
   useNavigationScroll(scrollEnabled ? JSON.stringify([
     activeSection,
-    activeSection === 'home' ? [feedFilter, activeTagFilter] : null,
+    activeSection === 'home' ? activeTagFilter : null,
     activeSection === 'post-detail' ? activePostId : null,
     activeSection === 'profile' ? viewingStudent?.id ?? user.id : null,
     activeSection === 'communities' ? [communitiesSegment, activeCommunityDetailId] : null,

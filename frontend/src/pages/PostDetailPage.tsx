@@ -255,7 +255,7 @@ export const PostDetailPage: React.FC<PostDetailPageProps> = ({
     const newItems: PendingAttachmentItem[] = files.map((file) => ({
       localId: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       file,
-      previewUrl: file.type.startsWith('image/') ? registerPreview(file) : '',
+      previewUrl: (file.type.startsWith('image/') || /\.(heic|heif|jpe?g|png|webp)$/i.test(file.name)) ? registerPreview(file) : '',
       status: 'compressing',
       progress: 0,
     }));

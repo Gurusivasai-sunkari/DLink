@@ -97,17 +97,36 @@ _POOL_FRESH_TTL_BASE = 10.0
 _POOL_JITTER_RANGE = 1.5
 _POOL_SWR_GRACE_SECONDS = 15.0
 _POOL_DELTA_TTL_SECONDS = 60
+_POOL_DELTA_MAX_SPAN = 8
+_POOL_DELTA_MARKER_FIELD = "_m"
+_POOL_WAITER_TIMEOUT_SECONDS = 3.0
+_pool_timeout_fallback_sem = threading.BoundedSemaphore(2)
 _pool_sf_lock = threading.Lock()
 # bind_key -> (fresh_until, swr_until, generation, value)
 _pool_entries: dict[str, tuple[float, float, int, Any]] = {}
 _pool_local_gens: dict[str, int] = {}
 _pool_snap_gens: dict[str, int] = {}
-# bind_key -> {generation -> {(kind, post_id): delta}}
+_pool_local_mut_seq: dict[str, int] = {}
+# bind_key -> {field: delta}
 _pool_local_deltas: dict[str, dict[str, int]] = {}
 _pool_delta_gens: dict[str, int] = {}
 _pool_refreshing: set[str] = set()
+_pool_refresh_owners: dict[str, str] = {}
 _pool_refresh_events: dict[str, threading.Event] = {}
-_pool_stats: dict[str, int] = {"hits": 0, "swrServed": 0, "misses": 0, "regenerations": 0, "deltasApplied": 0}
+_pool_stats: dict[str, int] = {
+    "hits": 0,
+    "swrServed": 0,
+    "misses": 0,
+    "regenerations": 0,
+    "deltasApplied": 0,
+    "deltaFallbacks": 0,
+    "raceSkippedPublish": 0,
+    "waiterTimeouts": 0,
+    "waiterOwnerTakeovers": 0,
+    "lastDeltaRedisCommands": 0,
+    "lastDeltaRoundTrips": 0,
+    "lastDeltaPayloadBytes": 0,
+}
 
 
 def _get_redis_safe():
@@ -136,6 +155,11 @@ def _redis_snap_key(bkey: str) -> str:
     return f"{_redis_prefix()}:fys:{bkey}"
 
 
+def _redis_mut_seq_key(bkey: str) -> str:
+    """Monotonic engagement mutation counter used to detect SQL snapshot vs delta races."""
+    return f"{_redis_prefix()}:fym:{bkey}"
+
+
 def _redis_delta_key(bkey: str, gen: int) -> str:
     return f"{_redis_prefix()}:fyd:{bkey}:{gen}"
 
@@ -155,6 +179,41 @@ def _read_remote_gen(bkey: str) -> int | None:
         return None
 
 
+def _read_mut_seq(bkey: str, rc=None) -> tuple[int, int | None]:
+    """Return (local_mut_seq, remote_mut_seq_or_None)."""
+    with _pool_sf_lock:
+        local_seq = _pool_local_mut_seq.get(bkey, 0)
+    if rc is None:
+        rc = _get_redis_safe()
+    if rc is None:
+        return local_seq, None
+    try:
+        raw = rc.get(_redis_mut_seq_key(bkey))
+        return local_seq, (int(raw) if raw is not None else 0)
+    except Exception:
+        return local_seq, -1
+
+
+def _claim_local_owner_locked(bkey: str) -> str:
+    import uuid as _uuid
+    owner_token = _uuid.uuid4().hex
+    _pool_refreshing.add(bkey)
+    _pool_refresh_owners[bkey] = owner_token
+    _pool_refresh_events[bkey] = threading.Event()
+    return owner_token
+
+
+def _release_local_owner(bkey: str, owner_token: str) -> None:
+    """Release single-flight ownership ONLY if caller still owns it, always waking waiters."""
+    with _pool_sf_lock:
+        if _pool_refresh_owners.get(bkey) == owner_token:
+            _pool_refresh_owners.pop(bkey, None)
+            _pool_refreshing.discard(bkey)
+            ev = _pool_refresh_events.pop(bkey, None)
+            if ev is not None:
+                ev.set()
+
+
 _REDIS_LOCK_RELEASE_LUA = (
     "if redis.call('get', KEYS[1]) == ARGV[1] then "
     "return redis.call('del', KEYS[1]) else return 0 end"
@@ -162,19 +221,16 @@ _REDIS_LOCK_RELEASE_LUA = (
 
 
 def _release_redis_lock(rc, lock_key: str, lock_token: str) -> None:
-    """Release a Redis lock ONLY if we still own it (prevents deleting another worker's lock)."""
+    """Release a Redis lock atomically via Lua compare-and-delete ONLY (REVIEW-11A D02).
+
+    If Lua evaluation fails on a real Redis client, do NOT fall back to a non-atomic
+    GET+DELETE (which could delete a newer owner's lock); allow the bounded lease TTL
+    to expire safely instead.
+    """
     try:
         rc.eval(_REDIS_LOCK_RELEASE_LUA, 1, lock_key, lock_token)
     except Exception:
-        # Fallback for minimal mock/fake clients without Lua eval support.
-        try:
-            current = rc.get(lock_key)
-            if isinstance(current, bytes):
-                current = current.decode("utf-8", errors="ignore")
-            if current == lock_token:
-                rc.delete(lock_key)
-        except Exception:
-            pass
+        pass
 
 
 def _bump_gen(bkey: str | None = None) -> None:
@@ -294,7 +350,9 @@ def record_pool_engagement_delta(
     with _pool_sf_lock:
         entry = _pool_entries.get(bkey)
         gen = entry[2] if entry is not None else _pool_local_gens.get(bkey, 0)
-        # Record against the active snapshot epoch so deltas align with _read_deltas_for_gen.
+        # Advance monotonic mutation sequence so any in-flight SQL loader detects
+        # this mutation and avoids double-counting or losing it (REVIEW-11B.1 Item 03).
+        _pool_local_mut_seq[bkey] = _pool_local_mut_seq.get(bkey, 0) + 1
         snap_gen = _pool_snap_gens.get(bkey, gen)
         bucket = _pool_local_deltas.setdefault(bkey, {})
         if _pool_delta_gens.get(bkey) != snap_gen:
@@ -311,30 +369,105 @@ def record_pool_engagement_delta(
             raw_snap = rc.get(_redis_snap_key(bkey))
             eff_gen = int(raw_snap) if raw_snap is not None else snap_gen
             dkey = _redis_delta_key(bkey, eff_gen)
-            rc.hincrby(dkey, field, int(delta))
-            rc.expire(dkey, _POOL_DELTA_TTL_SECONDS)
+            mkey = _redis_mut_seq_key(bkey)
+            if hasattr(rc, "pipeline"):
+                pipe = rc.pipeline(transaction=False)
+                pipe.incr(mkey)
+                pipe.hincrby(dkey, field, int(delta))
+                pipe.hset(dkey, _POOL_DELTA_MARKER_FIELD, "1")
+                pipe.expire(dkey, _POOL_DELTA_TTL_SECONDS)
+                pipe.execute()
+            else:
+                rc.incr(mkey)
+                rc.hincrby(dkey, field, int(delta))
+                if hasattr(rc, "hset"):
+                    rc.hset(dkey, _POOL_DELTA_MARKER_FIELD, "1")
+                rc.expire(dkey, _POOL_DELTA_TTL_SECONDS)
         except Exception:
             pass
 
 
-def _read_deltas_for_gen(bkey: str, gen: int) -> dict[str, int]:
+def _read_deltas_for_gen(bkey: str, gen: int) -> dict[str, int] | None:
+    """Read cumulative engagement deltas from snapshot epoch ``gen`` through the
+    current shared Redis snapshot epoch using a single bounded pipeline.
+
+    Returns ``None`` when exact reconstruction CANNOT be guaranteed:
+    - Redis restart / epoch regression (``latest_gen < gen``)
+    - Span exceeds ``_POOL_DELTA_MAX_SPAN`` (8 epochs)
+    - Missing / expired intermediate delta bucket when ``latest_gen > gen``
+    - Redis command failure or timeout
+    - Local fallback when local delta history no longer matches ``gen``
+
+    Callers MUST drop the cached entry and perform bounded authoritative fallback
+    whenever ``None`` is returned (never silently discard deltas).
+    """
     merged: dict[str, int] = {}
     rc = _get_redis_safe()
     if rc is not None:
+        cmds = 0
+        rts = 0
+        payload_bytes = 0
         try:
-            raw_map = rc.hgetall(_redis_delta_key(bkey, gen))
-            if raw_map:
+            raw_snap = rc.get(_redis_snap_key(bkey))
+            cmds += 1
+            rts += 1
+            if raw_snap is None:
+                if gen > 0:
+                    return None
+                latest_gen = gen
+            else:
+                latest_gen = int(raw_snap)
+            if latest_gen < gen:
+                # Redis restart or epoch reset — cannot trust deltas against old snapshot.
+                return None
+            if (latest_gen - gen) > _POOL_DELTA_MAX_SPAN:
+                # Exceeded bounded span — never silently discard intermediate deltas.
+                return None
+            gen_range = range(gen, latest_gen + 1)
+            if hasattr(rc, "pipeline"):
+                pipe = rc.pipeline(transaction=False)
+                for g in gen_range:
+                    pipe.hgetall(_redis_delta_key(bkey, g))
+                    cmds += 1
+                raw_maps = pipe.execute()
+                rts += 1
+            else:
+                raw_maps = []
+                for g in gen_range:
+                    raw_maps.append(rc.hgetall(_redis_delta_key(bkey, g)))
+                    cmds += 1
+                    rts += 1
+            for g, raw_map in zip(gen_range, raw_maps):
+                if not raw_map:
+                    # When epochs have advanced past `gen`, every bucket in [gen..latest_gen]
+                    # must exist (at minimum with the `_m` marker) to prove nothing expired.
+                    if latest_gen > gen:
+                        return None
+                    continue
                 for k, v in raw_map.items():
                     ks = k.decode("utf-8") if isinstance(k, bytes) else str(k)
-                    iv = int(v)
+                    vs = v.decode("utf-8") if isinstance(v, bytes) else str(v)
+                    payload_bytes += len(ks) + len(vs)
+                    if ks == _POOL_DELTA_MARKER_FIELD:
+                        continue
+                    iv = int(vs)
                     if iv:
-                        merged[ks] = iv
-                return merged
+                        merged[ks] = merged.get(ks, 0) + iv
+            with _pool_sf_lock:
+                _pool_stats["lastDeltaRedisCommands"] = cmds
+                _pool_stats["lastDeltaRoundTrips"] = rts
+                _pool_stats["lastDeltaPayloadBytes"] = payload_bytes
+            return {k: v for k, v in merged.items() if v}
         except Exception:
-            pass
+            return None
     with _pool_sf_lock:
-        if _pool_delta_gens.get(bkey) == gen:
-            merged.update(_pool_local_deltas.get(bkey, {}))
+        delta_gen = _pool_delta_gens.get(bkey)
+        if delta_gen is None:
+            # Untouched local epoch 0 with zero mutations recorded yet is legitimately empty.
+            return {} if gen == 0 else None
+        if delta_gen != gen:
+            return None
+        merged.update(_pool_local_deltas.get(bkey, {}))
     return merged
 
 
@@ -355,20 +488,21 @@ def get_or_load_global_for_you_pool_with_deltas(
 ) -> tuple[list[dict[str, Any]], dict[str, int], dict[str, int], dict[str, int], dict[str, int]]:
     """Return global For You candidate pool + exact engagement deltas since snapshot.
 
-    Coordinates across threads (process-local lock) and across workers (Redis
-    generation key + optional NX lock) while always degrading safely to local
-    single-flight when Redis is disabled or unavailable.
+    Coordinates across threads (process-local lock with explicit owner tokens) and
+    across workers (Redis generation key, monotonic mutation sequence check, pipelined
+    delta reads, and atomic Lua lock release) while always degrading safely to bounded
+    authoritative fallback when exact reconstruction cannot be guaranteed.
     """
     bkey = bind_cache_key(db)
     now = time.monotonic()
     remote_gen = _read_remote_gen(bkey)
     should_refresh = False
+    owner_token = ""
     stale_val: Any = None
     stale_gen = 0
     return_deltas_gen: int | None = None
     return_val: Any = None
     wait_event: threading.Event | None = None
-    stat_key: str | None = None
 
     with _pool_sf_lock:
         entry = _pool_entries.get(bkey)
@@ -379,16 +513,13 @@ def get_or_load_global_for_you_pool_with_deltas(
                 _pool_stats["hits"] += 1
                 return_val = val
                 return_deltas_gen = _pool_snap_gens.get(bkey, entry_gen)
-                stat_key = "hits"
             elif not gen_mismatch and now < swr_until:
                 if bkey in _pool_refreshing:
                     _pool_stats["swrServed"] += 1
                     return_val = val
                     return_deltas_gen = _pool_snap_gens.get(bkey, entry_gen)
-                    stat_key = "swrServed"
                 else:
-                    _pool_refreshing.add(bkey)
-                    _pool_refresh_events[bkey] = threading.Event()
+                    owner_token = _claim_local_owner_locked(bkey)
                     should_refresh = True
                     stale_val = val
                     stale_gen = _pool_snap_gens.get(bkey, entry_gen)
@@ -397,30 +528,40 @@ def get_or_load_global_for_you_pool_with_deltas(
                     stale_val = None
                     wait_event = _pool_refresh_events.get(bkey)
                 else:
-                    _pool_refreshing.add(bkey)
-                    _pool_refresh_events[bkey] = threading.Event()
+                    owner_token = _claim_local_owner_locked(bkey)
                     should_refresh = True
         else:
             if bkey in _pool_refreshing:
-                # R10-01: Bounded cold-cache single-flight — wait for the single owner.
+                # Bounded cold-cache single-flight — wait for the single owner.
                 wait_event = _pool_refresh_events.get(bkey)
                 _pool_stats["misses"] += 1
             else:
-                _pool_refreshing.add(bkey)
-                _pool_refresh_events[bkey] = threading.Event()
+                owner_token = _claim_local_owner_locked(bkey)
                 should_refresh = True
                 _pool_stats["misses"] += 1
 
     if return_val is not None:
         deltas = _read_deltas_for_gen(bkey, return_deltas_gen) if (return_deltas_gen is not None and return_deltas_gen >= 0) else {}
-        if deltas:
-            with _pool_sf_lock:
-                _pool_stats["deltasApplied"] += 1
-        return (*return_val, deltas)
+        if deltas is not None:
+            if deltas:
+                with _pool_sf_lock:
+                    _pool_stats["deltasApplied"] += 1
+            return (*return_val, deltas)
+        # Delta history cannot guarantee exactness (span > 8, missing bucket, Redis reset/error).
+        # Drop stale entry and fall through to bounded authoritative refresh.
+        with _pool_sf_lock:
+            _pool_entries.pop(bkey, None)
+            _pool_stats["deltaFallbacks"] += 1
+            if bkey in _pool_refreshing:
+                wait_event = _pool_refresh_events.get(bkey)
+                should_refresh = False
+            else:
+                owner_token = _claim_local_owner_locked(bkey)
+                should_refresh = True
 
     if not should_refresh:
-        # Cold/expired cache currently being populated by a single local owner: wait on Event (no busy poll).
-        deadline = time.monotonic() + 3.0
+        # Cold/expired cache currently being populated by a single local owner: wait on Event.
+        deadline = time.monotonic() + _POOL_WAITER_TIMEOUT_SECONDS
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -432,30 +573,49 @@ def get_or_load_global_for_you_pool_with_deltas(
             found_val = None
             found_snap_gen = 0
             next_event: threading.Event | None = None
+            cur_remote_gen = _read_remote_gen(bkey)
             with _pool_sf_lock:
                 entry = _pool_entries.get(bkey)
                 if entry is not None:
-                    _pool_stats["hits"] += 1
-                    found_val = entry[3]
-                    # Use snapshot delta epoch (fys), NOT invalidation gen (fyg).
-                    found_snap_gen = _pool_snap_gens.get(bkey, entry[2])
-                elif bkey not in _pool_refreshing:
-                    # Previous owner failed/cancelled without publishing; take over single-flight safely.
-                    _pool_refreshing.add(bkey)
-                    _pool_refresh_events[bkey] = threading.Event()
-                    should_refresh = True
-                    break
-                else:
+                    entry_gen = entry[2]
+                    local_ok = _pool_local_gens.get(bkey, entry_gen) == entry_gen
+                    remote_ok = cur_remote_gen is None or cur_remote_gen == entry_gen
+                    if local_ok and remote_ok:
+                        _pool_stats["hits"] += 1
+                        found_val = entry[3]
+                        found_snap_gen = _pool_snap_gens.get(bkey, entry_gen)
+                    else:
+                        # Waiter observed an invalidated entry — discard and keep waiting or take over.
+                        _pool_entries.pop(bkey, None)
+                if found_val is None:
+                    if bkey not in _pool_refreshing:
+                        # Previous owner failed/cancelled without publishing; take over cleanly.
+                        owner_token = _claim_local_owner_locked(bkey)
+                        _pool_stats["waiterOwnerTakeovers"] += 1
+                        should_refresh = True
+                        break
                     next_event = _pool_refresh_events.get(bkey)
             if found_val is not None:
                 deltas = _read_deltas_for_gen(bkey, found_snap_gen) if found_snap_gen >= 0 else {}
-                if deltas:
-                    with _pool_sf_lock:
-                        _pool_stats["deltasApplied"] += 1
-                return (*found_val, deltas)
+                if deltas is not None:
+                    if deltas:
+                        with _pool_sf_lock:
+                            _pool_stats["deltasApplied"] += 1
+                    return (*found_val, deltas)
+                with _pool_sf_lock:
+                    _pool_entries.pop(bkey, None)
+                    _pool_stats["deltaFallbacks"] += 1
             wait_event = next_event
         if not should_refresh:
-            return (*loader(), {})
+            with _pool_sf_lock:
+                _pool_stats["waiterTimeouts"] += 1
+            # Bound concurrent fallback loads so N timed-out waiters never storm the DB.
+            acquired = _pool_timeout_fallback_sem.acquire(timeout=0.5)
+            try:
+                return (*loader(), {})
+            finally:
+                if acquired:
+                    _pool_timeout_fallback_sem.release()
 
     rc = _get_redis_safe()
     lock_acquired = False
@@ -470,16 +630,17 @@ def get_or_load_global_for_you_pool_with_deltas(
             lock_acquired = False
             lock_token = ""
         if not lock_acquired and stale_val is not None:
-            # Another worker is actively regenerating; serve stale + deltas without DB stampede.
+            stale_deltas = _read_deltas_for_gen(bkey, stale_gen)
+            if stale_deltas is not None:
+                # Release local ownership cleanly (waking any waiters!) and serve SWR.
+                _release_local_owner(bkey, owner_token)
+                with _pool_sf_lock:
+                    _pool_stats["swrServed"] += 1
+                return (*stale_val, stale_deltas)
             with _pool_sf_lock:
-                _pool_refreshing.discard(bkey)
-                _pool_stats["swrServed"] += 1
-            return (*stale_val, _read_deltas_for_gen(bkey, stale_gen))
+                _pool_stats["deltaFallbacks"] += 1
 
     try:
-        # Read the invalidation generation (only bumped by real mutations: create/delete/archive)
-        # so routine TTL refresh on Worker 1 NEVER triggers a ping-pong invalidation on Worker 2.
-        # Advance snapshot delta epoch separately so old deltas are never double-counted.
         inval_gen = _read_remote_gen(bkey)
         if inval_gen is None:
             with _pool_sf_lock:
@@ -489,45 +650,63 @@ def get_or_load_global_for_you_pool_with_deltas(
         if rc is not None:
             try:
                 snap_gen = int(rc.incr(_redis_snap_key(bkey)))
+                dkey = _redis_delta_key(bkey, snap_gen)
+                if hasattr(rc, "hset"):
+                    rc.hset(dkey, _POOL_DELTA_MARKER_FIELD, "1")
+                if hasattr(rc, "expire"):
+                    rc.expire(dkey, _POOL_DELTA_TTL_SECONDS)
             except Exception:
                 pass
-        # Clear local delta bucket for the new snapshot epoch BEFORE loader() runs
-        # so mutations arriving during loader() accumulate cleanly against snap_gen.
+        # Capture mutation sequence BEFORE loader() runs so we can detect any
+        # concurrent reaction/comment/bookmark commit (prevents double-count AND lost mutation).
+        # Keep the previous active snapshot's local delta bucket intact during loader() so
+        # concurrent SWR waiters continue to read exact deltas without cache eviction!
         with _pool_sf_lock:
             start_local_gen = _pool_local_gens.get(bkey, 0)
-            _pool_local_deltas[bkey] = {}
-            _pool_delta_gens[bkey] = snap_gen
+        pre_local_mut, pre_remote_mut = _read_mut_seq(bkey, rc=rc)
 
         fresh_val = loader()
-        # Verify no invalidation occurred while loader() was executing so stale results are never published.
+
         post_remote_gen = _read_remote_gen(bkey)
+        post_local_mut, post_remote_mut = _read_mut_seq(bkey, rc=rc)
         ttl = _POOL_FRESH_TTL_BASE + random.uniform(-1.0, _POOL_JITTER_RANGE)
         ts = time.monotonic()
         with _pool_sf_lock:
             local_invalidated = _pool_local_gens.get(bkey, 0) != start_local_gen
             remote_invalidated = (post_remote_gen is not None and post_remote_gen != inval_gen)
-            if not local_invalidated and not remote_invalidated:
+            mutation_raced = (
+                post_local_mut != pre_local_mut
+                or pre_remote_mut == -1
+                or post_remote_mut == -1
+                or (pre_remote_mut is not None and post_remote_mut != pre_remote_mut)
+            )
+            still_owner = _pool_refresh_owners.get(bkey) == owner_token
+            if still_owner and not local_invalidated and not remote_invalidated and not mutation_raced:
                 if len(_pool_entries) >= _DEFAULT_MAX_BINDS:
                     _pool_entries.clear()
                 _pool_entries[bkey] = (ts + ttl, ts + ttl + _POOL_SWR_GRACE_SECONDS, inval_gen, fresh_val)
                 _pool_local_gens[bkey] = inval_gen
                 _pool_snap_gens[bkey] = snap_gen
+                _pool_local_deltas[bkey] = {}
+                _pool_delta_gens[bkey] = snap_gen
+            elif mutation_raced:
+                _pool_stats["raceSkippedPublish"] += 1
             _pool_stats["regenerations"] += 1
-        return (*fresh_val, _read_deltas_for_gen(bkey, snap_gen))
+        # Because fresh_val is only published when NO mutation raced with loader(),
+        # fresh_val is authoritative with empty deltas ({}) — zero double-counting!
+        return (*fresh_val, {})
     except Exception:
         if stale_val is not None:
-            with _pool_sf_lock:
-                _pool_stats["swrServed"] += 1
-            return (*stale_val, _read_deltas_for_gen(bkey, stale_gen))
+            stale_deltas = _read_deltas_for_gen(bkey, stale_gen)
+            if stale_deltas is not None:
+                with _pool_sf_lock:
+                    _pool_stats["swrServed"] += 1
+                return (*stale_val, stale_deltas)
         raise
     finally:
         if lock_acquired and rc is not None and lock_token:
             _release_redis_lock(rc, lock_key, lock_token)
-        with _pool_sf_lock:
-            _pool_refreshing.discard(bkey)
-            ev = _pool_refresh_events.pop(bkey, None)
-            if ev is not None:
-                ev.set()
+        _release_local_owner(bkey, owner_token)
 
 
 def get_or_load_global_for_you_pool(

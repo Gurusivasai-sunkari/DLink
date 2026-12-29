@@ -1,7 +1,7 @@
 import { contentPhase } from '../services/navigationState';
 import { PostRemovalItem } from '../components/PostRemovalItem';
 import type { ForYouHighlight } from '../types';
-import React, { startTransition, useEffect, useMemo, useRef, useState } from 'react';
+import React, { startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { MessageSquareText, Plus, VenetianMask } from 'lucide-react';
 import type {
@@ -19,7 +19,6 @@ import {
   spawnRomanticBurst,
 } from '../components/PostCard';
 import { HaveFunWidget } from '../components/HaveFunWidget';
-import { useSharedNavVisible } from '../layouts/AppLayout';
 import { cn } from '../utils/cn';
 
 export type FeedFilter = 'for_you' | 'latest' | 'opinions' | 'confessions';
@@ -87,6 +86,156 @@ interface HomePageProps {
   onNavigateFunZone?: (focus: 'battle' | 'qotd') => void;
 }
 
+const HomeFeedTabBar: React.FC<{
+  feedFilter: FeedFilter;
+  onSelectFilter: (filter: FeedFilter) => void;
+  prefersReducedMotion: boolean;
+}> = React.memo(({ feedFilter, onSelectFilter, prefersReducedMotion }) => {
+  const [uiFilter, setUiFilter] = useState<FeedFilter>(feedFilter);
+  const lastExternalRef = useRef<FeedFilter>(feedFilter);
+  const pendingTapRef = useRef<FeedFilter | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const btnRefs = useRef<Partial<Record<FeedFilter, HTMLButtonElement | null>>>({});
+  const [pill, setPill] = useState<{ left: number; width: number; ready: boolean; animate: boolean }>({
+    left: 0,
+    width: 0,
+    ready: false,
+    animate: false,
+  });
+
+  useEffect(() => {
+    if (pendingTapRef.current !== null) {
+      if (feedFilter === pendingTapRef.current) {
+        pendingTapRef.current = null;
+        lastExternalRef.current = feedFilter;
+      }
+      return;
+    }
+    if (feedFilter !== lastExternalRef.current) {
+      lastExternalRef.current = feedFilter;
+      setUiFilter(feedFilter);
+    }
+  }, [feedFilter]);
+
+  const measure = useCallback((target: FeedFilter, shouldAnimate: boolean) => {
+    const btn = btnRefs.current[target];
+    if (!btn) return;
+    const left = btn.offsetLeft;
+    const width = btn.offsetWidth;
+    setPill((prev) => {
+      if (prev.ready && Math.abs(prev.left - left) < 0.5 && Math.abs(prev.width - width) < 0.5) {
+        return prev;
+      }
+      return {
+        left,
+        width,
+        ready: true,
+        animate: shouldAnimate && prev.ready && !prefersReducedMotion,
+      };
+    });
+  }, [prefersReducedMotion]);
+
+  useLayoutEffect(() => {
+    measure(uiFilter, true);
+  }, [uiFilter, measure]);
+
+  useLayoutEffect(() => {
+    const listEl = listRef.current;
+    if (!listEl || typeof ResizeObserver === 'undefined') return;
+    let raf = 0;
+    const observer = new ResizeObserver(() => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => measure(uiFilter, false));
+    });
+    observer.observe(listEl);
+    return () => {
+      cancelAnimationFrame(raf);
+      observer.disconnect();
+    };
+  }, [uiFilter, measure]);
+
+  const isConfessionsActive = uiFilter === 'confessions';
+
+  return (
+    <nav
+      aria-label="Home feed filters"
+      className="sticky top-14 z-20 py-1 bg-[#F5F2EC]"
+    >
+      <div className="relative flex w-full justify-center">
+        <div
+          ref={listRef}
+          role="tablist"
+          aria-label="Home feed filters"
+          className="relative flex w-full sm:w-auto items-center justify-between gap-1 rounded-full border border-black/[0.08] bg-[#F5F3EE] p-1"
+        >
+          <span
+            aria-hidden="true"
+            style={{
+              width: `${pill.width}px`,
+              transform: `translate3d(${pill.left}px, 0, 0)`,
+              opacity: pill.ready ? 1 : 0,
+              boxShadow: isConfessionsActive
+                ? '0 8px 24px -4px rgba(255, 62, 108, 0.55)'
+                : '0 1px 2px rgba(0, 0, 0, 0.08)',
+              transition: pill.animate
+                ? 'transform 260ms cubic-bezier(0.22, 1, 0.36, 1), width 260ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 220ms ease'
+                : 'none',
+            }}
+            className="pointer-events-none absolute top-1 bottom-1 left-0 z-0 overflow-hidden rounded-full bg-[#20211F] motion-reduce:transition-none"
+          >
+            <span
+              className="absolute inset-0 rounded-full motion-reduce:transition-none"
+              style={{
+                background: 'linear-gradient(135deg, #FF3E6C 0%, #FF758F 100%)',
+                opacity: isConfessionsActive ? 1 : 0,
+                transition: prefersReducedMotion ? 'none' : 'opacity 220ms cubic-bezier(0.22, 1, 0.36, 1)',
+              }}
+            />
+          </span>
+          {FEED_FILTERS.map((tab) => {
+            const active = uiFilter === tab.id;
+            const isConfessionsTab = tab.id === 'confessions';
+            return (
+              <button
+                key={tab.id}
+                ref={(el) => {
+                  btnRefs.current[tab.id] = el;
+                }}
+                role="tab"
+                type="button"
+                aria-selected={active}
+                onClick={(e) => {
+                  if (tab.id !== uiFilter) {
+                    pendingTapRef.current = tab.id;
+                    setUiFilter(tab.id);
+                    onSelectFilter(tab.id);
+                  }
+                  if (isConfessionsTab) {
+                    spawnRomanticBurst(
+                      e,
+                      ['🌸', '🌺', '🌷', '🌹', '💮', '✨'],
+                      22
+                    );
+                    void playConfessionSound('tab');
+                  }
+                }}
+                className={cn(
+                  'relative z-10 flex-auto sm:flex-initial text-center rounded-full px-2.5 sm:px-4 py-1.5 text-[11.5px] sm:text-[13px] font-semibold cursor-pointer whitespace-nowrap',
+                  active
+                    ? 'text-white'
+                    : 'text-[#52525B] hover:text-[#18181B]'
+                )}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    </nav>
+  );
+});
+
 export const HomePage: React.FC<HomePageProps> = ({
   user,
   posts,
@@ -125,27 +274,14 @@ export const HomePage: React.FC<HomePageProps> = ({
   onNavigateFunZone,
 }) => {
   const [internalFilter, setInternalFilter] = useState<FeedFilter>(activeFilter ?? 'for_you');
-  const [uiFilter, setUiFilter] = useState<FeedFilter>(activeFilter ?? 'for_you');
   const feedFilter = activeFilter ?? internalFilter;
-  const lastActiveFilterRef = useRef<FeedFilter | undefined>(activeFilter);
-  const pendingTapRef = useRef<FeedFilter | null>(null);
-
-  useEffect(() => {
-    if (!activeFilter) return;
-    if (pendingTapRef.current !== null) {
-      if (activeFilter === pendingTapRef.current) {
-        pendingTapRef.current = null;
-        lastActiveFilterRef.current = activeFilter;
-      }
-      return;
-    }
-    if (activeFilter !== lastActiveFilterRef.current) {
-      lastActiveFilterRef.current = activeFilter;
-      setUiFilter(activeFilter);
-    }
-  }, [activeFilter]);
+  const handleSelectFilter = useCallback((next: FeedFilter) => {
+    startTransition(() => {
+      setInternalFilter(next);
+      onFilterChange?.(next);
+    });
+  }, [onFilterChange]);
   const isAdmin = isAdminRole(user.role);
-  const isNavVisible = useSharedNavVisible();
   const [fabMenuOpen, setFabMenuOpen] = useState(false);
 
   const visiblePosts = useMemo(() => {
@@ -185,7 +321,7 @@ export const HomePage: React.FC<HomePageProps> = ({
 
   const feedListContent = useMemo(() => (
     <div style={{ contain: 'layout paint' }} className="mx-2 sm:mx-0 space-y-2.5">
-      <AnimatePresence key={feedFilter} initial={false} custom={removingPostIds}>
+      <AnimatePresence initial={false} custom={removingPostIds}>
       {phase === 'error' ? (
         <div className="rounded-2xl border border-[#E2E8F0] bg-white p-8 text-center">
           <p className="text-sm font-semibold text-[#0F172A]">
@@ -205,26 +341,9 @@ export const HomePage: React.FC<HomePageProps> = ({
           )}
         </div>
       ) : phase === 'loading' ? (
-        <div className="space-y-3.5" aria-label="Loading campus feed">
-          {[1, 2].map((item) => (
-            <div
-              key={item}
-              className="animate-pulse rounded-2xl border border-[#E2E8F0] bg-white p-4"
-            >
-              <div className="flex items-center gap-3">
-                <div className="h-9 w-9 rounded-full bg-[#E2E8F0]" />
-                <div className="space-y-1.5">
-                  <div className="h-3 w-32 rounded bg-[#E2E8F0]" />
-                  <div className="h-2.5 w-20 rounded bg-[#F1F5F9]" />
-                </div>
-              </div>
-              <div className="mt-4 space-y-2">
-                <div className="h-3 w-3/4 rounded bg-[#E2E8F0]" />
-                <div className="h-3 w-full rounded bg-[#F1F5F9]" />
-                <div className="h-3 w-2/3 rounded bg-[#F1F5F9]" />
-              </div>
-            </div>
-          ))}
+        <div className="space-y-2.5" aria-label="Loading campus feed">
+          <div className="h-28 rounded-2xl border border-[#E7E3DC] bg-white shimmer" />
+          <div className="h-24 rounded-2xl border border-[#E7E3DC] bg-white shimmer" />
         </div>
       ) : phase === 'empty' ? (
         <div className="rounded-2xl border border-[#E2E8F0] bg-white p-8 text-center">
@@ -327,122 +446,63 @@ export const HomePage: React.FC<HomePageProps> = ({
   ]);
 
   return (
-    <div className="space-y-4 pb-20">
+    <div className="min-h-[100dvh] space-y-4 pb-20">
       {/* Compact Dark Sliding Pill/Bubble Toggle (4 Focused Tabs) */}
-      <nav
-        aria-label="Home feed filters"
-        className={cn(
-          'sticky top-14 z-20 py-1 will-change-transform transition-transform duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none',
-          isNavVisible ? 'translate-y-0' : '-translate-y-14'
-        )}
-      >
-        <div className="relative flex w-full justify-center" style={{ contain: 'layout paint' }}>
-          <div
-            role="tablist"
-            aria-label="Home feed filters"
-            className="relative flex w-full sm:w-auto items-center justify-between gap-1 rounded-full border border-black/[0.08] bg-[#F5F3EE] p-1 will-change-transform"
-          >
-            {FEED_FILTERS.map((tab) => {
-              const active = uiFilter === tab.id;
-              const isConfessionsTab = tab.id === 'confessions';
-              return (
-                <button
-                  key={tab.id}
-                  role="tab"
-                  type="button"
-                  aria-selected={active}
-                  onClick={(e) => {
-                    if (tab.id !== uiFilter) {
-                      pendingTapRef.current = tab.id;
-                      setUiFilter(tab.id);
-                      startTransition(() => {
-                        setInternalFilter(tab.id);
-                        onFilterChange?.(tab.id);
-                      });
-                    }
-                    if (isConfessionsTab) {
-                      spawnRomanticBurst(
-                        e,
-                        ['🌸', '🌺', '🌷', '🌹', '💮', '✨'],
-                        22
-                      );
-                      void playConfessionSound('tab');
-                    }
-                  }}
-                  className={cn(
-                    'relative z-10 flex-auto sm:flex-initial text-center rounded-full px-2.5 sm:px-4 py-1.5 text-[11.5px] sm:text-[13px] font-semibold transition-colors cursor-pointer whitespace-nowrap motion-reduce:transition-none',
-                    active
-                      ? 'text-white'
-                      : 'text-[#52525B] hover:text-[#18181B]'
-                  )}
-                >
-                  {active && (
-                    <motion.span
-                      layoutId="home-feed-segment"
-                      transition={
-                        prefersReducedMotion
-                          ? { duration: 0 }
-                          : { type: 'spring', stiffness: 460, damping: 34 }
-                      }
-                      style={
-                        isConfessionsTab
-                          ? {
-                              background:
-                                'linear-gradient(135deg, #FF3E6C 0%, #FF758F 100%)',
-                              boxShadow:
-                                '0 8px 24px -4px rgba(255, 62, 108, 0.55)',
-                            }
-                          : undefined
-                      }
-                      className={cn(
-                        'absolute inset-0 -z-10 rounded-full will-change-transform',
-                        !isConfessionsTab && 'bg-[#20211F] shadow-xs'
-                      )}
-                    />
-                  )}
-                  <span>{tab.label}</span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      </nav>
+      <HomeFeedTabBar
+        feedFilter={feedFilter}
+        onSelectFilter={handleSelectFilter}
+        prefersReducedMotion={Boolean(prefersReducedMotion)}
+      />
 
-      {feedFilter === 'for_you' && (
-        <HaveFunWidget highlights={highlights} onNavigateFunZone={onNavigateFunZone} />
-      )}
-
-      {activeTag && (
-        <div className="flex items-center justify-between gap-2 rounded-xl border border-[#E7E3DC] bg-white px-3.5 py-2 text-xs">
-          <span className="font-medium text-[#20211F]">
-            Filtered by <span className="font-bold text-[#526457]">#{activeTag}</span>
-          </span>
-          {onClearTag && (
-            <button
-              type="button"
-              onClick={onClearTag}
-              className="rounded-lg bg-[#F5F2EC] px-2.5 py-1 text-[11px] font-semibold text-[#55544E] hover:bg-[#EDE8DF]"
-            >
-              Clear filter
-            </button>
+      <AnimatePresence mode="wait" initial={false}>
+        <motion.div
+          key={feedFilter}
+          initial={prefersReducedMotion ? { opacity: 1 } : { opacity: 0, y: 12 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={prefersReducedMotion ? { opacity: 0 } : { opacity: 0 }}
+          transition={{
+            duration: prefersReducedMotion ? 0 : 0.16,
+            ease: [0.22, 1, 0.36, 1],
+          }}
+          className="space-y-4 will-change-[transform,opacity]"
+        >
+          {feedFilter === 'for_you' && (
+            <HaveFunWidget highlights={highlights} onNavigateFunZone={onNavigateFunZone} />
           )}
-        </div>
-      )}
 
-      {pendingNewPostsCount > 0 && onShowNewPosts && (
-        <div className="flex justify-center">
-          <button
-            type="button"
-            onClick={onShowNewPosts}
-            className="rounded-full bg-[#3F4E42] px-4 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-[#323F35] transition cursor-pointer"
-          >
-            {pendingNewPostsCount} new {pendingNewPostsCount === 1 ? 'post' : 'posts'} available
-          </button>
-        </div>
-      )}
+          {activeTag && (
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-[#E7E3DC] bg-white px-3.5 py-2 text-xs">
+              <span className="font-medium text-[#20211F]">
+                Filtered by <span className="font-bold text-[#526457]">#{activeTag}</span>
+              </span>
+              {onClearTag && (
+                <button
+                  type="button"
+                  onClick={onClearTag}
+                  className="rounded-lg bg-[#F5F2EC] px-2.5 py-1 text-[11px] font-semibold text-[#55544E] hover:bg-[#EDE8DF]"
+                >
+                  Clear filter
+                </button>
+              )}
+            </div>
+          )}
 
-      {/* Clean Campus Feed */}
-      {feedListContent}
+          {pendingNewPostsCount > 0 && onShowNewPosts && (
+            <div className="flex justify-center">
+              <button
+                type="button"
+                onClick={onShowNewPosts}
+                className="rounded-full bg-[#3F4E42] px-4 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-[#323F35] transition cursor-pointer"
+              >
+                {pendingNewPostsCount} new {pendingNewPostsCount === 1 ? 'post' : 'posts'} available
+              </button>
+            </div>
+          )}
+
+          {/* Clean Campus Feed */}
+          {feedListContent}
+        </motion.div>
+      </AnimatePresence>
 
       {/* Quick-Action Popover & Floating Action Button (+) */}
       <AnimatePresence>

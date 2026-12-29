@@ -216,6 +216,18 @@ export function invalidateFeedReads(generation: number) {
 }
 export function invalidateSavedReads() { sharedReads.invalidate('saved-bookmarks'); }
 
+export function normalizeUploadMimeType(fileName: string, rawType: string | undefined): string {
+  const clean = (rawType || '').trim().toLowerCase();
+  if (clean && clean !== 'application/octet-stream') return clean;
+  const ext = fileName.includes('.') ? (fileName.split('.').pop()?.toLowerCase() || '') : '';
+  if (ext === 'heic') return 'image/heic';
+  if (ext === 'heif') return 'image/heif';
+  if (ext === 'jpg' || ext === 'jpeg') return 'image/jpeg';
+  if (ext === 'png') return 'image/png';
+  if (ext === 'webp') return 'image/webp';
+  return clean;
+}
+
 export const apiClient = {
   // Auth & Onboarding
   googleSignIn(idToken: string) {
@@ -1374,6 +1386,9 @@ export const apiClient = {
       }
     };
 
+    const normalizedMime = normalizeUploadMimeType(file.name, file.type);
+    const isImageUpload = normalizedMime.startsWith('image/');
+
     const putToR2 = (
       uploadUrl: string,
       requiredHeaders: Record<string, string>
@@ -1383,8 +1398,13 @@ export const apiClient = {
         const xhr = new XMLHttpRequest();
         xhr.open('PUT', uploadUrl, true);
         xhr.withCredentials = false; // equivalent to fetch credentials: 'omit'
+        let hasContentType = false;
         for (const [k, v] of Object.entries(requiredHeaders)) {
+          if (k.toLowerCase() === 'content-type') hasContentType = true;
           xhr.setRequestHeader(k, v);
+        }
+        if (!hasContentType && normalizedMime) {
+          xhr.setRequestHeader('Content-Type', normalizedMime);
         }
 
         const onAbort = () => xhr.abort();
@@ -1437,7 +1457,7 @@ export const apiClient = {
         try {
           presigned = await apiClient.requestPresignedUpload({
             fileName: file.name,
-            mimeType: file.type,
+            mimeType: normalizedMime,
             sizeBytes: file.size,
             purpose,
           });
@@ -1497,7 +1517,6 @@ export const apiClient = {
         }
         options?.onProgress?.(100);
 
-        const isImageUpload = file.type.startsWith('image/');
         const runComplete = () =>
           request<{
             media: {
