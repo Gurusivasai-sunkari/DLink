@@ -7,6 +7,9 @@ export interface ReconnectRecoveryInput {
   isHidden: boolean;
   funZoneLoaded: boolean;
   studyHubLoaded: boolean;
+  notesLoaded?: boolean;
+  savedSubTab?: string;
+  studySubTab?: string;
 }
 
 export interface ReconnectRecoveryPlan {
@@ -17,7 +20,24 @@ export interface ReconnectRecoveryPlan {
   funZone: boolean;
   studyHub: boolean;
   saved: boolean;
+  savedNotes: boolean;
+  adminReports: boolean;
   deferred: boolean;
+}
+
+/**
+ * Prioritizes active-chat recovery ([150ms, 1000ms]) while spreading
+ * non-chat reconnect traffic across [200ms, 4200ms] to eliminate 1s bursts.
+ */
+export function computeReconnectDelayMs(
+  hasActiveChat: boolean,
+  jitterFn: () => number = Math.random,
+): number {
+  const raw = jitterFn();
+  const safe = Number.isFinite(raw) ? Math.min(Math.max(raw, 0), 1) : 0;
+  return hasActiveChat
+    ? 150 + Math.floor(safe * 850)
+    : 200 + Math.floor(safe * 4000);
 }
 
 /**
@@ -37,6 +57,8 @@ export function planReconnectRecovery(input: ReconnectRecoveryInput): ReconnectR
       funZone: false,
       studyHub: false,
       saved: false,
+      savedNotes: false,
+      adminReports: false,
       deferred: true,
     };
   }
@@ -54,6 +76,8 @@ export function planReconnectRecovery(input: ReconnectRecoveryInput): ReconnectR
       funZone: false,
       studyHub: false,
       saved: false,
+      savedNotes: false,
+      adminReports: true,
       deferred: false,
     };
   }
@@ -68,6 +92,8 @@ export function planReconnectRecovery(input: ReconnectRecoveryInput): ReconnectR
       funZone: false,
       studyHub: false,
       saved: false,
+      savedNotes: false,
+      adminReports: true,
       deferred: false,
     };
   }
@@ -81,6 +107,8 @@ export function planReconnectRecovery(input: ReconnectRecoveryInput): ReconnectR
       funZone: false,
       studyHub: false,
       saved: false,
+      savedNotes: false,
+      adminReports: false,
       deferred: false,
     };
   }
@@ -94,19 +122,40 @@ export function planReconnectRecovery(input: ReconnectRecoveryInput): ReconnectR
       funZone: false,
       studyHub: false,
       saved: false,
+      savedNotes: false,
+      adminReports: false,
       deferred: false,
     };
   }
 
   if (section === 'study-hub') {
+    const sub = input.studySubTab?.toLowerCase();
     return {
       notifications: true,
       communities: false,
       feedHead: false,
       activeChat: false,
       funZone: false,
-      studyHub: input.studyHubLoaded,
+      studyHub: sub === 'experiences' ? false : input.studyHubLoaded,
       saved: false,
+      savedNotes: sub === 'doubts' || sub === 'experiences' ? false : Boolean(input.notesLoaded),
+      adminReports: false,
+      deferred: false,
+    };
+  }
+
+  if (section === 'saved') {
+    const sub = input.savedSubTab?.toLowerCase();
+    return {
+      notifications: true,
+      communities: false,
+      feedHead: false,
+      activeChat: false,
+      funZone: false,
+      studyHub: false,
+      saved: sub !== 'notes',
+      savedNotes: sub === 'posts' ? false : Boolean(input.notesLoaded),
+      adminReports: false,
       deferred: false,
     };
   }
@@ -120,6 +169,8 @@ export function planReconnectRecovery(input: ReconnectRecoveryInput): ReconnectR
       funZone: input.funZoneLoaded,
       studyHub: false,
       saved: false,
+      savedNotes: false,
+      adminReports: false,
       deferred: false,
     };
   }
@@ -133,6 +184,8 @@ export function planReconnectRecovery(input: ReconnectRecoveryInput): ReconnectR
       funZone: false,
       studyHub: false,
       saved: true,
+      savedNotes: false,
+      adminReports: false,
       deferred: false,
     };
   }
@@ -147,6 +200,8 @@ export function planReconnectRecovery(input: ReconnectRecoveryInput): ReconnectR
     funZone: false,
     studyHub: false,
     saved: false,
+    savedNotes: false,
+    adminReports: false,
     deferred: false,
   };
 }

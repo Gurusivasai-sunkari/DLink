@@ -50,6 +50,9 @@ from app.models import (
 from app.moderation.pipeline import moderation_pipeline
 from app.services.fun_zone_lifecycle import sync_scheduled_fun_zone
 from app.services.feed_cache import (
+    FeedCapacityBusyError,
+    abort_pool_engagement_mutation,
+    begin_pool_engagement_mutation,
     get_cached_global_for_you_pool,
     get_cached_global_highlights,
     get_cached_joined_communities,
@@ -1261,6 +1264,22 @@ def list_posts(
             cursor=cursor,
             compact=compact,
         )
+    except FeedCapacityBusyError:
+        try:
+            from app.core.metrics import runtime_metrics
+            runtime_metrics.record_request(
+                503,
+                0.0,
+                route_key="GET /api/posts",
+                error_code="FEED_CAPACITY_BUSY",
+            )
+        except Exception:
+            pass
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Feed capacity temporarily saturated; please retry.",
+            headers={"Retry-After": "1", "X-DLink-Error-Code": "FEED_CAPACITY_BUSY"},
+        )
     finally:
         # REVIEW-11A (B01): Guarantee any fallback heavy-feed permit acquired on expired/invalid
         # cursor is released exactly once on every exit path, exception, or early return.
@@ -1315,6 +1334,7 @@ def _list_posts_inner(
     next_cursor_out: str | None = None
     feed_session_id_out: str | None = None
     has_more_out: bool | None = None
+    ids_already_live_filtered = False
 
     if filter_norm in {"latest", "opinions", "confessions"}:
         rows_ids = [
@@ -1326,6 +1346,7 @@ def _list_posts_inner(
         ]
         has_more_out = len(rows_ids) > limit
         page_ids = rows_ids[:limit]
+        ids_already_live_filtered = True
         highlights_out: list[dict[str, Any]] = []
     elif filter_norm == "popular":
         highlights_out = []
@@ -1346,6 +1367,7 @@ def _list_posts_inner(
             .limit(limit)
             .all()
         ]
+        ids_already_live_filtered = True
     elif filter_norm == "trending":
         highlights_out = []
         reaction_counts = (
@@ -1372,6 +1394,7 @@ def _list_posts_inner(
             .limit(limit)
             .all()
         ]
+        ids_already_live_filtered = True
     else:
         # Personalized For You feed with bounded viewer/scope-bound recommendation session.
         # If the caller supplies a valid cursor for this exact viewer & scope, slice
@@ -1410,11 +1433,16 @@ def _list_posts_inner(
                     else:
                         cursor_expired_fallback = True
                 else:
-                    cursor_expired_fallback = True
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail="Invalid or incompatible feed cursor.",
+                        headers={"X-DLink-Error-Code": "FEED_CURSOR_INVALID"},
+                    )
 
-        # P08 / REVIEW-11A (B01): HeavyFeedAdmissionMiddleware bypasses admission when a cursor
-        # query param is present. If that cursor is expired/invalid/lost across workers, acquire a
-        # bounded heavy-feed permit with structured single-release ownership tied to request.state.
+        # P08 / REVIEW-11A (B01) / REVIEW-12A (P01): HeavyFeedAdmissionMiddleware bypasses admission
+        # when a cursor query param is present. If that valid cursor's session expired/disappeared
+        # across workers, acquire a bounded heavy-feed permit and return 503 FEED_CAPACITY_BUSY
+        # (never misreporting capacity saturation as 409 session expiry).
         class _FallbackPermit:
             __slots__ = ("_gate", "_released")
 
@@ -1431,8 +1459,9 @@ def _list_posts_inner(
         if cursor_expired_fallback:
             if not _HEAVY_FEED_SEMAPHORE.acquire(blocking=False):
                 raise HTTPException(
-                    status_code=status.HTTP_409_CONFLICT,
-                    detail="Feed session expired. Please refresh.",
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="Feed capacity temporarily saturated; please retry.",
+                    headers={"Retry-After": "1", "X-DLink-Error-Code": "FEED_CAPACITY_BUSY"},
                 )
             fallback_permit = _FallbackPermit(_HEAVY_FEED_SEMAPHORE)
             request.state._fallback_feed_permit = fallback_permit
@@ -1461,6 +1490,7 @@ def _list_posts_inner(
                 has_more_out = len(extra_rows) > limit
                 page_pairs = extra_rows[:limit]
                 page_ids = [r[0] for r in page_pairs]
+                ids_already_live_filtered = True
                 highlights_out = []
                 feed_session_id_out = ks_sid
                 if has_more_out and page_pairs:
@@ -1474,6 +1504,8 @@ def _list_posts_inner(
                         anchor_post_id=last_id,
                     )
                     next_cursor_out = cand_cursor if cand_cursor != cursor else None
+                    if next_cursor_out is None:
+                        has_more_out = False
                 else:
                     next_cursor_out = None
                 keyset_handled = True
@@ -1515,6 +1547,7 @@ def _list_posts_inner(
                     has_more_out = len(extra_rows) > limit
                     page_pairs = extra_rows[:limit]
                     page_ids = [r[0] for r in page_pairs]
+                    ids_already_live_filtered = True
                     highlights_out = []
                     feed_session_id_out = resumed_snap.session_id
                     if has_more_out and page_pairs:
@@ -1528,6 +1561,8 @@ def _list_posts_inner(
                             anchor_post_id=last_id,
                         )
                         next_cursor_out = cand_cursor if cand_cursor != cursor else None
+                        if next_cursor_out is None:
+                            has_more_out = False
                     else:
                         next_cursor_out = None
         finally:
@@ -1837,7 +1872,7 @@ def _list_posts_inner(
                 ]
 
         highlights_out = []
-        if not communityId and not category and page == 1:
+        if not communityId and not category and page == 1 and resumed_snap is None and not keyset_handled:
             sync_scheduled_fun_zone(db)
             hl_rows = get_cached_global_highlights(db)
             if hl_rows is None:
@@ -2190,11 +2225,12 @@ def _list_posts_inner(
                 ordered_post_ids=ordered_ids,
             )
             if cursor_expired_fallback and start >= len(snap.ordered_post_ids):
-                # REVIEW-11B.1 Item 06: Never silently slice past a fresh 200-ID ranked snapshot
-                # and return an incorrect empty final page when a legacy deep cursor expires.
+                # REVIEW-11B.1 Item 06 / REVIEW-12A P01: Never silently slice past a fresh 200-ID
+                # ranked snapshot and return an incorrect empty final page when a legacy deep cursor expires.
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
                     detail="Feed session expired. Please refresh.",
+                    headers={"X-DLink-Error-Code": "FEED_SESSION_EXPIRED"},
                 )
             page_ids = list(snap.ordered_post_ids[start : start + limit])
             feed_session_id_out = snap.session_id
@@ -2240,14 +2276,19 @@ def _list_posts_inner(
         return JSONResponse(content=empty_payload)
 
     if compact:
-        # PERF-08: Bounded, epoch-aware viewer-neutral public fragment cache paired
-        # with a LIVE SQL visibility/authorization check on EVERY read.
-        live_allowed_ids = (
-            {row[0] for row in _apply_filters(db.query(Post.id).filter(Post.id.in_(page_ids))).all()}
-            if page_ids
-            else set()
-        )
-        sliced_ids = [pid for pid in page_ids if pid in live_allowed_ids]
+        # PERF-08 / REVIEW-12A.2A (D04): Bounded, epoch-aware viewer-neutral public fragment cache
+        # paired with a LIVE SQL visibility/authorization check. Skip the redundant second SELECT
+        # ONLY when page_ids was just returned by live SQL _apply_filters() in this exact request
+        # and transaction (latest/opinions/confessions/popular/trending/keyset).
+        if ids_already_live_filtered:
+            sliced_ids = list(page_ids)
+        else:
+            live_allowed_ids = (
+                {row[0] for row in _apply_filters(db.query(Post.id).filter(Post.id.in_(page_ids))).all()}
+                if page_ids
+                else set()
+            )
+            sliced_ids = [pid for pid in page_ids if pid in live_allowed_ids]
 
         frag_hits, frag_epoch, frag_revs = get_cached_post_fragments_with_revs(db, sliced_ids)
         missed_ids = [pid for pid in sliced_ids if pid not in frag_hits]
@@ -2602,9 +2643,15 @@ def toggle_bookmark(
     )
     if existing:
         # Removing is always allowed, even if the post was taken down meanwhile.
-        db.delete(existing)
-        db.commit()
-        record_pool_engagement_delta(db, post_id, "b", -1)
+        fence = begin_pool_engagement_mutation(db, post_id, "b")
+        try:
+            db.delete(existing)
+            db.commit()
+        except Exception:
+            db.rollback()
+            abort_pool_engagement_mutation(fence)
+            raise
+        record_pool_engagement_delta(db, post_id, "b", -1, fence=fence)
         invalidate_user_topic_affinities(auth.user_id)
         event_id = _emit_bookmark_update(auth.user_id, post_id, False)
         return {"bookmarked": False, "eventId": event_id}
@@ -2612,15 +2659,21 @@ def toggle_bookmark(
     post = _get_published_post(db, post_id, auth)
     bookmark = Bookmark(userId=auth.user_id, postId=post.id)
     db.add(bookmark)
+    fence = begin_pool_engagement_mutation(db, post.id, "b")
     try:
         db.commit()
     except IntegrityError:
         db.rollback()  # double-tap race: the bookmark already exists
+        abort_pool_engagement_mutation(fence)
         existing = db.query(Bookmark).filter(Bookmark.userId == auth.user_id, Bookmark.postId == post_id).first()
         if existing is None:
             raise HTTPException(409, "Bookmark changed concurrently; reconcile its state.") from None
         return {"bookmarked": True, "bookmarkId": existing.id, "bookmarkedAt": existing.createdAt.isoformat()}
-    record_pool_engagement_delta(db, post.id, "b", 1)
+    except Exception:
+        db.rollback()
+        abort_pool_engagement_mutation(fence)
+        raise
+    record_pool_engagement_delta(db, post.id, "b", 1, fence=fence)
     event_id = _emit_bookmark_update(auth.user_id, post_id, True)
     return {"bookmarked": True, "bookmarkId": bookmark.id, "bookmarkedAt": bookmark.createdAt.isoformat(), "eventId": event_id}
 
@@ -3060,41 +3113,60 @@ def create_comment(
         )
         if mod_log is not None:
             notify_admins_on_ml_flag(db, mod_log)
-    db.commit()
+    comment_fence = (
+        begin_pool_engagement_mutation(db, post.id, "c")
+        if comment.moderationStatus == ModerationStatus.PUBLISHED
+        else None
+    )
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        abort_pool_engagement_mutation(comment_fence)
+        raise
     serialized_attachments = protect_attachments([serialize_media_asset(a) for a in claimed_assets], post.id, comment.authorId, comment.isAnonymous)
+    comment_id_val = comment.id
+    comment_status_val = comment.moderationStatus.value
+    comment_is_anon_val = comment.isAnonymous
+    comment_created_iso = comment.createdAt.isoformat()
+    post_id_val = post.id
     if comment.moderationStatus == ModerationStatus.PUBLISHED:
-        record_pool_engagement_delta(db, post.id, "c", 1)
-        invalidate_comment_fragments(post.id, db)
+        record_pool_engagement_delta(db, post_id_val, "c", 1, fence=comment_fence)
+        invalidate_comment_fragments(post_id_val, db)
         author_obj = None
-        if not comment.isAnonymous:
+        if not comment_is_anon_val:
             u = getattr(request.state, "current_user", None) or db.query(User).filter(User.id == auth.user_id).first()
             if u is not None:
                 author_obj = _public_author(u)
+        target_rooms = _post_target_rooms(post)
+        comment_event_payload = {
+            "postId": post_id_val,
+            "parentId": parent_id,
+            "comment": {
+                "id": comment_id_val,
+                "isAnonymous": comment_is_anon_val,
+                "author": author_obj,
+                "content": comment.content,
+                "createdAt": comment_created_iso,
+                "likes": 0,
+                "liked": False,
+                "attachments": serialized_attachments,
+                "replies": [],
+            },
+        }
+        # REVIEW-12A.2C.1 (H04): Release pooled DB connection before Redis pub/sub emit.
+        db.close()
         emit_realtime_sync(
             "comment:created",
-            {
-                "postId": post.id,
-                "parentId": parent_id,
-                "comment": {
-                    "id": comment.id,
-                    "isAnonymous": comment.isAnonymous,
-                    "author": author_obj,
-                    "content": comment.content,
-                    "createdAt": comment.createdAt.isoformat(),
-                    "likes": 0,
-                    "liked": False,
-                    "attachments": serialized_attachments,
-                    "replies": [],
-                },
-            },
-            rooms=_post_target_rooms(post),
+            comment_event_payload,
+            rooms=target_rooms,
         )
 
     return {
         "comment": {
-            "id": comment.id,
-            "moderationStatus": comment.moderationStatus.value,
-            "isAnonymous": comment.isAnonymous,
+            "id": comment_id_val,
+            "moderationStatus": comment_status_val,
+            "isAnonymous": comment_is_anon_val,
             "attachments": serialized_attachments,
         },
         "heldForReview": decision.flagged,
@@ -3137,9 +3209,15 @@ def delete_comment(
         preserve_for_moderation=is_moderation_removal,
     )
     cleanup_ids = prepare_media_cleanup_by_ids(db, released_ids)
-    db.commit()
+    comment_fence = begin_pool_engagement_mutation(db, post.id, "c") if was_published_comment else None
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        abort_pool_engagement_mutation(comment_fence)
+        raise
     if was_published_comment:
-        record_pool_engagement_delta(db, post.id, "c", -1)
+        record_pool_engagement_delta(db, post.id, "c", -1, fence=comment_fence)
         invalidate_comment_fragments(post.id, db)
     execute_media_cleanup(db, cleanup_ids)
     emit_realtime_sync(
@@ -3202,9 +3280,16 @@ def react_to_post(
     )
     result_reacted: str | None = body.type
     react_delta = 0
+    react_fence = None
     if existing and existing.type == body.type:
-        db.delete(existing)
-        db.commit()
+        react_fence = begin_pool_engagement_mutation(db, post.id, "r")
+        try:
+            db.delete(existing)
+            db.commit()
+        except Exception:
+            db.rollback()
+            abort_pool_engagement_mutation(react_fence)
+            raise
         result_reacted = None
         react_delta = -1
     else:
@@ -3214,10 +3299,13 @@ def react_to_post(
         else:
             db.add(PostReaction(postId=post.id, userId=auth.user_id, type=body.type))
             react_delta = 1
+            react_fence = begin_pool_engagement_mutation(db, post.id, "r")
         try:
             db.commit()
         except IntegrityError:
             db.rollback()  # concurrent double-tap created the row first
+            abort_pool_engagement_mutation(react_fence)
+            react_fence = None
             existing = (
                 db.query(PostReaction)
                 .filter(PostReaction.postId == post.id, PostReaction.userId == auth.user_id)
@@ -3227,9 +3315,13 @@ def react_to_post(
                 existing.type = body.type
                 db.commit()
             react_delta = 0
+        except Exception:
+            db.rollback()
+            abort_pool_engagement_mutation(react_fence)
+            raise
 
     if react_delta:
-        record_pool_engagement_delta(db, post.id, "r", react_delta)
+        record_pool_engagement_delta(db, post.id, "r", react_delta, fence=react_fence)
 
     counts_rows = (
         db.query(PostReaction.type, func.count(PostReaction.id))

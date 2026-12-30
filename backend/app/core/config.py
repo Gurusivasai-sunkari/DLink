@@ -85,6 +85,17 @@ class Settings(BaseSettings):
     rate_limit_upload_window_seconds: int = 900
     multi_instance_mode: bool = False
     socketio_max_connections: int = 0  # 0 = unlimited; set e.g. 600 per instance in prod
+    # Empty = auto: production/multi-instance defaults to "websocket" (two-worker polling fails
+    # without worker-level sticky routing); single-worker dev/test allows "websocket,polling".
+    socketio_transports: str = ""
+
+    @property
+    def effective_socketio_transports(self) -> list[str]:
+        raw = self.socketio_transports.strip()
+        if not raw:
+            raw = "websocket" if (self.is_production or self.multi_instance_mode) else "websocket,polling"
+        parsed = [t.strip().lower() for t in raw.split(",") if t.strip().lower() in ("websocket", "polling")]
+        return parsed or ["websocket"]
     auth_revalidate_interval_seconds: int = 120
     # 0 = disabled (default); set e.g. 240 in production so dormant idle sockets
     # disconnect before Neon's 5-minute scale-to-zero inactivity window.

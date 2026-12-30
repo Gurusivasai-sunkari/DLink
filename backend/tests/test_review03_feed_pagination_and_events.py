@@ -158,9 +158,37 @@ def test_p07_200_id_continuation_returns_all_225_posts_without_duplicates(db_and
 
 
 def test_p08_expired_cursor_respects_heavy_feed_gate_and_releases_permit(db_and_client):
+    """Updated for REVIEW-12A P01 contract:
+    - Malformed/invalid cursors return 400 FEED_CURSOR_INVALID without entering the heavy gate.
+    - Valid signed cursors whose backing session expired respect the heavy gate:
+      503 FEED_CAPACITY_BUSY (+ Retry-After: 1) when exhausted, 200 with full permit release when available.
+    """
+    from app.services.feed_session import feed_session_store, make_scope_key
+
     db, client = db_and_client
     u, h = _seed_user(db, "p08u1")
     _seed_posts(db, u.id, 25)
+
+    # 1. Malformed cursor is rejected immediately as 400 FEED_CURSOR_INVALID.
+    res_invalid = client.get(
+        "/api/posts",
+        params={"filter": "for_you", "limit": 20, "cursor": "expired-or-invalid-cursor"},
+        headers=h,
+    )
+    assert res_invalid.status_code == 400
+    assert res_invalid.headers.get("x-dlink-error-code") == "FEED_CURSOR_INVALID"
+
+    # 2. Construct a validly signed cursor whose backing session has expired.
+    scope = make_scope_key(filter_norm="for_you", community_id=None, category=None, tag_slug=None)
+    snap = feed_session_store.create(
+        db,
+        user_id=u.id,
+        scope_key=scope,
+        ordered_post_ids=[f"p{i}" for i in range(25)],
+    )
+    expired_cursor = feed_session_store.next_cursor(snap, 20, allow_continuation=True)
+    assert expired_cursor is not None
+    feed_session_store.clear()
 
     gate = posts_route._HEAVY_FEED_SEMAPHORE
     # Exhaust all permits in the heavy-feed gate to prove expired cursor cannot bypass admission.
@@ -170,10 +198,12 @@ def test_p08_expired_cursor_respects_heavy_feed_gate_and_releases_permit(db_and_
     try:
         res_busy = client.get(
             "/api/posts",
-            params={"filter": "for_you", "limit": 20, "cursor": "expired-or-invalid-cursor"},
+            params={"filter": "for_you", "limit": 20, "cursor": expired_cursor},
             headers=h,
         )
-        assert res_busy.status_code == 409
+        assert res_busy.status_code == 503
+        assert res_busy.headers.get("x-dlink-error-code") == "FEED_CAPACITY_BUSY"
+        assert res_busy.headers.get("retry-after") == "1"
     finally:
         for _ in range(acquired):
             gate.release()
@@ -181,7 +211,7 @@ def test_p08_expired_cursor_respects_heavy_feed_gate_and_releases_permit(db_and_
     # With capacity available, expired cursor fallback succeeds and releases its permit cleanly.
     res_ok = client.get(
         "/api/posts",
-        params={"filter": "for_you", "limit": 20, "cursor": "expired-or-invalid-cursor"},
+        params={"filter": "for_you", "limit": 20, "cursor": expired_cursor},
         headers=h,
     )
     assert res_ok.status_code == 200

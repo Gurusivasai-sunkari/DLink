@@ -100,6 +100,8 @@ _POOL_DELTA_TTL_SECONDS = 60
 _POOL_DELTA_MAX_SPAN = 8
 _POOL_DELTA_MARKER_FIELD = "_m"
 _POOL_WAITER_TIMEOUT_SECONDS = 3.0
+_POOL_FALLBACK_ACQUIRE_TIMEOUT_SECONDS = 0.5
+_POOL_INFLIGHT_TTL_SECONDS = 15.0
 _pool_timeout_fallback_sem = threading.BoundedSemaphore(2)
 _pool_sf_lock = threading.Lock()
 # bind_key -> (fresh_until, swr_until, generation, value)
@@ -107,6 +109,10 @@ _pool_entries: dict[str, tuple[float, float, int, Any]] = {}
 _pool_local_gens: dict[str, int] = {}
 _pool_snap_gens: dict[str, int] = {}
 _pool_local_mut_seq: dict[str, int] = {}
+# bind_key -> {lease_token: monotonic_expiry} for active DB-commit-to-delta fences
+_pool_local_inflight: dict[str, dict[str, float]] = {}
+# Tracks binds that have published a Redis snapshot epoch so a wiped Redis (None at gen 0) is detected.
+_pool_seen_redis_snap: set[str] = set()
 # bind_key -> {field: delta}
 _pool_local_deltas: dict[str, dict[str, int]] = {}
 _pool_delta_gens: dict[str, int] = {}
@@ -121,12 +127,56 @@ _pool_stats: dict[str, int] = {
     "deltasApplied": 0,
     "deltaFallbacks": 0,
     "raceSkippedPublish": 0,
+    "mutationRaceFallbacks": 0,
+    "deltaWriteFailures": 0,
+    "deltaAmbiguousInvalidations": 0,
+    "expiredFenceInvalidations": 0,
+    "invalidationFailures": 0,
+    "redisFailures": 0,
     "waiterTimeouts": 0,
     "waiterOwnerTakeovers": 0,
+    "fallbackWaiters": 0,
+    "fallbackExecuted": 0,
+    "fallbackExhausted": 0,
+    "fallbackCacheReused": 0,
     "lastDeltaRedisCommands": 0,
     "lastDeltaRoundTrips": 0,
     "lastDeltaPayloadBytes": 0,
 }
+
+
+class FeedCapacityBusyError(RuntimeError):
+    """Raised when no valid cache entry exists and all fallback loader permits are exhausted."""
+
+
+class EngagementMutationFence:
+    """Two-phase lease tracking a DB engagement mutation across commit -> Redis delta publish."""
+
+    __slots__ = ("bkey", "post_id", "kind", "token", "expires_mono", "expires_ms", "redis_failed", "closed")
+
+    def __init__(
+        self,
+        bkey: str,
+        post_id: str,
+        kind: str,
+        token: str,
+        expires_mono: float,
+        expires_ms: int,
+        redis_failed: bool = False,
+    ) -> None:
+        self.bkey = bkey
+        self.post_id = post_id
+        self.kind = kind
+        self.token = token
+        self.expires_mono = expires_mono
+        self.expires_ms = expires_ms
+        self.redis_failed = redis_failed
+        self.closed = False
+
+    def is_expired(self, *, now_mono: float | None = None, now_ms: int | None = None) -> bool:
+        nm = time.monotonic() if now_mono is None else now_mono
+        nms = int(time.time() * 1000) if now_ms is None else now_ms
+        return nm >= self.expires_mono or nms >= self.expires_ms
 
 
 def _get_redis_safe():
@@ -160,6 +210,31 @@ def _redis_mut_seq_key(bkey: str) -> str:
     return f"{_redis_prefix()}:fym:{bkey}"
 
 
+def _redis_inflight_key(bkey: str) -> str:
+    """Lease-based ZSET of in-flight engagement mutations between pre-commit and delta publish."""
+    return f"{_redis_prefix()}:fyp:{bkey}"
+
+
+_REDIS_RECORD_DELTA_LUA = (
+    "if ARGV[7] ~= '' then "
+    "  local score = redis.call('zscore', KEYS[3], ARGV[7]) "
+    "  if (not score) or (tonumber(score) <= tonumber(ARGV[8])) then "
+    "    redis.call('zrem', KEYS[3], ARGV[7]) "
+    "    redis.call('incr', KEYS[4]) "
+    "    return 'EXPIRED' "
+    "  end "
+    "end "
+    "local snap = redis.call('get', KEYS[1]) or ARGV[1] "
+    "local dkey = ARGV[2] .. snap "
+    "redis.call('hincrby', dkey, ARGV[3], tonumber(ARGV[4])) "
+    "redis.call('hset', dkey, ARGV[5], '1') "
+    "redis.call('expire', dkey, tonumber(ARGV[6])) "
+    "redis.call('incr', KEYS[2]) "
+    "if ARGV[7] ~= '' then redis.call('zrem', KEYS[3], ARGV[7]) end "
+    "return snap"
+)
+
+
 def _redis_delta_key(bkey: str, gen: int) -> str:
     return f"{_redis_prefix()}:fyd:{bkey}:{gen}"
 
@@ -179,19 +254,59 @@ def _read_remote_gen(bkey: str) -> int | None:
         return None
 
 
+def _prune_local_inflight_locked(bkey: str, now_mono: float) -> int:
+    leases = _pool_local_inflight.get(bkey)
+    if not leases:
+        return 0
+    expired = [tok for tok, exp in leases.items() if exp <= now_mono]
+    for tok in expired:
+        leases.pop(tok, None)
+    if not leases:
+        _pool_local_inflight.pop(bkey, None)
+        return 0
+    return len(leases)
+
+
 def _read_mut_seq(bkey: str, rc=None) -> tuple[int, int | None]:
-    """Return (local_mut_seq, remote_mut_seq_or_None)."""
+    """Return (local_mut_seq, remote_mut_seq_or_None). Retained for backward compatibility."""
+    local_seq, _local_inf, remote_seq, _remote_inf = _read_mut_state(bkey, rc=rc)
+    return local_seq, remote_seq
+
+
+def _read_mut_state(bkey: str, rc=None) -> tuple[int, int, int | None, int]:
+    """Return (local_mut_seq, local_inflight, remote_mut_seq_or_None, remote_inflight).
+
+    When remote_mut_seq is -1, Redis failed and callers MUST treat snapshot publication as ambiguous.
+    """
+    now_mono = time.monotonic()
     with _pool_sf_lock:
         local_seq = _pool_local_mut_seq.get(bkey, 0)
+        local_inflight = _prune_local_inflight_locked(bkey, now_mono)
     if rc is None:
         rc = _get_redis_safe()
     if rc is None:
-        return local_seq, None
+        return local_seq, local_inflight, None, 0
+    mkey = _redis_mut_seq_key(bkey)
+    pkey = _redis_inflight_key(bkey)
+    now_ms = int(time.time() * 1000)
     try:
-        raw = rc.get(_redis_mut_seq_key(bkey))
-        return local_seq, (int(raw) if raw is not None else 0)
+        if hasattr(rc, "pipeline") and hasattr(rc, "zremrangebyscore") and hasattr(rc, "zcard"):
+            pipe = rc.pipeline(transaction=False)
+            pipe.get(mkey)
+            pipe.zremrangebyscore(pkey, "-inf", now_ms)
+            pipe.zcard(pkey)
+            raw_seq, _removed, raw_inf = pipe.execute()
+            return local_seq, local_inflight, (int(raw_seq) if raw_seq is not None else 0), int(raw_inf or 0)
+        raw_seq = rc.get(mkey)
+        remote_inf = 0
+        if hasattr(rc, "zremrangebyscore") and hasattr(rc, "zcard"):
+            rc.zremrangebyscore(pkey, "-inf", now_ms)
+            remote_inf = int(rc.zcard(pkey) or 0)
+        return local_seq, local_inflight, (int(raw_seq) if raw_seq is not None else 0), remote_inf
     except Exception:
-        return local_seq, -1
+        with _pool_sf_lock:
+            _pool_stats["redisFailures"] += 1
+        return local_seq, local_inflight, -1, 0
 
 
 def _claim_local_owner_locked(bkey: str) -> str:
@@ -331,27 +446,171 @@ def invalidate_global_for_you_pool(db: Session | None = None) -> None:
     _bump_gen(bind_cache_key(db) if db is not None else None)
 
 
+def _try_read_valid_cached_pool(bkey: str, *, allow_swr: bool = True) -> tuple[Any, dict[str, int]] | None:
+    """Re-check local cache entry ownership, generation, TTL/SWR expiry, and delta exactness."""
+    cur_remote_gen = _read_remote_gen(bkey)
+    now = time.monotonic()
+    found_val = None
+    found_snap_gen = 0
+    with _pool_sf_lock:
+        entry = _pool_entries.get(bkey)
+        if entry is None:
+            return None
+        fresh_until, swr_until, entry_gen, val = entry
+        local_ok = _pool_local_gens.get(bkey, entry_gen) == entry_gen
+        remote_ok = cur_remote_gen is None or cur_remote_gen == entry_gen
+        limit_ts = swr_until if allow_swr else fresh_until
+        if local_ok and remote_ok and now < limit_ts:
+            found_val = val
+            found_snap_gen = _pool_snap_gens.get(bkey, entry_gen)
+        elif not local_ok or not remote_ok or now >= swr_until:
+            _pool_entries.pop(bkey, None)
+            return None
+        else:
+            return None
+    deltas = _read_deltas_for_gen(bkey, found_snap_gen) if found_snap_gen >= 0 else {}
+    if deltas is None:
+        with _pool_sf_lock:
+            _pool_entries.pop(bkey, None)
+            _pool_stats["deltaFallbacks"] += 1
+        return None
+    return found_val, deltas
+
+
+def begin_pool_engagement_mutation(
+    db: Session,
+    post_id: str,
+    kind: str,
+) -> EngagementMutationFence | None:
+    """Open a pre-commit lease marking an engagement mutation in flight (REVIEW-12A B02).
+
+    MUST be paired with either ``record_pool_engagement_delta(..., fence=fence)`` after a
+    successful commit OR ``abort_pool_engagement_mutation(fence)`` on rollback/exception.
+    """
+    if kind not in ("r", "c", "b") or not post_id:
+        return None
+    import uuid as _uuid
+    bkey = bind_cache_key(db)
+    token = _uuid.uuid4().hex
+    now_mono = time.monotonic()
+    expires_mono = now_mono + _POOL_INFLIGHT_TTL_SECONDS
+    exp_ms = int((time.time() + _POOL_INFLIGHT_TTL_SECONDS) * 1000)
+    with _pool_sf_lock:
+        _pool_local_mut_seq[bkey] = _pool_local_mut_seq.get(bkey, 0) + 1
+        leases = _pool_local_inflight.setdefault(bkey, {})
+        leases[token] = expires_mono
+    redis_failed = False
+    rc = _get_redis_safe()
+    if rc is not None:
+        pkey = _redis_inflight_key(bkey)
+        mkey = _redis_mut_seq_key(bkey)
+        try:
+            if hasattr(rc, "pipeline") and hasattr(rc, "zadd"):
+                pipe = rc.pipeline(transaction=False)
+                pipe.zadd(pkey, {token: exp_ms})
+                pipe.expire(pkey, int(_POOL_INFLIGHT_TTL_SECONDS * 2))
+                pipe.incr(mkey)
+                pipe.execute()
+            else:
+                if hasattr(rc, "zadd"):
+                    rc.zadd(pkey, {token: exp_ms})
+                    if hasattr(rc, "expire"):
+                        rc.expire(pkey, int(_POOL_INFLIGHT_TTL_SECONDS * 2))
+                rc.incr(mkey)
+        except Exception:
+            redis_failed = True
+            with _pool_sf_lock:
+                _pool_stats["redisFailures"] += 1
+    return EngagementMutationFence(
+        bkey=bkey,
+        post_id=post_id,
+        kind=kind,
+        token=token,
+        expires_mono=expires_mono,
+        expires_ms=exp_ms,
+        redis_failed=redis_failed,
+    )
+
+
+def abort_pool_engagement_mutation(fence: EngagementMutationFence | None) -> None:
+    """Release a pre-commit mutation lease after rollback or exception (zero delta emitted)."""
+    if fence is None or fence.closed:
+        return
+    fence.closed = True
+    with _pool_sf_lock:
+        leases = _pool_local_inflight.get(fence.bkey)
+        if leases is not None:
+            leases.pop(fence.token, None)
+            if not leases:
+                _pool_local_inflight.pop(fence.bkey, None)
+    rc = _get_redis_safe()
+    if rc is not None and hasattr(rc, "zrem"):
+        try:
+            rc.zrem(_redis_inflight_key(fence.bkey), fence.token)
+        except Exception:
+            with _pool_sf_lock:
+                _pool_stats["redisFailures"] += 1
+
+
 def record_pool_engagement_delta(
     db: Session,
     post_id: str,
     kind: str,
     delta: int,
+    *,
+    fence: EngagementMutationFence | None = None,
 ) -> None:
     """Record an exact engagement count mutation against the active pool snapshot.
 
     ``kind`` is one of: ``"r"`` (reaction), ``"c"`` (published comment), ``"b"`` (bookmark).
-    This ensures ``cached_total + delta - live_own`` produces exact V1 self-excluded
-    totals even while the global For You candidate pool is cached.
+    When ``fence`` from ``begin_pool_engagement_mutation()`` is provided, the delta is
+    published and the in-flight lease is cleared atomically (via Lua on Redis) so a
+    concurrent SQL loader can neither double-count nor lose the mutation (REVIEW-12A B02).
     """
     if not delta or kind not in ("r", "c", "b") or not post_id:
+        if fence is not None:
+            abort_pool_engagement_mutation(fence)
         return
-    bkey = bind_cache_key(db)
+    bkey = fence.bkey if fence is not None else bind_cache_key(db)
     field = f"{kind}:{post_id}"
+    fence_token = fence.token if fence is not None else ""
+    fence_redis_failed = fence.redis_failed if fence is not None else False
+    fence_expired = False
+    if fence is not None:
+        fence.closed = True
+        fence_expired = fence.is_expired()
+
+    if fence_expired or fence_redis_failed:
+        # REVIEW-12A.1 (R02/R04): A lease that expired before delta publish OR failed during
+        # begin() cannot safely emit a delta (another worker may have already pruned the lease
+        # and published the post-commit SQL count). Safely invalidate instead — zero double-count.
+        with _pool_sf_lock:
+            if fence_token:
+                leases = _pool_local_inflight.get(bkey)
+                if leases is not None:
+                    leases.pop(fence_token, None)
+                    if not leases:
+                        _pool_local_inflight.pop(bkey, None)
+            _pool_entries.pop(bkey, None)
+            _pool_local_deltas.pop(bkey, None)
+            _pool_local_gens[bkey] = _pool_local_gens.get(bkey, 0) + 1
+            _pool_local_mut_seq[bkey] = _pool_local_mut_seq.get(bkey, 0) + 1
+            _pool_stats["expiredFenceInvalidations"] += 1
+        rc = _get_redis_safe()
+        if rc is not None:
+            try:
+                if fence_token and hasattr(rc, "zrem"):
+                    rc.zrem(_redis_inflight_key(bkey), fence_token)
+                rc.incr(_redis_gen_key(bkey))
+            except Exception:
+                with _pool_sf_lock:
+                    _pool_stats["invalidationFailures"] += 1
+                    _pool_stats["redisFailures"] += 1
+        return
+
     with _pool_sf_lock:
         entry = _pool_entries.get(bkey)
         gen = entry[2] if entry is not None else _pool_local_gens.get(bkey, 0)
-        # Advance monotonic mutation sequence so any in-flight SQL loader detects
-        # this mutation and avoids double-counting or losing it (REVIEW-11B.1 Item 03).
         _pool_local_mut_seq[bkey] = _pool_local_mut_seq.get(bkey, 0) + 1
         snap_gen = _pool_snap_gens.get(bkey, gen)
         bucket = _pool_local_deltas.setdefault(bkey, {})
@@ -363,19 +622,60 @@ def record_pool_engagement_delta(
             bucket.pop(field, None)
         else:
             bucket[field] = new_val
+        if fence_token:
+            leases = _pool_local_inflight.get(bkey)
+            if leases is not None:
+                leases.pop(fence_token, None)
+                if not leases:
+                    _pool_local_inflight.pop(bkey, None)
+
     rc = _get_redis_safe()
     if rc is not None:
         try:
-            raw_snap = rc.get(_redis_snap_key(bkey))
+            dkey_prefix = f"{_redis_prefix()}:fyd:{bkey}:"
+            mkey = _redis_mut_seq_key(bkey)
+            skey = _redis_snap_key(bkey)
+            pkey = _redis_inflight_key(bkey)
+            gkey = _redis_gen_key(bkey)
+            now_ms = int(time.time() * 1000)
+            if fence_token and hasattr(rc, "eval") and hasattr(rc, "zrem") and not getattr(rc, "_no_delta_lua", False):
+                try:
+                    lua_res = rc.eval(
+                        _REDIS_RECORD_DELTA_LUA,
+                        4,
+                        skey,
+                        mkey,
+                        pkey,
+                        gkey,
+                        str(snap_gen),
+                        dkey_prefix,
+                        field,
+                        str(int(delta)),
+                        _POOL_DELTA_MARKER_FIELD,
+                        str(_POOL_DELTA_TTL_SECONDS),
+                        fence_token,
+                        str(now_ms),
+                    )
+                    if lua_res in ("EXPIRED", b"EXPIRED"):
+                        with _pool_sf_lock:
+                            _pool_entries.pop(bkey, None)
+                            _pool_local_deltas.pop(bkey, None)
+                            _pool_local_gens[bkey] = _pool_local_gens.get(bkey, 0) + 1
+                            _pool_stats["expiredFenceInvalidations"] += 1
+                    return
+                except NotImplementedError:
+                    pass
+            raw_snap = rc.get(skey)
             eff_gen = int(raw_snap) if raw_snap is not None else snap_gen
             dkey = _redis_delta_key(bkey, eff_gen)
-            mkey = _redis_mut_seq_key(bkey)
             if hasattr(rc, "pipeline"):
                 pipe = rc.pipeline(transaction=False)
                 pipe.incr(mkey)
                 pipe.hincrby(dkey, field, int(delta))
                 pipe.hset(dkey, _POOL_DELTA_MARKER_FIELD, "1")
                 pipe.expire(dkey, _POOL_DELTA_TTL_SECONDS)
+                if fence_token and hasattr(rc, "zrem"):
+                    pipe.zrem(pkey, fence_token)
                 pipe.execute()
             else:
                 rc.incr(mkey)
@@ -383,8 +683,23 @@ def record_pool_engagement_delta(
                 if hasattr(rc, "hset"):
                     rc.hset(dkey, _POOL_DELTA_MARKER_FIELD, "1")
                 rc.expire(dkey, _POOL_DELTA_TTL_SECONDS)
+                if fence_token and hasattr(rc, "zrem"):
+                    rc.zrem(pkey, fence_token)
         except Exception:
-            pass
+            # Post-commit Redis write failed or was ambiguous: never retry a non-idempotent
+            # HINCRBY delta; drop local cache, bump local gen, and attempt remote invalidation.
+            with _pool_sf_lock:
+                _pool_stats["deltaWriteFailures"] += 1
+                _pool_stats["deltaAmbiguousInvalidations"] += 1
+                _pool_stats["redisFailures"] += 1
+                _pool_entries.pop(bkey, None)
+                _pool_local_deltas.pop(bkey, None)
+                _pool_local_gens[bkey] = _pool_local_gens.get(bkey, 0) + 1
+            try:
+                rc.incr(_redis_gen_key(bkey))
+            except Exception:
+                with _pool_sf_lock:
+                    _pool_stats["invalidationFailures"] += 1
 
 
 def _read_deltas_for_gen(bkey: str, gen: int) -> dict[str, int] | None:
@@ -412,7 +727,10 @@ def _read_deltas_for_gen(bkey: str, gen: int) -> dict[str, int] | None:
             cmds += 1
             rts += 1
             if raw_snap is None:
-                if gen > 0:
+                with _pool_sf_lock:
+                    seen_before = bkey in _pool_seen_redis_snap
+                if gen > 0 or seen_before:
+                    # Redis restart or key expiration after snapshot publication — untrusted!
                     return None
                 latest_gen = gen
             else:
@@ -577,15 +895,16 @@ def get_or_load_global_for_you_pool_with_deltas(
             with _pool_sf_lock:
                 entry = _pool_entries.get(bkey)
                 if entry is not None:
-                    entry_gen = entry[2]
+                    fresh_until, swr_until, entry_gen, val = entry
+                    now_check = time.monotonic()
                     local_ok = _pool_local_gens.get(bkey, entry_gen) == entry_gen
                     remote_ok = cur_remote_gen is None or cur_remote_gen == entry_gen
-                    if local_ok and remote_ok:
-                        _pool_stats["hits"] += 1
-                        found_val = entry[3]
+                    if local_ok and remote_ok and now_check < swr_until:
+                        _pool_stats["hits" if now_check < fresh_until else "swrServed"] += 1
+                        found_val = val
                         found_snap_gen = _pool_snap_gens.get(bkey, entry_gen)
                     else:
-                        # Waiter observed an invalidated entry — discard and keep waiting or take over.
+                        # Waiter observed an invalidated or expired entry — discard and keep waiting or take over.
                         _pool_entries.pop(bkey, None)
                 if found_val is None:
                     if bkey not in _pool_refreshing:
@@ -609,12 +928,41 @@ def get_or_load_global_for_you_pool_with_deltas(
         if not should_refresh:
             with _pool_sf_lock:
                 _pool_stats["waiterTimeouts"] += 1
-            # Bound concurrent fallback loads so N timed-out waiters never storm the DB.
-            acquired = _pool_timeout_fallback_sem.acquire(timeout=0.5)
+            # REVIEW-12A (B01): Recheck cache state BEFORE consuming a fallback permit.
+            reused = _try_read_valid_cached_pool(bkey, allow_swr=True)
+            if reused is not None:
+                with _pool_sf_lock:
+                    _pool_stats["fallbackCacheReused"] += 1
+                return (*reused[0], reused[1])
+
+            # Strictly bound concurrent fallback loaders: NEVER execute loader() if acquire() fails!
+            with _pool_sf_lock:
+                _pool_stats["fallbackWaiters"] += 1
+            acquired = _pool_timeout_fallback_sem.acquire(timeout=_POOL_FALLBACK_ACQUIRE_TIMEOUT_SECONDS)
+            if not acquired:
+                # One final cache recheck in case the original owner finished during the permit wait.
+                reused_after = _try_read_valid_cached_pool(bkey, allow_swr=True)
+                if reused_after is not None:
+                    with _pool_sf_lock:
+                        _pool_stats["fallbackCacheReused"] += 1
+                    return (*reused_after[0], reused_after[1])
+                with _pool_sf_lock:
+                    _pool_stats["fallbackExhausted"] += 1
+                raise FeedCapacityBusyError("Feed capacity temporarily saturated; please retry.")
+            released = False
             try:
+                # Recheck cache once permit is held to avoid a redundant DB loader if owner finished.
+                reused_held = _try_read_valid_cached_pool(bkey, allow_swr=True)
+                if reused_held is not None:
+                    with _pool_sf_lock:
+                        _pool_stats["fallbackCacheReused"] += 1
+                    return (*reused_held[0], reused_held[1])
+                with _pool_sf_lock:
+                    _pool_stats["fallbackExecuted"] += 1
                 return (*loader(), {})
             finally:
-                if acquired:
+                if not released:
+                    released = True
                     _pool_timeout_fallback_sem.release()
 
     rc = _get_redis_safe()
@@ -657,18 +1005,18 @@ def get_or_load_global_for_you_pool_with_deltas(
                     rc.expire(dkey, _POOL_DELTA_TTL_SECONDS)
             except Exception:
                 pass
-        # Capture mutation sequence BEFORE loader() runs so we can detect any
-        # concurrent reaction/comment/bookmark commit (prevents double-count AND lost mutation).
-        # Keep the previous active snapshot's local delta bucket intact during loader() so
-        # concurrent SWR waiters continue to read exact deltas without cache eviction!
+        # Capture mutation sequence AND in-flight mutation fence count BEFORE loader() runs
+        # so we detect both concurrent mutations AND committed-but-not-yet-published Redis deltas
+        # (REVIEW-12A B02). Keep the previous active snapshot's local delta bucket intact during
+        # loader() so concurrent SWR waiters continue to read exact deltas without eviction!
         with _pool_sf_lock:
             start_local_gen = _pool_local_gens.get(bkey, 0)
-        pre_local_mut, pre_remote_mut = _read_mut_seq(bkey, rc=rc)
+        pre_local_mut, pre_local_inf, pre_remote_mut, pre_remote_inf = _read_mut_state(bkey, rc=rc)
 
         fresh_val = loader()
 
         post_remote_gen = _read_remote_gen(bkey)
-        post_local_mut, post_remote_mut = _read_mut_seq(bkey, rc=rc)
+        post_local_mut, post_local_inf, post_remote_mut, post_remote_inf = _read_mut_state(bkey, rc=rc)
         ttl = _POOL_FRESH_TTL_BASE + random.uniform(-1.0, _POOL_JITTER_RANGE)
         ts = time.monotonic()
         with _pool_sf_lock:
@@ -676,6 +1024,10 @@ def get_or_load_global_for_you_pool_with_deltas(
             remote_invalidated = (post_remote_gen is not None and post_remote_gen != inval_gen)
             mutation_raced = (
                 post_local_mut != pre_local_mut
+                or pre_local_inf > 0
+                or post_local_inf > 0
+                or pre_remote_inf > 0
+                or post_remote_inf > 0
                 or pre_remote_mut == -1
                 or post_remote_mut == -1
                 or (pre_remote_mut is not None and post_remote_mut != pre_remote_mut)
@@ -689,11 +1041,14 @@ def get_or_load_global_for_you_pool_with_deltas(
                 _pool_snap_gens[bkey] = snap_gen
                 _pool_local_deltas[bkey] = {}
                 _pool_delta_gens[bkey] = snap_gen
+                if rc is not None:
+                    _pool_seen_redis_snap.add(bkey)
             elif mutation_raced:
                 _pool_stats["raceSkippedPublish"] += 1
+                _pool_stats["mutationRaceFallbacks"] += 1
             _pool_stats["regenerations"] += 1
-        # Because fresh_val is only published when NO mutation raced with loader(),
-        # fresh_val is authoritative with empty deltas ({}) — zero double-counting!
+        # Because fresh_val is only published when NO mutation raced with or was in-flight
+        # during loader(), fresh_val is authoritative with empty deltas ({}) — zero double-counting!
         return (*fresh_val, {})
     except Exception:
         if stale_val is not None:

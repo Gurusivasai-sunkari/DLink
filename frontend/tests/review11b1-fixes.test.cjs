@@ -134,7 +134,7 @@ test('REVIEW-11B.1 Item 01: teammate UI LayoutGroup isolation integrated across 
 test('REVIEW-11B.1 Item 08: Super Admin lazy-loads Fun Zone queue & student directory', () => {
   const sa = fs.readFileSync(path.join(ROOT, 'src/pages/SuperAdminConsole.tsx'), 'utf8');
   assert.match(sa, /if \(activeModule === 'fun-zone'\)\s*\{\s*void loadFunZoneQueue\(\);/);
-  assert.match(sa, /if \(activeModule !== 'staff' && activeModule !== 'communities' && !q\)\s*\{\s*return;/);
+  assert.match(sa, /if \(activeModule !== 'staff' && activeModule !== 'communities'\)\s*\{\s*setDirectoryLoading\(false\);\s*return;/);
 });
 
 test('REVIEW-11B.1 Item 09: HEIC MIME normalization applied end-to-end across api.ts & pickers', () => {

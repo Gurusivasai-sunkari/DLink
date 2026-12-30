@@ -89,12 +89,20 @@ export interface FeedBoundary {
 }
 export const emptyFeedBoundary: FeedBoundary = { first: [], confirmed: [], page: 0, hasMore: false };
 
-export function feedBoundary(previous: FeedBoundary, page: number, ids: string[], full: boolean, slots = ids): FeedBoundary {
+export function feedBoundary(
+  previous: FeedBoundary,
+  page: number,
+  ids: string[],
+  full: boolean,
+  slots = ids,
+  options: { preserveContinuation?: boolean } = {},
+): FeedBoundary {
   if (page !== 1) return {
     ...previous, page, hasMore: full, confirmed: [...new Set([...previous.confirmed, ...ids])],
   };
-  if (previous.page > 1 && previous.first.length === slots.length &&
-      previous.first.every((id, i) => id === slots[i])) return previous;
+  if (previous.page > 1 && (options.preserveContinuation || (
+    previous.first.length === slots.length &&
+    previous.first.every((id, i) => id === slots[i])))) return previous;
   return { first: slots, confirmed: ids, page: 1, hasMore: full };
 }
 

@@ -6,6 +6,7 @@ import { AnimatePresence } from 'framer-motion';
 import { createLatestRequest, onRoomRevoked, roomAllowsPost } from '../services/resourceAccess';
 import { currentPostAccess, onPostRevoked, revokeContentMedia } from '../services/contentRevocation';
 import { createViewerCache, denialStatus } from '../services/sessionBoundary';
+import { ownProfilePortalCache, PORTAL_CACHE_TTL_MS } from '../services/portalCache';
 import { ApiError } from '../services/api';
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -91,10 +92,19 @@ interface ProfilePageProps {
 
 type ProfileTab = 'posts' | 'archived' | 'saved';
 
-const PUBLIC_PROFILE_CACHE_TTL_MS = 30_000;
+const PUBLIC_PROFILE_CACHE_TTL_MS = PORTAL_CACHE_TTL_MS;
 const publicProfileCache = createViewerCache<
   { profile: PublicAuthor; posts: CommunityPost[]; hasMore: boolean; page?: number; cachedAt: number }
 >(48);
+const ownProfileCache = ownProfilePortalCache;
+
+export function invalidateOwnProfileCache() {
+  ownProfileCache.invalidate();
+}
+
+function ownProfileCacheKey(userId: string) {
+  return ownProfileCache.key(JSON.stringify(['own', userId]));
+}
 
 function profileCacheKey(id: string, role: UserProfile['role']) {
   return publicProfileCache.key(JSON.stringify([role, id, 1, 10]));
@@ -225,6 +235,12 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
           });
         }
       }
+      for (const [, entry] of ownProfileCache.entries()) {
+        if (entry.posts.some((p) => p.id === ev.id)) {
+          ownProfileCache.invalidate((e) => e === entry || e.posts.some((p) => p.id === ev.id));
+          break;
+        }
+      }
     });
     const stopRoomRevocations = onRoomRevoked(() => {
       const keep = (post: CommunityPost) => roomAllowsPost(post.communityId, post.isSharedToCampus);
@@ -234,6 +250,10 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
         entry.posts.filter((post) => !keep(post)).forEach(revokeContentMedia);
         publicProfileCache.set(key, { ...entry, posts: entry.posts.filter(keep) });
       }
+      for (const [, entry] of [...ownProfileCache.entries()]) {
+        entry.posts.filter((post) => !keep(post)).forEach(revokeContentMedia);
+      }
+      ownProfileCache.invalidate();
     });
     const unsubProfile = realtimeClient.subscribe<{
       user: { id: string; displayName?: string; avatarId?: string | null; department?: string; year?: string };
@@ -406,19 +426,40 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
 
   useEffect(() => {
     if (!isOwnProfile || !isBackendAuth) return;
+    const key = ownProfileCacheKey(user.id);
+    const cached = ownProfileCache.get(key);
+    if (cached && Date.now() - cached.cachedAt < PUBLIC_PROFILE_CACHE_TTL_MS) {
+      if (cached.stats) setStats(cached.stats);
+      setOwnBackendPosts(cached.posts.filter((post) => currentPostAccess().allows(post.id) && roomAllowsPost(post.communityId, post.isSharedToCampus)));
+      setOwnPostsHasMore(cached.hasMore);
+      setOwnPostsPage(cached.page);
+      setLoadingOwnData(false);
+      return;
+    }
     let cancelled = false;
+    const reqGen = ownProfileCache.captureGeneration();
     setLoadingOwnData(true);
     setOwnPostsPage(1);
     Promise.all([
-      apiClient.getMyProfileStats().catch(() => null),
-      apiClient.getMyProfilePosts({ page: 1, limit: 20 }).catch(() => null),
+      apiClient.getMyProfileStats({ scope: user.id }).catch(() => null),
+      apiClient.getMyProfilePosts({ page: 1, limit: 20 }, { scope: user.id }).catch(() => null),
     ])
       .then(([statsRes, postsRes]) => {
         if (cancelled) return;
-        if (statsRes?.stats) setStats(statsRes.stats);
+        const nextStats = statsRes?.stats ?? null;
+        if (nextStats) setStats(nextStats);
         if (postsRes?.posts) {
-          setOwnBackendPosts(postsRes.posts.map(mapBackendPost).filter((post) => currentPostAccess().allows(post.id) && roomAllowsPost(post.communityId, post.isSharedToCampus)));
-          setOwnPostsHasMore(Boolean(postsRes.hasMore));
+          const filtered = postsRes.posts.map(mapBackendPost).filter((post) => currentPostAccess().allows(post.id) && roomAllowsPost(post.communityId, post.isSharedToCampus));
+          const hasMore = Boolean(postsRes.hasMore);
+          setOwnBackendPosts(filtered);
+          setOwnPostsHasMore(hasMore);
+          ownProfileCache.setIfCurrent(key, {
+            stats: nextStats,
+            posts: filtered,
+            hasMore,
+            page: 1,
+            cachedAt: Date.now(),
+          }, reqGen);
         }
       })
       .finally(() => {
@@ -427,7 +468,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [isOwnProfile, isBackendAuth]);
+  }, [isOwnProfile, isBackendAuth, user.id]);
 
   const loadMoreOwnPosts = async () => {
     if (!isOwnProfile || !isBackendAuth || !ownPostsHasMore || loadingMoreOwnPosts) return;

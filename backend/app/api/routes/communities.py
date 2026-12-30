@@ -1126,11 +1126,9 @@ def send_community_message(
 
     if msg.moderationStatus == ModerationStatus.PUBLISHED:
         author = None if msg.isAnonymous else (getattr(request.state, "current_user", None) or db.get(User, auth.user_id))
-        reply_payload = (
-            _get_visible_reply_parent(db, community_id, msg.replyToId)
-            if msg.replyToId
-            else None
-        )
+        # REVIEW-12A.2B.1 (C05): Reuse reply_preview already validated in this exact request
+        # instead of issuing a second identical _get_visible_reply_parent() SELECT after commit.
+        reply_payload = reply_preview if msg.replyToId else None
         realtime_payload = {
             "id": msg.id,
             "communityId": msg.communityId,

@@ -108,10 +108,23 @@ export class RealtimeService {
 
     this.disconnect();
 
+    const rawTransports = String(
+      (typeof globalThis !== 'undefined' && (globalThis as { __DLINK_SOCKET_TRANSPORTS__?: string }).__DLINK_SOCKET_TRANSPORTS__) ||
+        ''
+    );
+    const envTransports = rawTransports
+      .split(',')
+      .map((t) => t.trim().toLowerCase())
+      .filter((t): t is 'websocket' | 'polling' => t === 'websocket' || t === 'polling');
+    // Default to websocket-only for the reviewed two-worker backend (polling SID state
+    // is per-worker in-memory and fails without worker-level sticky routing).
+    const transports: Array<'websocket' | 'polling'> =
+      envTransports.length > 0 ? envTransports : ['websocket'];
+
     const sock = this.createSocket(baseUrl, {
       auth: { token },
-      transports: ['websocket', 'polling'],
-      tryAllTransports: true,
+      transports,
+      tryAllTransports: transports.length > 1,
       reconnection: true,
       reconnectionAttempts: 10,
       reconnectionDelay: 1000,

@@ -239,6 +239,7 @@ def create_socketio_server() -> socketio.AsyncServer:
     sio_kwargs: dict[str, Any] = {
         "async_mode": "asgi",
         "cors_allowed_origins": [settings.frontend_url],
+        "transports": settings.effective_socketio_transports,
         "ping_interval": 25,
         "ping_timeout": 20,
         "max_http_buffer_size": 65536,

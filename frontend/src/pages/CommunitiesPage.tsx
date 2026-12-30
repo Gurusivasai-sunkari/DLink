@@ -5,6 +5,7 @@ import { revokeContentMedia } from '../services/contentRevocation';
 import { createLatestRequest, currentRoomAccess, onRoomRevoked } from '../services/resourceAccess';
 import { ApiError } from '../services/api';
 import { denialStatus } from '../services/sessionBoundary';
+import { communityDetailPortalCache } from '../services/portalCache';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import {
@@ -40,6 +41,15 @@ import { cn } from '../utils/cn';
 type MainSegment = 'communities' | 'chats';
 type DirectoryFilter = 'department' | 'hostel' | 'club' | 'interest';
 type DetailTab = 'posts' | 'announcements' | 'about' | 'members';
+
+const communityDetailCache = communityDetailPortalCache;
+
+export function invalidateCommunityDetailCache(communityId?: string) {
+  communityDetailCache.invalidate((entry) => !communityId || entry.community.id === communityId);
+}
+
+const communityDetailKey = (id: string, role: UserProfile['role'], version: number) =>
+  communityDetailCache.key(JSON.stringify([role, id, version]));
 
 const EXPLORE_PILLS: { id: DirectoryFilter; label: string }[] = [
   { id: 'department', label: 'Departments' },
@@ -293,6 +303,9 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
   useEffect(() => onRoomRevoked((id) => {
     loadedChatIdsRef.current.delete(id);
     inFlightChatIdsRef.current.delete(id);
+    for (const [k, entry] of communityDetailCache.entries()) {
+      if (entry.community.id === id) communityDetailCache.delete(k);
+    }
     setLoadingChatId((current) => current === id ? null : current);
     const detail = detailDataRef.current;
     if (detail?.id === id) {
@@ -314,14 +327,29 @@ export const CommunitiesPage: React.FC<CommunitiesPageProps> = ({
     if (!activeCommunityId || !isBackendConfigured() || !authStorage.getToken()) return;
     if (deniedDetail.current?.id === activeCommunityId &&
         deniedDetail.current.version === detailPermissionVersion) return;
+    const cacheKey = communityDetailKey(activeCommunityId, user.role, detailPermissionVersion);
+    const cached = detailRetry === 0 ? communityDetailCache.get(cacheKey) : undefined;
+    if (cached &&
+        cached.version === detailPermissionVersion &&
+        (currentRoomAccess().allows(activeCommunityId) || cached.community.visibility !== 'PRIVATE')) {
+      setDetailError(null);
+      setDetailData(cached.community);
+      return;
+    }
     const ownsRequest = detailRequest.current.start();
     const access = currentRoomAccess();
     const ownsPermission = access.captureVersion(activeCommunityId);
+    const cacheGen = communityDetailCache.captureGeneration();
     const isCurrent = () => ownsRequest() && currentDetailId.current === activeCommunityId;
     setDetailError(null);
     apiClient.getCommunity(activeCommunityId, { scope: user.role })
       .then((res) => {
         if (isCurrent() && ownsPermission() && (access.allows(activeCommunityId) || res.community.visibility !== 'PRIVATE')) {
+          communityDetailCache.setIfCurrent(cacheKey, {
+            community: res.community,
+            version: detailPermissionVersion,
+            cachedAt: Date.now(),
+          }, cacheGen);
           setDetailData(res.community);
         }
       })

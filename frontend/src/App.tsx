@@ -7,6 +7,11 @@ import {
   resolveRecoveryCursor,
 } from './services/feedEventGuards';
 import {
+  classifyFeedError,
+  createFeedCursorGuard,
+  createFeedRetryCoordinator,
+} from './services/feedErrorRecovery';
+import {
   resolveExplicitSuspendState,
   shouldSurfaceAnnouncement,
   type AnnouncementEventPayload,
@@ -32,7 +37,15 @@ import { FullscreenImageViewer } from './components/media/FullscreenImageViewer'
 import { imageViewer } from './components/media/imageViewerState';
 import { normalizeSearchQuery } from './services/remoteSearch';
 import { createInFlightReads, createRecoveryCycle, isCancelledRead } from './services/inFlightReads';
-import { planReconnectRecovery } from './services/realtimeRecoveryPolicy';
+import {
+  computeReconnectDelayMs,
+  planReconnectRecovery,
+} from './services/realtimeRecoveryPolicy';
+import {
+  createKeyedTimerRegistry,
+  planArchiveEventAction,
+  shouldRefreshModuleOnEvent,
+} from './services/realtimeEventPolicy';
 import {
   claimFeedPage, emptyFeedBoundary, feedBoundary, feedKey, feedReadArgs, flushPendingFeedPosts,
   matchesFeedScope, mergeChatHistory, mergeRecoveryRecords,
@@ -79,6 +92,7 @@ import type {
 import { currentPostAccess, revokeContentMedia, revokePost, markPostDeleted } from './services/contentRevocation';
 import { currentRoomAccess, revokeRoom, roomAllowsPost } from './services/resourceAccess';
 import { denialStatus, scheduleSessionWork, sessionBoundary, writeBounded } from './services/sessionBoundary';
+import { communityDetailPortalCache, ownProfilePortalCache } from './services/portalCache';
 import { purgeLegacyUserStorage, readSavedNoteIds, writeSavedNoteIds } from './services/sessionStoragePolicy';
 import { authStorage, isDemoModeEnabled, mockAuthService } from './features/auth/mockAuth';
 import {
@@ -628,11 +642,53 @@ function SessionApp({ initialNotice, resetView }: {
   }>());
   const headReadRef = useRef<{ generation: number; permission: number; promise: Promise<void> } | null>(null);
   const pageReadRef = useRef<{ generation: number } | null>(null);
+  const feedCursorGuardRef = useRef(createFeedCursorGuard());
+  const feedRetryCoordinatorRef = useRef(createFeedRetryCoordinator());
+  const feedRetryAbortRef = useRef<AbortController | null>(null);
+  const feedCooldownTimerRef = useRef<number | null>(null);
+  const [feedNotice, setFeedNotice] = useState<{
+    kind: 'session_expired' | 'cursor_invalid' | 'capacity_busy';
+    message: string;
+    actionLabel: string;
+  } | null>(null);
+  const [loadMoreCooldownActive, setLoadMoreCooldownActive] = useState(false);
   const [activeTagFilter, setActiveTagFilter] = useState<string | null>(null);
   const [hasMorePosts, setHasMorePosts] = useState(false);
   const [loadingMorePosts, setLoadingMorePosts] = useState(false);
   const renderedFeedRef = useRef({ generation: renderedFeedGeneration, posts, homeHighlights, boundary: renderedBoundary });
   renderedFeedRef.current = { generation: renderedFeedGeneration, posts, homeHighlights, boundary: renderedBoundary };
+
+  const cancelFeedRetryTimers = useCallback(() => {
+    feedRetryAbortRef.current?.abort();
+    feedRetryAbortRef.current = null;
+    if (feedCooldownTimerRef.current !== null) {
+      window.clearTimeout(feedCooldownTimerRef.current);
+      feedCooldownTimerRef.current = null;
+    }
+    setLoadMoreCooldownActive(false);
+  }, []);
+
+  const scheduleLoadMoreCooldown = useCallback((ms: number) => {
+    if (feedCooldownTimerRef.current !== null) {
+      window.clearTimeout(feedCooldownTimerRef.current);
+      feedCooldownTimerRef.current = null;
+    }
+    setLoadMoreCooldownActive(true);
+    feedCooldownTimerRef.current = window.setTimeout(() => {
+      feedCooldownTimerRef.current = null;
+      if (isMountedRef.current && !invalidated.current) {
+        setLoadMoreCooldownActive(false);
+      }
+    }, Math.max(0, ms));
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      cancelFeedRetryTimers();
+      feedCursorGuardRef.current.clear();
+      feedRetryCoordinatorRef.current.clearAll();
+    };
+  }, [cancelFeedRetryTimers]);
 
   const hasBackendAuth = () => isBackendConfigured() && Boolean(authStorage.getToken());
 
@@ -805,10 +861,12 @@ function SessionApp({ initialNotice, resetView }: {
     }
     setPosts((prev) => prev.filter((post) => post.id !== id));
     setPendingFeedPosts((prev) => prev.filter((post) => post.id !== id));
+    ownProfilePortalCache.invalidate();
   }, []);
 
   const invalidateCommunity = useCallback((id: string, keepCampusPosts = false) => {
     revokeRoom(id, keepCampusPosts);
+    communityDetailPortalCache.invalidate((entry) => entry.community?.id === id);
     realtimeClient.leaveCommunity(id);
     chatHistoryReads.invalidate(id);
     collectionsRef.current.communityMessages.filter((message) => message.communityId === id).forEach(revokeContentMedia);
@@ -907,6 +965,9 @@ function SessionApp({ initialNotice, resetView }: {
   const discardDeniedFeed = useCallback((feed: { filter: FeedFilter; tag: string | null }) => {
     feedCacheRef.current.delete(feedKey(feed));
     feedBoundaryRef.current = emptyFeedBoundary;
+    feedCursorRef.current = null;
+    feedCursorGuardRef.current.resetScope(feedKey(feed));
+    setFeedNotice(null);
     setRenderedBoundary(emptyFeedBoundary);
     setPosts([]);
     setPendingFeedPosts([]);
@@ -940,23 +1001,59 @@ function SessionApp({ initialNotice, resetView }: {
     const pendingAtStart = new Set(reactionIntents.keys());
     const pendingCommentLikesAtStart = new Set(commentLikeIntents.keys());
     const recovery = options.recoveryAfter !== undefined;
+    const scopeKey = feedKey(feed);
+    const retryKey = `head:${generation}:${scopeKey}`;
+    const abortCtrl = new AbortController();
+    feedRetryAbortRef.current?.abort();
+    feedRetryAbortRef.current = abortCtrl;
+    const sessionSig = sessionBoundary.capture().signal;
+    const retrySignal = AbortSignal.any([sessionSig, abortCtrl.signal]);
     const promise = (async () => {
-      const response = await (options.preloaded ?? apiClient.listPosts(feedReadArgs(feed, 1), {
-        scope: String(generation), after: options.recoveryAfter,
-      }));
+      const response = await feedRetryCoordinatorRef.current.run(
+        retryKey,
+        () => (options.preloaded ?? apiClient.listPosts(feedReadArgs(feed, 1), {
+          scope: String(generation), after: options.recoveryAfter, signal: retrySignal,
+        })),
+        {
+          signal: retrySignal,
+          allowAutoRetry: !options.preloaded && !recovery,
+          onBusyCooldown: (retryAfterMs, willAutoRetry) => {
+            if (!ownsResult()) return;
+            scheduleLoadMoreCooldown(retryAfterMs);
+            if (!willAutoRetry && renderedFeedRef.current.posts.length > 0) {
+              setFeedNotice({
+                kind: 'capacity_busy',
+                message: 'Campus feed is temporarily busy. Please try again in a moment.',
+                actionLabel: 'Retry',
+              });
+            }
+          },
+        },
+      );
       if (!ownsResult()) return;
       const highlights = response.highlights ?? [];
       const wire = wireFeedPage(response.posts, highlights);
       const incoming = response.posts.map((post) => mapBackendPost(post, uid)).filter(canRetainPost);
       if (feed.filter === 'for_you') setHomeHighlights(highlights);
       const deferNewPosts = recovery && renderedFeedRef.current.posts.length > 0;
+      if (!deferNewPosts) {
+        feedCursorGuardRef.current.resetScope(scopeKey);
+        setFeedNotice(null);
+      }
       feedCursorRef.current = resolveRecoveryCursor(
         feedCursorRef.current,
         response.cursor,
         deferNewPosts
       );
       const serverHasMore = typeof response.hasMore === 'boolean' ? response.hasMore : wire.full;
-      const next = feedBoundary(feedBoundaryRef.current, 1, wire.ids, serverHasMore, wire.slots);
+      const next = feedBoundary(
+        feedBoundaryRef.current,
+        1,
+        wire.ids,
+        serverHasMore,
+        wire.slots,
+        { preserveContinuation: deferNewPosts && Boolean(feedCursorRef.current) },
+      );
       feedBoundaryRef.current = next;
       setRenderedBoundary(next);
       setHasMorePosts(next.hasMore);
@@ -981,16 +1078,46 @@ function SessionApp({ initialNotice, resetView }: {
         });
       });
     })().catch((error: unknown) => {
-      if (ownsResult() && error instanceof ApiError && denialStatus(error.status)) {
+      if (!ownsResult() || isCancelledRead(error)) throw error;
+      if (error instanceof ApiError && denialStatus(error.status)) {
         discardDeniedFeed(feed);
+        throw error;
+      }
+      const classified = classifyFeedError(error);
+      if (classified.kind === 'cursor_invalid' || classified.kind === 'session_expired') {
+        feedCursorRef.current = null;
+        setHasMorePosts(false);
+        feedBoundaryRef.current = { ...feedBoundaryRef.current, hasMore: false };
+        if (renderedFeedRef.current.posts.length > 0) {
+          setFeedNotice({
+            kind: classified.kind,
+            message: classified.kind === 'session_expired'
+              ? 'Your feed session expired. Refresh to load newer posts.'
+              : 'Could not refresh from this feed position. Refresh to reload.',
+            actionLabel: 'Refresh feed',
+          });
+          return;
+        }
+      }
+      if (classified.kind === 'capacity_busy') {
+        scheduleLoadMoreCooldown(classified.retryAfterMs);
+        if (renderedFeedRef.current.posts.length > 0) {
+          setFeedNotice({
+            kind: 'capacity_busy',
+            message: 'Campus feed is temporarily busy. Please try again in a moment.',
+            actionLabel: 'Retry',
+          });
+          return;
+        }
       }
       throw error;
     }).finally(() => {
+      if (feedRetryAbortRef.current === abortCtrl) feedRetryAbortRef.current = null;
       if (headReadRef.current?.promise === promise) headReadRef.current = null;
     });
     headReadRef.current = { generation, permission, promise };
     return promise;
-  }, [discardDeniedFeed]);
+  }, [discardDeniedFeed, scheduleLoadMoreCooldown]);
 
   const hydrateFromBackend = useCallback(
     async (
@@ -1001,10 +1128,12 @@ function SessionApp({ initialNotice, resetView }: {
       if (!isBackendConfigured() || !authStorage.getToken()) return;
       const epoch = sessionEpoch.current;
       setSavedNotesStatus('loading');
+      cancelFeedRetryTimers();
       invalidateFeedReads(feedRequestSeqRef.current);
       const generation = ++feedRequestSeqRef.current;
       const ownsFeed = ownFeedRequest(feedRequestSeqRef, generation);
       const feed = feedSelectionRef.current;
+      setFeedNotice(null);
       setRenderedFeedGeneration(generation);
       setLoadingMorePosts(false);
       setFeedLoading(false);
@@ -1076,6 +1205,8 @@ function SessionApp({ initialNotice, resetView }: {
     const archiveVersions = new Map<string, number>();
     const pendingOwnedPostIds = new Set<string>();
     const seenAnnouncementKeys = new Set<string>();
+    const restoreTimers = createKeyedTimerRegistry();
+    const { signal: effectSessionSignal } = sessionBoundary.capture();
     const refreshStudyFallback = () => {
       if (!isMountedRef.current || !hasBackendAuth()) return;
       // Never trigger campus-wide Study Hub refetches for users not using Study Hub.
@@ -1124,39 +1255,51 @@ function SessionApp({ initialNotice, resetView }: {
       realtimeClient.subscribe<{ id: string; isArchived: boolean; version?: number }>('post:archived', (ev) => {
         if (!isMountedRef.current || !ev?.id || typeof ev.isArchived !== 'boolean') return;
         if (!acceptArchiveEventVersion(archiveVersions, ev.id, ev.version).accept) return;
-        if (ev.isArchived) {
+        const alreadyPresent = renderedFeedRef.current.posts.some((p) => p.id === ev.id);
+        const alreadyPending = pendingFeedPostsRef.current.some((p) => p.id === ev.id);
+        const isHidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
+        const decision = planArchiveEventAction({
+          isArchived: ev.isArchived,
+          alreadyPresent,
+          alreadyPending,
+          hasBackendAuth: hasBackendAuth(),
+          activeSection: activeSectionRef.current,
+          isHidden,
+        });
+        if (decision.action === 'remove') {
+          restoreTimers.cancel(ev.id);
           setPosts((prev) => prev.filter((p) => p.id !== ev.id));
           setPendingFeedPosts((prev) => prev.filter((p) => p.id !== ev.id));
           purgePostFromFeedCache(feedCacheRef.current, ev.id);
-        } else {
-          const alreadyPresent = renderedFeedRef.current.posts.some((p) => p.id === ev.id);
-          updatePostInteraction(ev.id, (post) => ({ ...post, isArchived: false }));
-          if (!alreadyPresent && hasBackendAuth() && activeSectionRef.current === 'home') {
-            const activeFeed = feedSelectionRef.current;
-            const jitterMs = Math.floor(Math.random() * 1500);
-            window.setTimeout(() => {
-              if (!isMountedRef.current || activeSectionRef.current !== 'home') return;
-              if (renderedFeedRef.current.posts.some((p) => p.id === ev.id)) return;
-              void apiClient
-                .getPost(ev.id)
-                .then((res) => {
-                  if (!isMountedRef.current || !res?.post) return;
-                  const mapped = mapBackendPost(res.post, currentUserIdRef.current);
-                  if (!canRetainPost(mapped) || !matchesFeedScope(mapped, activeFeed)) return;
-                  if (renderedFeedRef.current.posts.some((p) => p.id === mapped.id)) return;
-                  setPendingFeedPosts((prev) =>
-                    queueIncomingFeedPost(
-                      renderedFeedRef.current.posts,
-                      prev,
-                      mapped,
-                      activeFeed,
-                      canRetainPost
-                    )
-                  );
-                })
-                .catch(() => {});
-            }, jitterMs);
-          }
+          return;
+        }
+        updatePostInteraction(ev.id, (post) => ({ ...post, isArchived: false }));
+        if (decision.action === 'fetch_post_no_view') {
+          const activeFeed = feedSelectionRef.current;
+          const jitterMs = Math.floor(Math.random() * 1500);
+          restoreTimers.schedule(ev.id, jitterMs, () => {
+            if (effectSessionSignal.aborted || !isMountedRef.current || activeSectionRef.current !== 'home') return;
+            if (renderedFeedRef.current.posts.some((p) => p.id === ev.id)) return;
+            if (pendingFeedPostsRef.current.some((p) => p.id === ev.id)) return;
+            void apiClient
+              .getPost(ev.id, effectSessionSignal, { recordView: false })
+              .then((res) => {
+                if (effectSessionSignal.aborted || !isMountedRef.current || !res?.post) return;
+                const mapped = mapBackendPost(res.post, currentUserIdRef.current);
+                if (!canRetainPost(mapped) || !matchesFeedScope(mapped, activeFeed)) return;
+                if (renderedFeedRef.current.posts.some((p) => p.id === mapped.id)) return;
+                setPendingFeedPosts((prev) =>
+                  queueIncomingFeedPost(
+                    renderedFeedRef.current.posts,
+                    prev,
+                    mapped,
+                    activeFeed,
+                    canRetainPost
+                  )
+                );
+              })
+              .catch(() => {});
+          });
         }
       }),
       realtimeClient.subscribe<{ postId: string; isOwnPost: boolean }>('post:owned', (ev) => {
@@ -1519,6 +1662,7 @@ function SessionApp({ initialNotice, resetView }: {
       realtimeClient.subscribe<{ community: any }>('community:updated', (ev) => {
         if (!isMountedRef.current || !ev?.community?.id) return;
         const raw = ev.community;
+        communityDetailPortalCache.invalidate((entry) => entry.community?.id === raw.id);
         if (raw.isActive === false || raw.isArchived === true) {
           invalidateCommunity(raw.id, false);
           setCommunities((prev) => prev.filter((c) => c.id !== raw.id));
@@ -1570,9 +1714,15 @@ function SessionApp({ initialNotice, resetView }: {
         if (!isMountedRef.current || !hasBackendAuth()) return;
         const isVisible =
           typeof document === 'undefined' || document.visibilityState === 'visible';
+        const isViewingFunZone = shouldRefreshModuleOnEvent({
+          isLoaded: sectionLoadStateRef.current.funZone === 'loaded',
+          isVisible,
+          activeSection: activeSectionRef.current,
+          relevantSections: ['fun-zone'],
+        });
         const plan = resolveFunZoneScheduleRefresh(
           ev,
-          sectionLoadStateRef.current.funZone === 'loaded',
+          isViewingFunZone,
           isVisible
         );
         if (plan.markIdle) {
@@ -1580,7 +1730,7 @@ function SessionApp({ initialNotice, resetView }: {
           return;
         }
         // U02: Never refetch memes/creative entries on QOTD/battle schedule changes.
-        // Refresh only the changed QOTD/battle stores when loaded and visible.
+        // Refresh only the changed QOTD/battle stores when loaded, visible, and actively viewing Fun Zone.
         if (plan.refreshQotd) {
           void apiClient.getQotd().catch(() => {});
         }
@@ -1596,7 +1746,14 @@ function SessionApp({ initialNotice, resetView }: {
           setNotes((prev) => mergeSavedNoteFlags(prev, prev.some((n) => n.id === mapped.id) ? prev : [mapped, ...prev]));
           return;
         }
-        if (sectionLoadStateRef.current.notes !== 'loaded') {
+        const isVisible =
+          typeof document === 'undefined' || document.visibilityState === 'visible';
+        if (!shouldRefreshModuleOnEvent({
+          isLoaded: sectionLoadStateRef.current.notes === 'loaded',
+          isVisible,
+          activeSection: activeSectionRef.current,
+          relevantSections: ['study-hub', 'saved'],
+        })) {
           sectionLoadStateRef.current.notes = 'idle';
           return;
         }
@@ -1607,6 +1764,7 @@ function SessionApp({ initialNotice, resetView }: {
       }),
     ];
     return () => {
+      restoreTimers.dispose();
       if (studyDebounceTimer !== null) {
         window.clearTimeout(studyDebounceTimer);
         studyDebounceTimer = null;
@@ -1648,6 +1806,9 @@ function SessionApp({ initialNotice, resetView }: {
         isHidden: typeof document !== 'undefined' && document.hidden,
         funZoneLoaded: sectionLoadStateRef.current.funZone === 'loaded',
         studyHubLoaded: sectionLoadStateRef.current.study === 'loaded',
+        notesLoaded: sectionLoadStateRef.current.notes === 'loaded',
+        savedSubTab: navigationState.get('saved:tab', undefined as string | undefined),
+        studySubTab: navigationState.get('study-hub:tab', undefined as string | undefined),
       });
       if (plan.deferred) {
         deferredRecovery = true;
@@ -1696,13 +1857,46 @@ function SessionApp({ initialNotice, resetView }: {
       if (plan.funZone) {
         reads.push(loadFunZoneContent(boundary));
       }
+      if (plan.studyHub) {
+        const doubtsAtStart = new Map(collectionsRef.current.doubts.map((doubt) => [doubt.id, doubt]));
+        reads.push(
+          apiClient.listDoubts().then((res) => {
+            if (ownsSocket() && isMountedRef.current) {
+              setDoubts((current) => !ownsSocket() ? current
+                : mergeRecoveryRecords(current, res.doubts.map(mapBackendDoubt), doubtsAtStart));
+              setStudyStatus('ready');
+            }
+          }),
+        );
+      }
+      if (plan.savedNotes) {
+        reads.push(
+          apiClient.listNotes().then((res) => {
+            if (ownsSocket() && isMountedRef.current) {
+              const next = res.notes.map(mapBackendNote);
+              setNotes((prev) => !ownsSocket() ? prev : mergeSavedNoteFlags(prev, next));
+              setSavedNotesStatus('ready');
+            }
+          }),
+        );
+      }
       if (plan.saved) {
         const savedRead = savedCollection.reconnect();
         if (savedRead) reads.push(savedRead);
       }
+      if (plan.adminReports && isAdminRole(roleRef.current)) {
+        reads.push(
+          apiClient.listReports().then((res) => {
+            if (ownsSocket() && isMountedRef.current) {
+              setReports(res.reports.map(mapBackendReport));
+            }
+          }),
+        );
+      }
       await Promise.allSettled(reads);
     }, (work) => {
-      const timer = window.setTimeout(work, 200 + Math.floor(Math.random() * 1400));
+      const delay = computeReconnectDelayMs(Boolean(activeChatIdRef.current));
+      const timer = window.setTimeout(work, delay);
       return () => window.clearTimeout(timer);
     });
     const handleVisibilityRecovery = () => {
@@ -1798,6 +1992,9 @@ function SessionApp({ initialNotice, resetView }: {
     invalidated.current = true;
     sessionEpoch.current += 1;
     feedRequestSeqRef.current += 1;
+    cancelFeedRetryTimers();
+    feedCursorGuardRef.current.clear();
+    feedRetryCoordinatorRef.current.clearAll();
     sessionBoundary.invalidate();
     if (!keepCredentials) authStorage.clearSession();
     realtimeClient.disconnect();
@@ -1849,12 +2046,30 @@ function SessionApp({ initialNotice, resetView }: {
     const generation = feedRequestSeqRef.current;
     const ownsResult = ownFeedRequest(feedRequestSeqRef, generation);
     if (!feedBoundaryRef.current.hasMore) return;
+    const feed = feedSelectionRef.current;
+    const scopeKey = feedKey(feed);
+    const activeCursor = feedCursorRef.current;
+    if (feedCursorGuardRef.current.isBlocked(scopeKey, activeCursor)) {
+      feedCursorRef.current = null;
+      setHasMorePosts(false);
+      feedBoundaryRef.current = { ...feedBoundaryRef.current, hasMore: false };
+      return;
+    }
+    const retryKey = `page:${generation}:${scopeKey}`;
+    if (feedRetryCoordinatorRef.current.remainingCooldownMs(retryKey) > 0) {
+      return;
+    }
     const request = claimFeedPage(pageReadRef, generation);
     if (!request) return;
-    const feed = feedSelectionRef.current;
     setLoadingMorePosts(true);
     const done = loadingProgress.start();
     let permission = roomAccess.current.revision();
+    const abortCtrl = new AbortController();
+    feedRetryAbortRef.current?.abort();
+    feedRetryAbortRef.current = abortCtrl;
+    const sessionSig = sessionBoundary.capture().signal;
+    const retrySignal = AbortSignal.any([sessionSig, abortCtrl.signal]);
+    let attemptedCursor: string | null = null;
     try {
       const head = headReadRef.current;
       if (head?.generation === generation) await head.promise.catch(() => {});
@@ -1862,10 +2077,37 @@ function SessionApp({ initialNotice, resetView }: {
       const boundary = feedBoundaryRef.current;
       permission = roomAccess.current.revision();
       const nextPage = boundary.page + 1;
+      attemptedCursor = feedCursorRef.current;
+      if (feedCursorGuardRef.current.isBlocked(scopeKey, attemptedCursor)) {
+        feedCursorRef.current = null;
+        setHasMorePosts(false);
+        feedBoundaryRef.current = { ...boundary, hasMore: false };
+        return;
+      }
       const baseline = new Map(renderedFeedRef.current.posts.map((post) => [post.id, post]));
       const pendingAtStart = new Set(reactionIntents.keys());
       const pendingCommentLikesAtStart = new Set(commentLikeIntents.keys());
-      const res = await apiClient.listPosts(feedReadArgs(feed, nextPage, feedCursorRef.current), { scope: String(generation) });
+      const res = await feedRetryCoordinatorRef.current.run(
+        retryKey,
+        () => apiClient.listPosts(
+          feedReadArgs(feed, nextPage, attemptedCursor),
+          { scope: String(generation), signal: retrySignal },
+        ),
+        {
+          signal: retrySignal,
+          onBusyCooldown: (retryAfterMs, willAutoRetry) => {
+            if (!ownsResult() || !request.isCurrent()) return;
+            scheduleLoadMoreCooldown(retryAfterMs);
+            if (!willAutoRetry) {
+              setFeedNotice({
+                kind: 'capacity_busy',
+                message: 'Campus feed is temporarily busy. Please try again in a moment.',
+                actionLabel: 'Retry',
+              });
+            }
+          },
+        },
+      );
       if (!ownsResult() || !request.isCurrent() || feedBoundaryRef.current !== boundary ||
           roomAccess.current.revision() !== permission) return;
       const wire = wireFeedPage(res.posts, res.highlights);
@@ -1876,6 +2118,7 @@ function SessionApp({ initialNotice, resetView }: {
       feedBoundaryRef.current = next;
       setRenderedBoundary(next);
       setHasMorePosts(next.hasMore);
+      setFeedNotice(null);
       const pendingReactions = new Set([...pendingAtStart, ...reactionIntents.keys()]);
       setPosts((prev) => ownsResult()
         ? reconcileFeedPosts(prev, mapped, baseline, next.confirmed, canRetainPost, {
@@ -1884,15 +2127,53 @@ function SessionApp({ initialNotice, resetView }: {
           }) : prev);
     } catch (err) {
       if (roomAccess.current.revision() !== permission) return;
-      if (ownsResult() && err instanceof ApiError && denialStatus(err.status)) discardDeniedFeed(feed);
-      if (ownsResult() && !isCancelledRead(err)) {
-        showToast(err instanceof Error ? err.message : 'Failed to load more posts', 'warning');
+      if (!ownsResult() || isCancelledRead(err)) return;
+      if (err instanceof ApiError && denialStatus(err.status)) {
+        discardDeniedFeed(feed);
+        showToast(err.message, 'warning');
+        return;
       }
+      const classified = classifyFeedError(err);
+      if (classified.kind === 'session_expired') {
+        feedCursorGuardRef.current.block(scopeKey, attemptedCursor);
+        feedCursorRef.current = null;
+        feedBoundaryRef.current = { ...feedBoundaryRef.current, hasMore: false };
+        setHasMorePosts(false);
+        setFeedNotice({
+          kind: 'session_expired',
+          message: 'Your feed session expired. Refresh to load newer posts.',
+          actionLabel: 'Refresh feed',
+        });
+        return;
+      }
+      if (classified.kind === 'cursor_invalid') {
+        feedCursorGuardRef.current.block(scopeKey, attemptedCursor);
+        feedCursorRef.current = null;
+        feedBoundaryRef.current = { ...feedBoundaryRef.current, hasMore: false };
+        setHasMorePosts(false);
+        setFeedNotice({
+          kind: 'cursor_invalid',
+          message: 'Could not continue from this feed position. Refresh to reload.',
+          actionLabel: 'Refresh feed',
+        });
+        return;
+      }
+      if (classified.kind === 'capacity_busy') {
+        scheduleLoadMoreCooldown(classified.retryAfterMs);
+        setFeedNotice({
+          kind: 'capacity_busy',
+          message: 'Campus feed is temporarily busy. Please try again in a moment.',
+          actionLabel: 'Retry',
+        });
+        return;
+      }
+      showToast(err instanceof Error ? err.message : 'Failed to load more posts', 'warning');
     } finally {
+      if (feedRetryAbortRef.current === abortCtrl) feedRetryAbortRef.current = null;
       done();
       if (request.release() && ownsResult()) setLoadingMorePosts(false);
     }
-  }, [discardDeniedFeed]);
+  }, [discardDeniedFeed, scheduleLoadMoreCooldown]);
 
   const selectFeed = useCallback(async (filter: FeedFilter, tag: string | null) => {
     const feed = { filter, tag };
@@ -1921,6 +2202,7 @@ function SessionApp({ initialNotice, resetView }: {
     }
 
     const nextGeneration = ++feedRequestSeqRef.current;
+    cancelFeedRetryTimers();
     invalidateFeedReads(generation);
     const ownsResult = ownFeedRequest(feedRequestSeqRef, nextGeneration);
     const cached = feedCacheRef.current.get(key);
@@ -1943,6 +2225,7 @@ function SessionApp({ initialNotice, resetView }: {
     startTransition(() => {
       setFeedFilter(filter);
       setActiveTagFilter(tag);
+      setFeedNotice(null);
       setPendingFeedPosts([]);
       setRenderedBoundary(feedBoundaryRef.current);
       setRenderedFeedGeneration(nextGeneration);
@@ -1965,7 +2248,47 @@ function SessionApp({ initialNotice, resetView }: {
       if (ownsResult()) setFeedLoading(false);
       done();
     }
-  }, [readFeedHead]);
+  }, [cancelFeedRetryTimers, readFeedHead]);
+
+  const handleFeedNoticeAction = useCallback(() => {
+    const notice = feedNotice;
+    if (!notice) return;
+    if (notice.kind === 'capacity_busy') {
+      if (loadMoreCooldownActive) return;
+      setFeedNotice(null);
+      if (feedBoundaryRef.current.hasMore) {
+        void loadMorePosts();
+      } else {
+        void hydrateFromBackend(user.role, user.id);
+      }
+      return;
+    }
+    // FEED_SESSION_EXPIRED or FEED_CURSOR_INVALID: establish a clean page-1 boundary
+    // while keeping existing posts visible until the fresh response arrives.
+    const feed = feedSelectionRef.current;
+    const scopeKey = feedKey(feed);
+    cancelFeedRetryTimers();
+    feedCursorGuardRef.current.resetScope(scopeKey);
+    feedCursorRef.current = null;
+    feedBoundaryRef.current = emptyFeedBoundary;
+    pageReadRef.current = null;
+    setFeedNotice(null);
+    const generation = ++feedRequestSeqRef.current;
+    invalidateFeedReads(generation - 1);
+    const ownsResult = ownFeedRequest(feedRequestSeqRef, generation);
+    setRenderedFeedGeneration(generation);
+    setLoadingMorePosts(false);
+    const done = loadingProgress.start();
+    void readFeedHead(feed, generation, currentUserIdRef.current, {
+      cachedPosts: renderedFeedRef.current.posts,
+    }).catch((err) => {
+      if (ownsResult() && !isCancelledRead(err)) {
+        showToast(err instanceof Error ? err.message : 'Failed to refresh feed', 'warning');
+      }
+    }).finally(() => {
+      done();
+    });
+  }, [cancelFeedRetryTimers, feedNotice, hydrateFromBackend, loadMoreCooldownActive, loadMorePosts, readFeedHead, user.id, user.role]);
 
   const handleFeedFilterChange = useCallback((filter: FeedFilter) =>
     selectFeed(filter, feedSelectionRef.current.tag), [selectFeed]);
@@ -2492,6 +2815,7 @@ function SessionApp({ initialNotice, resetView }: {
                 : p
             )
           );
+          ownProfilePortalCache.invalidate();
           showToast('Post updated!', 'success');
         })
         .catch((err) => showToast(err instanceof Error ? err.message : 'Failed to edit post', 'warning'));
@@ -2587,12 +2911,13 @@ function SessionApp({ initialNotice, resetView }: {
           setPosts((prev) =>
             prev.map((p) => (p.id === postId ? { ...p, isArchived: res.isArchived } : p))
           );
-          showToast(
+            showToast(
             res.isArchived
               ? 'Post archived — hidden from public feeds'
               : 'Post restored to feed',
             'info'
           );
+          ownProfilePortalCache.invalidate();
         })
         .catch((err) => {
           if (!owns()) return;
@@ -2708,6 +3033,7 @@ function SessionApp({ initialNotice, resetView }: {
           setUser(mapped);
           syncAuthorProfileAcrossState(mapped);
         }
+        ownProfilePortalCache.invalidate();
         showToast(successMessage);
         return true;
       } catch (err) {
@@ -2976,6 +3302,7 @@ function SessionApp({ initialNotice, resetView }: {
             return [createdPost, ...prev];
           });
         }
+        ownProfilePortalCache.invalidate();
         showToast('Published', 'success');
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Failed to publish post';
@@ -3096,6 +3423,7 @@ function SessionApp({ initialNotice, resetView }: {
           );
           if (res.joined) {
             roomAccess.current.allow(communityId, true);
+            communityDetailPortalCache.invalidate((entry) => entry.community?.id === communityId);
             invalidateCommunityDetails(communityId);
             realtimeClient.joinCommunity(communityId);
             void loadCommunityMessages(communityId).catch(() => {});
@@ -3898,6 +4226,9 @@ function SessionApp({ initialNotice, resetView }: {
           hasMore={hasMorePosts}
           isLoadingMore={loadingMorePosts}
           onLoadMore={loadMorePosts}
+          feedNotice={feedNotice}
+          onFeedNoticeAction={handleFeedNoticeAction}
+          loadMoreCooldownActive={loadMoreCooldownActive}
           activeFilter={feedFilter}
           onFilterChange={handleFeedFilterChange}
           pendingNewPostsCount={pendingFeedPosts.filter(({ id }) => !hiddenPostIds.has(id)).length}
@@ -4822,6 +5153,7 @@ function SessionApp({ initialNotice, resetView }: {
               showToast('Announcement broadcasted!');
             }}
             onCommunitiesChanged={() => {
+              communityDetailPortalCache.invalidate();
               if (hasBackendAuth()) {
                 apiClient
                   .listCommunities()

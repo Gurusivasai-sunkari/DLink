@@ -703,10 +703,13 @@ def vote_battle(
         counts["right"],
         body.side,
     )
+    battle_id_val = battle.id
+    # REVIEW-12A.2B.2 (S05/S07): Release pooled DB connection before Redis pub/sub emit.
+    db.close()
     emit_realtime_sync(
         "fun_zone:battle_voted",
         {
-            "id": battle.id,
+            "id": battle_id_val,
             "left": serialized["left"],
             "right": serialized["right"],
             "totalVotes": serialized["totalVotes"],

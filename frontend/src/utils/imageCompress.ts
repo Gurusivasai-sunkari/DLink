@@ -108,9 +108,9 @@ export async function compressImageToWebP(
     });
   } catch {
     if (isHeic) {
-      throw new Error(
-        'HEIC/HEIF photos are not supported by this browser. Please select a JPG, PNG, or WebP image (or set iPhone Camera to Most Compatible).'
-      );
+      // Browsers that cannot decode HEIC/HEIF natively (Chrome/Windows/Firefox/Android)
+      // pass the original file through so the backend converter generates WebP variants.
+      return file;
     }
     throw new Error('Could not process this image. Please choose a valid JPG, PNG, or WebP file.');
   } finally {

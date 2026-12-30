@@ -525,9 +525,13 @@ def create_note(
         "authorName": uploader_name,
         "createdAt": note.createdAt.isoformat(),
     }
+    note_id_val = note.id
+    note_title_val = note.title
+    # REVIEW-12A.2B.2 (S04): Release pooled DB connection before Redis pub/sub emit.
+    db.close()
     emit_realtime_sync(
         "study:note_created",
-        {"id": note.id, "title": note.title, "note": note_payload},
+        {"id": note_id_val, "title": note_title_val, "note": note_payload},
         rooms=["campus:global"],
     )
     return {"note": note_payload}

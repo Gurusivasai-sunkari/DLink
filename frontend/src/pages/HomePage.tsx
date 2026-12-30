@@ -39,6 +39,13 @@ interface HomePageProps {
   hasMore?: boolean;
   isLoadingMore?: boolean;
   onLoadMore?: () => void;
+  feedNotice?: {
+    kind: 'session_expired' | 'cursor_invalid' | 'capacity_busy';
+    message: string;
+    actionLabel: string;
+  } | null;
+  onFeedNoticeAction?: () => void;
+  loadMoreCooldownActive?: boolean;
   activeFilter?: FeedFilter;
   onFilterChange?: (filter: FeedFilter) => void;
   pendingNewPostsCount?: number;
@@ -245,6 +252,9 @@ export const HomePage: React.FC<HomePageProps> = ({
   hasMore = false,
   isLoadingMore = false,
   onLoadMore,
+  feedNotice = null,
+  onFeedNoticeAction,
+  loadMoreCooldownActive = false,
   activeFilter,
   onFilterChange,
   pendingNewPostsCount = 0,
@@ -285,6 +295,7 @@ export const HomePage: React.FC<HomePageProps> = ({
   const [fabMenuOpen, setFabMenuOpen] = useState(false);
 
   const visiblePosts = useMemo(() => {
+    const normalizedTag = activeTag ? activeTag.replace(/^#/, '').toLowerCase() : null;
     const filtered = posts.filter((post) => {
       if (post.isArchived) return false;
       if (!isAdmin && post.moderationStatus !== 'published') return false;
@@ -298,9 +309,8 @@ export const HomePage: React.FC<HomePageProps> = ({
       if (feedFilter === 'confessions') {
         return post.category === 'confession';
       }
-      if (activeTag) {
-        const target = activeTag.replace(/^#/, '').toLowerCase();
-        if (!post.tags.some((t) => t.replace(/^#/, '').toLowerCase() === target)) {
+      if (normalizedTag) {
+        if (!post.tags.some((t) => t.replace(/^#/, '').toLowerCase() === normalizedTag)) {
           return false;
         }
       }
@@ -311,7 +321,7 @@ export const HomePage: React.FC<HomePageProps> = ({
     if (feedFilter === 'for_you') {
       return filtered;
     }
-    return [...filtered].sort(
+    return filtered.sort(
       (a, b) => b.createdAtMs - a.createdAtMs || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0)
     );
   }, [posts, isAdmin, feedFilter, activeTag]);
@@ -397,11 +407,31 @@ export const HomePage: React.FC<HomePageProps> = ({
       )}
       </AnimatePresence>
 
-      {hasMore && onLoadMore && !isLoading && (
+      {feedNotice && visiblePosts.length > 0 && !isLoading && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="rounded-2xl border border-[#E7E3DC] bg-white px-4 py-3 text-center"
+        >
+          <p className="text-xs font-medium text-[#55544E]">{feedNotice.message}</p>
+          {onFeedNoticeAction && (
+            <button
+              type="button"
+              disabled={feedNotice.kind === 'capacity_busy' && loadMoreCooldownActive}
+              onClick={onFeedNoticeAction}
+              className="mt-2.5 inline-flex items-center gap-1.5 rounded-xl bg-[#20211F] px-4 py-1.5 text-xs font-semibold text-white transition hover:bg-[#333532] disabled:opacity-50 cursor-pointer"
+            >
+              {feedNotice.actionLabel}
+            </button>
+          )}
+        </div>
+      )}
+
+      {hasMore && onLoadMore && !isLoading && !feedNotice && (
         <div className="pt-2 flex justify-center">
           <button
             type="button"
-            disabled={isLoadingMore}
+            disabled={isLoadingMore || loadMoreCooldownActive}
             onClick={onLoadMore}
             className="rounded-xl border border-[#E2E8F0] bg-white px-5 py-2.5 text-xs font-semibold text-[#0F172A] hover:bg-[#F1F5F9] disabled:opacity-50 transition cursor-pointer"
           >
@@ -424,6 +454,9 @@ export const HomePage: React.FC<HomePageProps> = ({
     isLoading,
     isLoadingMore,
     onLoadMore,
+    feedNotice,
+    onFeedNoticeAction,
+    loadMoreCooldownActive,
     onRetry,
     onOpenComposer,
     onAdminModeratePost,

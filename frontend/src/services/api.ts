@@ -303,18 +303,20 @@ export const apiClient = {
       body: JSON.stringify(payload),
     });
   },
-  getMyProfileStats() {
-    return request<{ stats: { myPostsCount: number; archivedCount: number; savedCount: number } }>(
-      '/api/users/me/stats'
+  getMyProfileStats(options?: SharedReadOptions) {
+    return sharedGet<{ stats: { myPostsCount: number; archivedCount: number; savedCount: number } }>(
+      '/api/users/me/stats',
+      { ...options, group: 'own-profile' }
     );
   },
-  getMyProfilePosts(params?: { page?: number; limit?: number }) {
+  getMyProfilePosts(params?: { page?: number; limit?: number }, options?: SharedReadOptions) {
     const qs = new URLSearchParams();
     if (params?.page) qs.set('page', String(params.page));
     if (params?.limit) qs.set('limit', String(params.limit));
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return request<{ posts: any[]; page?: number; limit?: number; total?: number; hasMore?: boolean }>(
-      `/api/users/me/posts${suffix}`
+    return sharedGet<{ posts: any[]; page?: number; limit?: number; total?: number; hasMore?: boolean }>(
+      `/api/users/me/posts${suffix}`,
+      { ...options, group: 'own-profile' }
     );
   },
   toggleArchivePost(postId: string) {

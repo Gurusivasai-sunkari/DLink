@@ -615,8 +615,10 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
 
   useEffect(() => {
     const q = studentSearch.trim();
-    // REVIEW-11B.1 Item 08: Defer initial directory fetch until a module needing it is active.
-    if (activeModule !== 'staff' && activeModule !== 'communities' && !q) {
+    // REVIEW-11B.1 Item 08 & REVIEW-12B.1B.2 P05: Only fetch directory rows
+    // while a module needing Student Directory is active (even when q is non-empty).
+    if (activeModule !== 'staff' && activeModule !== 'communities') {
+      setDirectoryLoading(false);
       return;
     }
     const seq = ++directorySeqRef.current;

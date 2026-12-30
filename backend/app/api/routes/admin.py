@@ -339,18 +339,22 @@ def _invalidate_and_emit_comment_change(
     *,
     prev_status: ModerationStatus,
     new_status: ModerationStatus,
+    fence=None,
 ) -> None:
     """Scoped post-commit cache invalidation + engagement delta + realtime events for comments."""
     from app.services.feed_cache import (
+        abort_pool_engagement_mutation,
         invalidate_comment_fragments,
         record_pool_engagement_delta,
     )
 
     invalidate_comment_fragments(comment.postId, db)
     if prev_status == ModerationStatus.PUBLISHED and new_status != ModerationStatus.PUBLISHED:
-        record_pool_engagement_delta(db, comment.postId, "c", -1)
+        record_pool_engagement_delta(db, comment.postId, "c", -1, fence=fence)
     elif prev_status != ModerationStatus.PUBLISHED and new_status == ModerationStatus.PUBLISHED:
-        record_pool_engagement_delta(db, comment.postId, "c", 1)
+        record_pool_engagement_delta(db, comment.postId, "c", 1, fence=fence)
+    elif fence is not None:
+        abort_pool_engagement_mutation(fence)
 
     parent_post = db.query(Post).filter(Post.id == comment.postId).first()
     if parent_post is None:
@@ -791,7 +795,9 @@ def list_reports(
     page_size: int = Query(default=25, alias="pageSize", ge=1, le=100),
     db: Session = Depends(get_db),
 ):
-    q = db.query(Report).options(selectinload(Report.reporter))
+    # REVIEW-12A.2B.3 (A04): Reporter users are already batched into users_by_id below;
+    # avoid redundant selectinload(Report.reporter) query on every reports page.
+    q = db.query(Report)
     if status_filter and status_filter.upper() == "ACTIVE":
         q = q.filter(
             Report.status.in_(
@@ -889,8 +895,10 @@ def list_reports(
     )
     comms_by_id = (
         {
-            c.id: c.name
-            for c in db.query(Community).filter(Community.id.in_(community_ids)).all()
+            cid: cname
+            for cid, cname in db.query(Community.id, Community.name)
+            .filter(Community.id.in_(community_ids))
+            .all()
         }
         if community_ids
         else {}
@@ -956,7 +964,7 @@ def list_reports(
                 "reporterName": (
                     users_by_id[r.reporterId].displayName
                     if r.reporterId and r.reporterId in users_by_id
-                    else (r.reporter.displayName if r.reporter else "Deleted User")
+                    else "Deleted User"
                 ),
                 "resolutionAction": r.resolutionAction,
                 "resolutionReason": r.resolutionReason,
@@ -1121,8 +1129,26 @@ def moderate_report_action(
         )
         db.add(reporter_notif)
 
-    db.commit()
+    comment_fence = None
+    if (
+        content_deleted
+        and report.targetType == "Comment"
+        and prev_comment_status == ModerationStatus.PUBLISHED
+    ):
+        from app.services.feed_cache import begin_pool_engagement_mutation
+        _c_fence_row = db.query(Comment.postId).filter(Comment.id == report.targetId).first()
+        if _c_fence_row is not None:
+            comment_fence = begin_pool_engagement_mutation(db, _c_fence_row[0], "c")
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        if comment_fence is not None:
+            from app.services.feed_cache import abort_pool_engagement_mutation
+            abort_pool_engagement_mutation(comment_fence)
+        raise
     execute_media_cleanup(db, cleanup_ids)
+    msg_del_event: tuple[str, dict] | None = None
     if content_deleted:
         if report.targetType == "Post":
             target_post = db.query(Post).filter(Post.id == report.targetId).first()
@@ -1141,42 +1167,91 @@ def moderate_report_action(
                     target_comment,
                     prev_status=prev_comment_status or ModerationStatus.PUBLISHED,
                     new_status=ModerationStatus.REMOVED,
+                    fence=comment_fence,
                 )
+            elif comment_fence is not None:
+                from app.services.feed_cache import abort_pool_engagement_mutation
+                abort_pool_engagement_mutation(comment_fence)
         elif report.targetType == "CommunityMessage":
             target_msg = db.query(CommunityMessage).filter(CommunityMessage.id == report.targetId).first()
             if target_msg is not None:
-                emit_realtime_sync(
-                    "community:message:deleted",
+                msg_del_event = (
+                    f"community:{target_msg.communityId}",
                     {"communityId": target_msg.communityId, "messageId": target_msg.id},
-                    rooms=[f"community:{target_msg.communityId}"],
                 )
+    # REVIEW-12A.2C.2B (T01): Materialize all plain event & response payloads before closing
+    # the pooled DB connection so Redis pub/sub emits never hold a DB connection.
+    pending_notifs: list[Notification] = []
     if reporter_notif is not None:
-        _emit_created_notifications([reporter_notif])
+        pending_notifs.append(reporter_notif)
     if slip_notifs:
-        _emit_created_notifications(slip_notifs)
-    report_payload = _emit_report_updated(report)
-    if issued_slip is not None:
+        pending_notifs.extend(slip_notifs)
+    notif_events = [
+        (
+            f"user:{n.userId}",
+            {
+                "notification": {
+                    "id": n.id,
+                    "category": n.category,
+                    "title": n.title,
+                    "body": n.body,
+                    "targetSection": n.targetSection,
+                    "read": n.read,
+                    "createdAt": n.createdAt.isoformat() if n.createdAt else datetime.now(timezone.utc).isoformat(),
+                }
+            },
+        )
+        for n in pending_notifs
+    ]
+    report_payload = {
+        "id": report.id,
+        "status": report.status.value,
+        "resolutionAction": report.resolutionAction,
+        "resolutionReason": report.resolutionReason,
+        "resolvedAt": report.resolvedAt.isoformat() if report.resolvedAt else None,
+    }
+    pink_slip_payload = (
+        {
+            "id": issued_slip.id,
+            "userId": issued_slip.userId,
+            "slipNumber": issued_slip.slipNumber,
+            "reason": issued_slip.reason,
+            "status": issued_slip.status,
+            "reportId": issued_slip.reportId,
+            "createdAt": issued_slip.createdAt.isoformat(),
+        }
+        if issued_slip
+        else None
+    )
+    enforcement_payload = (
+        {
+            "userId": issued_slip.userId,
+            "strikeCount": issued_slip.slipNumber,
+            "escalatedToSuperAdmin": escalated_to_super_admin,
+        }
+        if issued_slip is not None
+        else None
+    )
+    db.close()
+
+    if msg_del_event is not None:
+        emit_realtime_sync("community:message:deleted", msg_del_event[1], rooms=[msg_del_event[0]])
+    for room, payload in notif_events:
+        try:
+            emit_realtime_sync("notification:created", payload, rooms=[room])
+        except Exception:
+            pass
+    emit_realtime_sync("moderation:report_updated", {"report": report_payload}, rooms=["role:admin"])
+    if enforcement_payload is not None:
         emit_realtime_sync(
             "moderation:enforcement_updated",
-            {"userId": issued_slip.userId, "strikeCount": issued_slip.slipNumber, "escalatedToSuperAdmin": escalated_to_super_admin},
+            enforcement_payload,
             rooms=["role:super_admin"],
         )
     return {
         "report": report_payload,
         "contentDeleted": content_deleted,
-        "pinkSlip": (
-            {
-                "id": issued_slip.id,
-                "userId": issued_slip.userId,
-                "slipNumber": issued_slip.slipNumber,
-                "reason": issued_slip.reason,
-                "status": issued_slip.status,
-                "reportId": issued_slip.reportId,
-                "createdAt": issued_slip.createdAt.isoformat(),
-            }
-            if issued_slip
-            else None
-        ),
+        "pinkSlip": pink_slip_payload,
         "escalatedToSuperAdmin": escalated_to_super_admin,
     }
 
@@ -1658,14 +1733,26 @@ def decide_ml_moderation_log(
             },
         )
     )
-    db.commit()
-
     from app.services.feed_cache import (
+        abort_pool_engagement_mutation,
+        begin_pool_engagement_mutation,
         invalidate_comment_fragments,
         invalidate_global_for_you_pool,
         invalidate_post_fragments,
         record_pool_engagement_delta,
     )
+    ml_comment_fence = None
+    if approved_comment is not None:
+        ml_comment_fence = begin_pool_engagement_mutation(db, approved_comment.postId, "c")
+    elif was_published_comment_removed and deleted_comment is not None:
+        ml_comment_fence = begin_pool_engagement_mutation(db, deleted_comment.postId, "c")
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        abort_pool_engagement_mutation(ml_comment_fence)
+        raise
+
     if approved_post is not None or deleted_post is not None:
         invalidate_global_for_you_pool(db)
         if approved_post is not None:
@@ -1675,10 +1762,10 @@ def decide_ml_moderation_log(
             invalidate_post_fragments(deleted_post.id, db)
             invalidate_comment_fragments(deleted_post.id, db)
     elif approved_comment is not None:
-        record_pool_engagement_delta(db, approved_comment.postId, "c", 1)
+        record_pool_engagement_delta(db, approved_comment.postId, "c", 1, fence=ml_comment_fence)
         invalidate_comment_fragments(approved_comment.postId, db)
     elif was_published_comment_removed and deleted_comment is not None:
-        record_pool_engagement_delta(db, deleted_comment.postId, "c", -1)
+        record_pool_engagement_delta(db, deleted_comment.postId, "c", -1, fence=ml_comment_fence)
         invalidate_comment_fragments(deleted_comment.postId, db)
 
     if cleanup_ids:
@@ -1867,12 +1954,24 @@ def admin_remove_comment(
             metadataJson={"postId": comment.postId, "reason": clean_reason},
         )
     )
-    db.commit()
+    from app.services.feed_cache import abort_pool_engagement_mutation, begin_pool_engagement_mutation
+    rm_fence = (
+        begin_pool_engagement_mutation(db, comment.postId, "c")
+        if prev_status == ModerationStatus.PUBLISHED
+        else None
+    )
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        abort_pool_engagement_mutation(rm_fence)
+        raise
     _invalidate_and_emit_comment_change(
         db,
         comment,
         prev_status=prev_status,
         new_status=ModerationStatus.REMOVED,
+        fence=rm_fence,
     )
     return {"ok": True}
 

@@ -76,6 +76,10 @@ function Assert-ImageReference([string]$Image) {
     $pattern='^ghcr\.io/[a-z0-9](?:[a-z0-9-]*[a-z0-9])?/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*(?:/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*@sha256:[a-f0-9]{64}$'
     Assert-Condition ($Image -cmatch $pattern -and -not (Test-Placeholder $Image)) 'An immutable GHCR image digest is required.'
 }
+function Assert-RedisImageReference([string]$RedisImage) {
+    $pattern='^(?:docker\.io/library/)?redis:7\.4-alpine@sha256:[a-f0-9]{64}$'
+    Assert-Condition ($RedisImage -cmatch $pattern -and -not (Test-Placeholder $RedisImage)) 'An approved pinned redis:7.4-alpine@sha256:<digest> image reference is required.'
+}
 function Get-SecretMap {
     $secrets = @{}
     try {
@@ -110,8 +114,16 @@ function Test-LocalConfiguration([string]$ParametersPath, [string]$SettingsPath,
     }
     Assert-Condition ($p.location -match '^[a-z][a-z0-9]{1,39}$' -and -not (Test-Placeholder $p.location)) 'Invalid region format.'
     Assert-Condition ($p.environmentId -match '^[a-z][a-z0-9-]{1,30}$' -and -not (Test-Placeholder $p.environmentId)) 'Invalid environment identifier.'
+    if ($p.environmentId -ceq 'production') {
+        Assert-Condition ($p.location -ceq 'indiasouthcentral') 'Production deployments must target the owner-approved Hyderabad region (indiasouthcentral).'
+    }
     Assert-Condition ($p.sku -ceq 'B2') 'Only B2 is allowed.'
     Assert-ImageReference $p.image
+    if ($UseSitecontainers) {
+        Assert-Condition ($p.redisImage -is [string]) 'redisImage must be a string.'
+        Assert-RedisImageReference $p.redisImage
+        Assert-Condition ($p.uvicornWorkers -is [string] -and $p.uvicornWorkers -cin @('1','2')) "uvicornWorkers must be '1' or '2'."
+    }
     Assert-Origin $p.frontendOrigin 'frontendOrigin'
     if ($p.customApiHostname) { Assert-Origin "https://$($p.customApiHostname)" 'customApiHostname' }
     Assert-Condition ($p.healthCheckPath -ceq '/api/health/live') 'DB-free liveness health check (/api/health/live) is required for recurring Azure probes.'

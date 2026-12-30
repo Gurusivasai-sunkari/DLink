@@ -36,7 +36,11 @@ def mod_db():
     db = TestingSession()
 
     def override_get_db():
-        yield db
+        req_db = TestingSession()
+        try:
+            yield req_db
+        finally:
+            req_db.close()
 
     fastapi_app.dependency_overrides[get_db] = override_get_db
     try:
