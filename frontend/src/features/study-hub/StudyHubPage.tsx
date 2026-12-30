@@ -1,4 +1,6 @@
 import { MediaGallery } from '../../components/media/MediaGallery';
+import { apiClient } from '../../services/api';
+import { realtimeClient } from '../../services/realtime';
 import { accountStorageKey } from '../../services/sessionStoragePolicy';
 import { sessionBoundary } from '../../services/sessionBoundary';
 import { createMutationLocks, clearSubmittedDraft } from '../../services/mutationOwnership';
@@ -270,8 +272,101 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
     'dlink_v1_study_experiences',
     []
   );
+  const [serverExperiences, setServerExperiences] = useState<StudyExperience[] | null>(null);
+  const [postingExp, setPostingExp] = useState(false);
+
+  const mapServerExperience = (raw: any): StudyExperience => {
+    const isAnon = Boolean(raw.isAnonymous);
+    const name = raw.author?.displayName || 'Student';
+    const initials = name
+      .split(/\s+/)
+      .filter(Boolean)
+      .slice(0, 2)
+      .map((p: string) => p[0]?.toUpperCase() || '')
+      .join('') || 'S';
+    return {
+      id: raw.id,
+      category: (raw.category || 'Exam Prep') as StudyExperienceCategory,
+      title: raw.title,
+      courseOrTopic: raw.topic || undefined,
+      content: raw.content,
+      isAnonymous: isAnon,
+      authorId: raw.isOwn ? user.id : undefined,
+      ...(isAnon || !raw.author
+        ? {}
+        : {
+            author: {
+              id: raw.author.id,
+              name,
+              handle: raw.author.id,
+              avatarColor: '#6366f1',
+              initials,
+              department: raw.author.department || '',
+              year: raw.author.year || '',
+              verified: true,
+            },
+          }),
+      timestamp: raw.createdAt ? new Date(raw.createdAt).toLocaleDateString() : 'Today',
+      likes: Number(raw.likes || 0),
+      likedByMe: Boolean(raw.liked),
+    };
+  };
+
+  useEffect(() => {
+    if (!hasRealBackend) return;
+    let cancelled = false;
+    apiClient
+      .listExperiences({ limit: 30 })
+      .then((res) => {
+        if (cancelled) return;
+        setServerExperiences((res.experiences || []).map(mapServerExperience));
+      })
+      .catch(() => {
+        if (!cancelled) setExperienceError('Unable to load campus experiences right now.');
+      });
+
+    const onRefresh = (ev: Event) => {
+      const data = (ev as CustomEvent<any>).detail;
+      if (Array.isArray(data?.experiences)) {
+        setServerExperiences(data.experiences.map(mapServerExperience));
+      }
+    };
+    window.addEventListener('dlink:study-experiences-refresh', onRefresh);
+    const unsubCreated = realtimeClient.subscribe<{ id?: string; experience?: any }>(
+      'study:experience_created',
+      (ev) => {
+        if (!ev?.experience?.id) return;
+        const mapped = mapServerExperience(ev.experience);
+        setServerExperiences((prev) => {
+          const list = prev ?? [];
+          return list.some((x) => x.id === mapped.id) ? list : [mapped, ...list];
+        });
+      }
+    );
+    const unsubDeleted = realtimeClient.subscribe<{ id?: string }>('study:experience_deleted', (ev) => {
+      if (!ev?.id) return;
+      setServerExperiences((prev) => (prev ? prev.filter((x) => x.id !== ev.id) : prev));
+    });
+    const unsubLike = realtimeClient.subscribe<{ id?: string; likes?: number }>(
+      'study:experience_like_updated',
+      (ev) => {
+        if (!ev?.id || typeof ev.likes !== 'number') return;
+        setServerExperiences((prev) =>
+          prev ? prev.map((x) => (x.id === ev.id ? { ...x, likes: ev.likes! } : x)) : prev
+        );
+      }
+    );
+    return () => {
+      cancelled = true;
+      window.removeEventListener('dlink:study-experiences-refresh', onRefresh);
+      unsubCreated();
+      unsubDeleted();
+      unsubLike();
+    };
+  }, [hasRealBackend]);
+
   const visibleExperiences = hasRealBackend
-    ? experiences.filter((e) => !INITIAL_EXPERIENCES.some((demo) => demo.id === e.id))
+    ? (serverExperiences ?? [])
     : experiences.length > 0
       ? experiences
       : INITIAL_EXPERIENCES;
@@ -351,9 +446,36 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
     });
   }, [doubts, doubtStatus, normalizedSearch]);
 
-  const handleShareExperienceSubmit = (e: React.FormEvent) => {
+  const handleShareExperienceSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!expTitle.trim() || !expContent.trim()) return;
+    if (!expTitle.trim() || !expContent.trim() || postingExp) return;
+    if (hasRealBackend) {
+      setPostingExp(true);
+      try {
+        const res = await apiClient.createExperience({
+          category: expCategory,
+          title: expTitle.trim(),
+          topic: expCourse.trim(),
+          content: expContent.trim(),
+          isAnonymous: expAnon,
+        });
+        const mapped = mapServerExperience(res.experience);
+        setServerExperiences((prev) => {
+          const list = prev ?? [];
+          return list.some((x) => x.id === mapped.id) ? list : [mapped, ...list];
+        });
+        setExperienceError(null);
+        setExpTitle('');
+        setExpCourse('');
+        setExpContent('');
+        setExpModalOpen(false);
+      } catch (err: any) {
+        setExperienceError(err?.message || 'Could not publish your experience. Your draft is still here.');
+      } finally {
+        setPostingExp(false);
+      }
+      return;
+    }
     const newExp: StudyExperience = {
       id: crypto.randomUUID(),
       category: expCategory,
@@ -398,6 +520,33 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
   };
 
   const handleToggleExpLike = (expId: string) => {
+    if (hasRealBackend) {
+      const prevSnapshot = serverExperiences;
+      setServerExperiences((prev) =>
+        prev
+          ? prev.map((e) =>
+              e.id === expId
+                ? {
+                    ...e,
+                    likedByMe: !e.likedByMe,
+                    likes: e.likedByMe ? Math.max(0, e.likes - 1) : e.likes + 1,
+                  }
+                : e
+            )
+          : prev
+      );
+      apiClient
+        .toggleExperienceLike(expId)
+        .then((res) => {
+          setServerExperiences((prev) =>
+            prev ? prev.map((e) => (e.id === expId ? { ...e, likedByMe: res.liked, likes: res.likes } : e)) : prev
+          );
+        })
+        .catch(() => {
+          setServerExperiences(prevSnapshot);
+        });
+      return;
+    }
     setExperiences((prev) =>
       prev.map((e) =>
         e.id === expId
@@ -604,7 +753,14 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
                                 type="button"
                                 onClick={() => {
                                   setOpenMenuId(null);
-                                  setExperiences((prev) => prev.filter((item) => item.id !== exp.id));
+                                  if (hasRealBackend) {
+                                    apiClient
+                                      .deleteExperience(exp.id)
+                                      .then(() => setServerExperiences((prev) => (prev ? prev.filter((item) => item.id !== exp.id) : prev)))
+                                      .catch(() => setExperienceError('Unable to delete experience.'));
+                                  } else {
+                                    setExperiences((prev) => prev.filter((item) => item.id !== exp.id));
+                                  }
                                 }}
                                 className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-rose-600 hover:bg-rose-50 cursor-pointer"
                               >

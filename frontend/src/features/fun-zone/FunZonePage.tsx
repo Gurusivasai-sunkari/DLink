@@ -734,6 +734,57 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
     };
   }, [hasBackend]);
 
+  // REVIEW-13 F02/F03: Apply schedule-updated and reconnect-recovery QOTD/battle responses
+  // dispatched by App.tsx directly to rendered Fun Zone state (zero discarded responses).
+  useEffect(() => {
+    if (!hasBackend) return;
+    const onQotd = (ev: Event) => {
+      const data = (ev as CustomEvent<any>).detail;
+      if (!data?.question) return;
+      const questionId = data.question.id ?? null;
+      const sameQuestion = activeQotd.current === questionId;
+      activeQotd.current = questionId;
+      setQotdId(questionId);
+      setQotdPrompt(data.question.prompt);
+      const maybeSuggester = (data.question as { suggestedBy?: string }).suggestedBy;
+      setQotdSuggestedBy(maybeSuggester || 'Campus Member');
+      if (Array.isArray(data.responses)) {
+        setQotdAnswers((prev) =>
+          activeQotd.current !== questionId
+            ? prev
+            : mergeRecoveryRecords(
+                sameQuestion ? prev : [],
+                data.responses.map((r: any) => ({
+                  id: r.id,
+                  authorLabel: r.authorLabel,
+                  isAnonymous: r.isAnonymous,
+                  isOwn: Boolean(r.isOwn),
+                  text: r.text,
+                  timestamp: 'Today',
+                  reactions: { like: 0, fire: 0, laugh: 0 },
+                  myReaction: '' as const,
+                  replies: [],
+                })),
+                sameQuestion ? new Map(prev.map((x) => [x.id, x])) : new Map()
+              )
+        );
+      }
+    };
+    const onBattles = (ev: Event) => {
+      const data = (ev as CustomEvent<any>).detail;
+      if (!Array.isArray(data?.battles)) return;
+      setBattles((prev) =>
+        mergeRecoveryRecords(prev, data.battles, new Map(prev.map((x) => [x.id, x])))
+      );
+    };
+    window.addEventListener('dlink:funzone-qotd', onQotd);
+    window.addEventListener('dlink:funzone-battles', onBattles);
+    return () => {
+      window.removeEventListener('dlink:funzone-qotd', onQotd);
+      window.removeEventListener('dlink:funzone-battles', onBattles);
+    };
+  }, [hasBackend]);
+
   useEffect(() => {
     if (!hasBackend) return;
     const unsubItem = realtimeClient.subscribe<{

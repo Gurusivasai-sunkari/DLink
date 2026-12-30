@@ -1729,13 +1729,29 @@ function SessionApp({ initialNotice, resetView }: {
           sectionLoadStateRef.current.funZone = 'idle';
           return;
         }
-        // U02: Never refetch memes/creative entries on QOTD/battle schedule changes.
-        // Refresh only the changed QOTD/battle stores when loaded, visible, and actively viewing Fun Zone.
+        // U02 / REVIEW-13 F02: Apply refreshed QOTD/battle responses to active Fun Zone state
+        // via shared schedule event so newly activated or closed items update immediately.
         if (plan.refreshQotd) {
-          void apiClient.getQotd().catch(() => {});
+          void apiClient
+            .getQotd()
+            .then((res) => {
+              if (!isMountedRef.current || !hasBackendAuth()) return;
+              window.dispatchEvent(new CustomEvent('dlink:funzone-qotd', { detail: res }));
+            })
+            .catch(() => {
+              sectionLoadStateRef.current.funZone = 'idle';
+            });
         }
         if (plan.refreshBattles) {
-          void apiClient.listBattles().catch(() => {});
+          void apiClient
+            .listBattles()
+            .then((res) => {
+              if (!isMountedRef.current || !hasBackendAuth()) return;
+              window.dispatchEvent(new CustomEvent('dlink:funzone-battles', { detail: res }));
+            })
+            .catch(() => {
+              sectionLoadStateRef.current.funZone = 'idle';
+            });
         }
       }),
       realtimeClient.subscribe<{ id?: string; note?: any }>('study:note_created', (ev) => {
@@ -1856,6 +1872,20 @@ function SessionApp({ initialNotice, resetView }: {
       }
       if (plan.funZone) {
         reads.push(loadFunZoneContent(boundary));
+        reads.push(
+          apiClient.getQotd().then((res) => {
+            if (ownsSocket() && isMountedRef.current) {
+              window.dispatchEvent(new CustomEvent('dlink:funzone-qotd', { detail: res }));
+            }
+          }),
+        );
+        reads.push(
+          apiClient.listBattles().then((res) => {
+            if (ownsSocket() && isMountedRef.current) {
+              window.dispatchEvent(new CustomEvent('dlink:funzone-battles', { detail: res }));
+            }
+          }),
+        );
       }
       if (plan.studyHub) {
         const doubtsAtStart = new Map(collectionsRef.current.doubts.map((doubt) => [doubt.id, doubt]));
@@ -1865,6 +1895,13 @@ function SessionApp({ initialNotice, resetView }: {
               setDoubts((current) => !ownsSocket() ? current
                 : mergeRecoveryRecords(current, res.doubts.map(mapBackendDoubt), doubtsAtStart));
               setStudyStatus('ready');
+            }
+          }),
+        );
+        reads.push(
+          apiClient.listExperiences({ limit: 30 }).then((res) => {
+            if (ownsSocket() && isMountedRef.current) {
+              window.dispatchEvent(new CustomEvent('dlink:study-experiences-refresh', { detail: res }));
             }
           }),
         );
@@ -1885,10 +1922,39 @@ function SessionApp({ initialNotice, resetView }: {
         if (savedRead) reads.push(savedRead);
       }
       if (plan.adminReports && isAdminRole(roleRef.current)) {
+        const resolvedAtStart = new Set<string>();
+        const baselineReportIds = new Set<string>();
+        setReports((snapshot) => {
+          for (const r of snapshot) {
+            baselineReportIds.add(r.id);
+            if (r.status !== 'Pending') resolvedAtStart.add(r.id);
+          }
+          return snapshot;
+        });
         reads.push(
           apiClient.listReports().then((res) => {
             if (ownsSocket() && isMountedRef.current) {
-              setReports(res.reports.map(mapBackendReport));
+              const incoming = res.reports.map(mapBackendReport);
+              setReports((current) => {
+                if (!ownsSocket()) return current;
+                // F04: Preserve any report resolved/dismissed locally or via realtime while
+                // this recovery GET was in flight so older responses never resurrect resolved rows.
+                const currentById = new Map(current.map((r) => [r.id, r]));
+                const merged = incoming.map((r) => {
+                  const cur = currentById.get(r.id);
+                  if (cur && cur.status !== 'Pending' && r.status === 'Pending' && !resolvedAtStart.has(r.id)) {
+                    return cur;
+                  }
+                  return r;
+                });
+                const seenIds = new Set(merged.map((r) => r.id));
+                for (const cur of current) {
+                  if (!seenIds.has(cur.id) && !baselineReportIds.has(cur.id)) {
+                    merged.unshift(cur);
+                  }
+                }
+                return merged;
+              });
             }
           }),
         );

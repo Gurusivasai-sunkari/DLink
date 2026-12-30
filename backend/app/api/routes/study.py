@@ -8,7 +8,18 @@ from sqlalchemy.orm import Session, joinedload, selectinload
 from app.database.session import get_db
 from app.integrations.realtime.socketio_server import emit_realtime_sync
 from app.middleware.rate_limit import content_write_rate_limiter, report_rate_limiter
-from app.models import DoubtAnswer, Report, StudyDoubt, StudyNote, User, UserRole
+from app.models import (
+    DoubtAnswer,
+    ModerationStatus,
+    Report,
+    StudyDoubt,
+    StudyExperience,
+    StudyExperienceLike,
+    StudyExperienceReply,
+    StudyNote,
+    User,
+    UserRole,
+)
 from app.moderation.pipeline import moderation_pipeline
 from app.security.jwt import AuthPayload
 from app.security.rbac import get_current_user
@@ -585,3 +596,462 @@ def report_note(
             detail="You have already reported this resource.",
         )
     return {"report": {"id": report.id, "status": report.status.value}}
+
+
+# ---------------------------------------------------------------------------
+# REVIEW-13 F01 — Backend-backed Study Experiences (shared, privacy-safe)
+# ---------------------------------------------------------------------------
+
+_ALLOWED_EXPERIENCE_CATEGORIES = frozenset({
+    "Exam Tips",
+    "Course Review",
+    "Placement",
+    "Project",
+    "Internship",
+    "Campus Life",
+    "General",
+})
+
+
+class CreateExperienceRequest(BaseModel):
+    category: str = Field(min_length=1, max_length=40)
+    title: str = Field(min_length=3, max_length=200)
+    topic: str = Field(default="", max_length=120)
+    content: str = Field(min_length=3, max_length=4000)
+    isAnonymous: bool = False
+
+
+class CreateExperienceReplyRequest(BaseModel):
+    content: str = Field(min_length=1, max_length=1500)
+    isAnonymous: bool = False
+
+
+def _serialize_experience(
+    exp: StudyExperience,
+    *,
+    viewer_id: str,
+    like_count: int,
+    liked_by_me: bool,
+    reply_count: int,
+    author: User | None,
+) -> dict:
+    return {
+        "id": exp.id,
+        "category": exp.category,
+        "title": exp.title,
+        "topic": exp.topic,
+        "content": exp.content,
+        "isAnonymous": bool(exp.isAnonymous),
+        "isOwn": exp.authorId == viewer_id,
+        "likes": int(like_count),
+        "liked": bool(liked_by_me),
+        "replyCount": int(reply_count),
+        "moderationStatus": exp.moderationStatus.value,
+        "createdAt": exp.createdAt.isoformat(),
+        "updatedAt": exp.updatedAt.isoformat(),
+        "author": None
+        if (exp.isAnonymous or author is None)
+        else {
+            "id": author.id,
+            "displayName": author.displayName,
+            "avatarId": author.avatarId,
+            "department": author.department,
+            "year": author.year,
+        },
+    }
+
+
+@router.get("/experiences")
+def list_experiences(
+    category: str | None = None,
+    limit: int = 20,
+    beforeCreatedAt: str | None = None,
+    beforeId: str | None = None,
+    auth: AuthPayload = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    from datetime import datetime as _dt
+    from sqlalchemy import and_, func, or_
+
+    eff_limit = max(1, min(limit, 50))
+    q = (
+        db.query(StudyExperience)
+        .options(joinedload(StudyExperience.author))
+        .filter(StudyExperience.moderationStatus == ModerationStatus.PUBLISHED)
+    )
+    if category and category != "All":
+        q = q.filter(StudyExperience.category == category)
+    if beforeCreatedAt and beforeId:
+        try:
+            anchor_dt = _dt.fromisoformat(beforeCreatedAt.replace("Z", "+00:00"))
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid pagination cursor.")
+        q = q.filter(
+            or_(
+                StudyExperience.createdAt < anchor_dt,
+                and_(StudyExperience.createdAt == anchor_dt, StudyExperience.id < beforeId),
+            )
+        )
+    rows = (
+        q.order_by(StudyExperience.createdAt.desc(), StudyExperience.id.desc())
+        .limit(eff_limit + 1)
+        .all()
+    )
+    has_more = len(rows) > eff_limit
+    page_rows = rows[:eff_limit]
+    exp_ids = [r.id for r in page_rows]
+
+    like_counts: dict[str, int] = {}
+    viewer_likes: set[str] = set()
+    reply_counts: dict[str, int] = {}
+    if exp_ids:
+        like_counts = dict(
+            db.query(StudyExperienceLike.experienceId, func.count(StudyExperienceLike.id))
+            .filter(StudyExperienceLike.experienceId.in_(exp_ids))
+            .group_by(StudyExperienceLike.experienceId)
+            .all()
+        )
+        viewer_likes = {
+            r[0]
+            for r in db.query(StudyExperienceLike.experienceId)
+            .filter(
+                StudyExperienceLike.experienceId.in_(exp_ids),
+                StudyExperienceLike.userId == auth.user_id,
+            )
+            .all()
+        }
+        reply_counts = dict(
+            db.query(StudyExperienceReply.experienceId, func.count(StudyExperienceReply.id))
+            .filter(
+                StudyExperienceReply.experienceId.in_(exp_ids),
+                StudyExperienceReply.moderationStatus == ModerationStatus.PUBLISHED,
+            )
+            .group_by(StudyExperienceReply.experienceId)
+            .all()
+        )
+
+    items = [
+        _serialize_experience(
+            r,
+            viewer_id=auth.user_id,
+            like_count=like_counts.get(r.id, 0),
+            liked_by_me=r.id in viewer_likes,
+            reply_count=reply_counts.get(r.id, 0),
+            author=r.author,
+        )
+        for r in page_rows
+    ]
+    next_cursor = (
+        {"beforeCreatedAt": page_rows[-1].createdAt.isoformat(), "beforeId": page_rows[-1].id}
+        if has_more and page_rows
+        else None
+    )
+    return {"experiences": items, "hasMore": has_more, "nextCursor": next_cursor}
+
+
+@router.post("/experiences", status_code=status.HTTP_201_CREATED, dependencies=[Depends(content_write_rate_limiter)])
+def create_experience(
+    body: CreateExperienceRequest,
+    auth: AuthPayload = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    title = body.title.strip()
+    content = body.content.strip()
+    category = body.category.strip()
+    topic = body.topic.strip()
+    if len(title) < 3 or len(content) < 3:
+        raise HTTPException(status_code=400, detail="Title and content cannot be blank.")
+    if category not in _ALLOWED_EXPERIENCE_CATEGORIES:
+        category = "General"
+
+    decision = moderation_pipeline.evaluate(db, f"{title}\n{content}", "post")
+    if decision.flagged:
+        raise HTTPException(
+            status_code=status.HTTP_202_ACCEPTED,
+            detail="Experience matched restricted keywords and requires moderation review.",
+        )
+
+    exp = StudyExperience(
+        authorId=auth.user_id,
+        category=category,
+        title=title,
+        topic=topic,
+        content=content,
+        isAnonymous=body.isAnonymous,
+        moderationStatus=ModerationStatus.PUBLISHED,
+    )
+    db.add(exp)
+    db.commit()
+    db.refresh(exp)
+    author = None if exp.isAnonymous else db.query(User).filter(User.id == auth.user_id).first()
+
+    # Never broadcast viewer-specific isOwn=True globally.
+    public_payload = _serialize_experience(
+        exp, viewer_id="", like_count=0, liked_by_me=False, reply_count=0, author=author
+    )
+    emit_realtime_sync(
+        "study:experience_created",
+        {"id": exp.id, "experience": public_payload},
+        rooms=["campus:global"],
+    )
+    return {"experience": {**public_payload, "isOwn": True}}
+
+
+@router.get("/experiences/{experience_id}")
+def get_experience(
+    experience_id: str,
+    auth: AuthPayload = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    from sqlalchemy import func
+
+    exp = (
+        db.query(StudyExperience)
+        .options(joinedload(StudyExperience.author))
+        .filter(
+            StudyExperience.id == experience_id,
+            StudyExperience.moderationStatus == ModerationStatus.PUBLISHED,
+        )
+        .first()
+    )
+    if exp is None:
+        raise HTTPException(status_code=404, detail="Experience not found.")
+    like_cnt = (
+        db.query(func.count(StudyExperienceLike.id))
+        .filter(StudyExperienceLike.experienceId == exp.id)
+        .scalar()
+        or 0
+    )
+    liked = (
+        db.query(StudyExperienceLike.id)
+        .filter(
+            StudyExperienceLike.experienceId == exp.id,
+            StudyExperienceLike.userId == auth.user_id,
+        )
+        .first()
+        is not None
+    )
+    reply_cnt = (
+        db.query(func.count(StudyExperienceReply.id))
+        .filter(
+            StudyExperienceReply.experienceId == exp.id,
+            StudyExperienceReply.moderationStatus == ModerationStatus.PUBLISHED,
+        )
+        .scalar()
+        or 0
+    )
+    return {
+        "experience": _serialize_experience(
+            exp,
+            viewer_id=auth.user_id,
+            like_count=like_cnt,
+            liked_by_me=liked,
+            reply_count=reply_cnt,
+            author=exp.author,
+        )
+    }
+
+
+@router.delete("/experiences/{experience_id}")
+def delete_experience(
+    experience_id: str,
+    auth: AuthPayload = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    exp = db.query(StudyExperience).filter(StudyExperience.id == experience_id).first()
+    if exp is None:
+        raise HTTPException(status_code=404, detail="Experience not found.")
+    is_admin = auth.role in (UserRole.ADMIN, UserRole.SUPER_ADMIN)
+    if exp.authorId != auth.user_id and not is_admin:
+        raise HTTPException(status_code=403, detail="Not authorized to delete this experience.")
+    db.delete(exp)
+    db.commit()
+    emit_realtime_sync("study:experience_deleted", {"id": experience_id}, rooms=["campus:global"])
+    return {"deleted": True, "id": experience_id}
+
+
+@router.post("/experiences/{experience_id}/like")
+def toggle_experience_like(
+    experience_id: str,
+    auth: AuthPayload = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    from sqlalchemy import func
+
+    exp = (
+        db.query(StudyExperience.id)
+        .filter(
+            StudyExperience.id == experience_id,
+            StudyExperience.moderationStatus == ModerationStatus.PUBLISHED,
+        )
+        .first()
+    )
+    if exp is None:
+        raise HTTPException(status_code=404, detail="Experience not found.")
+
+    existing = (
+        db.query(StudyExperienceLike)
+        .filter(
+            StudyExperienceLike.experienceId == experience_id,
+            StudyExperienceLike.userId == auth.user_id,
+        )
+        .first()
+    )
+    if existing is not None:
+        db.delete(existing)
+        liked = False
+    else:
+        db.add(StudyExperienceLike(experienceId=experience_id, userId=auth.user_id))
+        liked = True
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        liked = True
+
+    total = int(
+        db.query(func.count(StudyExperienceLike.id))
+        .filter(StudyExperienceLike.experienceId == experience_id)
+        .scalar()
+        or 0
+    )
+    emit_realtime_sync(
+        "study:experience_like_updated",
+        {"id": experience_id, "likes": total},
+        rooms=["campus:global"],
+    )
+    return {"id": experience_id, "liked": liked, "likes": total}
+
+
+@router.get("/experiences/{experience_id}/replies")
+def list_experience_replies(
+    experience_id: str,
+    auth: AuthPayload = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    rows = (
+        db.query(StudyExperienceReply)
+        .options(joinedload(StudyExperienceReply.author))
+        .filter(
+            StudyExperienceReply.experienceId == experience_id,
+            StudyExperienceReply.moderationStatus == ModerationStatus.PUBLISHED,
+        )
+        .order_by(StudyExperienceReply.createdAt.asc(), StudyExperienceReply.id.asc())
+        .limit(100)
+        .all()
+    )
+    return {
+        "replies": [
+            {
+                "id": r.id,
+                "experienceId": r.experienceId,
+                "content": r.content,
+                "isAnonymous": bool(r.isAnonymous),
+                "isOwn": r.authorId == auth.user_id,
+                "createdAt": r.createdAt.isoformat(),
+                "author": None
+                if (r.isAnonymous or r.author is None)
+                else {
+                    "id": r.author.id,
+                    "displayName": r.author.displayName,
+                    "avatarId": r.author.avatarId,
+                    "department": r.author.department,
+                    "year": r.author.year,
+                },
+            }
+            for r in rows
+        ]
+    }
+
+
+@router.post("/experiences/{experience_id}/replies", status_code=status.HTTP_201_CREATED, dependencies=[Depends(content_write_rate_limiter)])
+def create_experience_reply(
+    experience_id: str,
+    body: CreateExperienceReplyRequest,
+    auth: AuthPayload = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    content = body.content.strip()
+    if not content:
+        raise HTTPException(status_code=400, detail="Reply cannot be blank.")
+    exp = (
+        db.query(StudyExperience.id)
+        .filter(
+            StudyExperience.id == experience_id,
+            StudyExperience.moderationStatus == ModerationStatus.PUBLISHED,
+        )
+        .first()
+    )
+    if exp is None:
+        raise HTTPException(status_code=404, detail="Experience not found.")
+    decision = moderation_pipeline.evaluate(db, content, "comment")
+    if decision.flagged:
+        raise HTTPException(
+            status_code=status.HTTP_202_ACCEPTED,
+            detail="Reply matched restricted keywords and requires moderation review.",
+        )
+
+    reply = StudyExperienceReply(
+        experienceId=experience_id,
+        authorId=auth.user_id,
+        content=content,
+        isAnonymous=body.isAnonymous,
+        moderationStatus=ModerationStatus.PUBLISHED,
+    )
+    db.add(reply)
+    db.commit()
+    db.refresh(reply)
+    author = None if reply.isAnonymous else db.query(User).filter(User.id == auth.user_id).first()
+    public_payload = {
+        "id": reply.id,
+        "experienceId": reply.experienceId,
+        "content": reply.content,
+        "isAnonymous": bool(reply.isAnonymous),
+        "isOwn": False,
+        "createdAt": reply.createdAt.isoformat(),
+        "author": None
+        if (reply.isAnonymous or author is None)
+        else {
+            "id": author.id,
+            "displayName": author.displayName,
+            "avatarId": author.avatarId,
+            "department": author.department,
+            "year": author.year,
+        },
+    }
+    emit_realtime_sync(
+        "study:experience_reply_created",
+        {"experienceId": experience_id, "reply": public_payload},
+        rooms=["campus:global"],
+    )
+    return {"reply": {**public_payload, "isOwn": True}}
+
+
+@router.delete("/experiences/{experience_id}/replies/{reply_id}")
+def delete_experience_reply(
+    experience_id: str,
+    reply_id: str,
+    auth: AuthPayload = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    reply = (
+        db.query(StudyExperienceReply)
+        .filter(
+            StudyExperienceReply.id == reply_id,
+            StudyExperienceReply.experienceId == experience_id,
+        )
+        .first()
+    )
+    if reply is None:
+        raise HTTPException(status_code=404, detail="Reply not found.")
+    is_admin = auth.role in (UserRole.ADMIN, UserRole.SUPER_ADMIN)
+    if reply.authorId != auth.user_id and not is_admin:
+        raise HTTPException(status_code=403, detail="Not authorized to delete this reply.")
+    db.delete(reply)
+    db.commit()
+    emit_realtime_sync(
+        "study:experience_reply_deleted",
+        {"experienceId": experience_id, "replyId": reply_id},
+        rooms=["campus:global"],
+    )
+    return {"deleted": True, "id": reply_id}

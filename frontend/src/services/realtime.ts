@@ -171,18 +171,41 @@ export class RealtimeService {
       this.stopVisibilityListener = () => document.removeEventListener('visibilitychange', handleVisibility);
     }
 
+    const MAX_EXHAUSTED_RETRY_CYCLES = 3;
     let exhaustedRetryAttempt = 0;
+    let retryBudgetExhausted = false;
     const clearRetryTimer = () => {
       if (this.retryTimer !== undefined) {
         clearTimeout(this.retryTimer);
         this.retryTimer = undefined;
       }
     };
+    const isOnline = () => typeof navigator === 'undefined' || navigator.onLine !== false;
+    const isVisible = () => typeof document === 'undefined' || document.visibilityState === 'visible';
+    const scheduleBoundedRetry = () => {
+      if (!isCurrent() || authRejected || sock.connected || retryBudgetExhausted) return;
+      if (!isOnline() || !isVisible()) return;
+      if (exhaustedRetryAttempt >= MAX_EXHAUSTED_RETRY_CYCLES) {
+        retryBudgetExhausted = true;
+        return;
+      }
+      if (typeof window === 'undefined' || typeof window.setTimeout !== 'function') return;
+      clearRetryTimer();
+      exhaustedRetryAttempt += 1;
+      const baseMs = Math.min(60000, 15000 * Math.pow(2, exhaustedRetryAttempt - 1));
+      const jitterMs = Math.floor(Math.random() * 2000);
+      this.retryTimer = window.setTimeout(() => {
+        this.retryTimer = undefined;
+        if (!isCurrent() || authRejected || sock.connected || !isOnline() || !isVisible()) return;
+        sock.connect();
+      }, baseMs + jitterMs);
+    };
 
     sock.on('connect', () => {
       if (!isCurrent()) return;
       idleDisconnected = false;
       exhaustedRetryAttempt = 0;
+      retryBudgetExhausted = false;
       clearRetryTimer();
       // Fresh socket connection: reset per-connection confirmed/pending state and rejoin once.
       this.confirmedRooms.clear();
@@ -233,17 +256,7 @@ export class RealtimeService {
       if (!isCurrent() || authRejected) return;
       handlers.onConnectChange?.(false);
       handlers.onError?.('Live chat connection is temporarily unavailable.', { isAuthError: false });
-      if (typeof window !== 'undefined' && typeof window.setTimeout === 'function') {
-        clearRetryTimer();
-        exhaustedRetryAttempt = Math.min(exhaustedRetryAttempt + 1, 6);
-        const baseMs = Math.min(60000, 15000 * Math.pow(1.5, exhaustedRetryAttempt - 1));
-        const jitterMs = Math.floor(Math.random() * 4000);
-        this.retryTimer = window.setTimeout(() => {
-          this.retryTimer = undefined;
-          if (!isCurrent() || authRejected || sock.connected) return;
-          sock.connect();
-        }, baseMs + jitterMs);
-      }
+      scheduleBoundedRetry();
     });
 
     sock.on('community:message', (payload: RealtimeMessagePayload) => {

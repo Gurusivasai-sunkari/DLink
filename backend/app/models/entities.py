@@ -1014,3 +1014,81 @@ class ModerationLog(Base):
         Index("ModerationLog_adminDecision_mlScore_idx", "adminDecision", "mlScore"),
         Index("ModerationLog_createdAt_idx", "createdAt"),
     )
+
+
+class StudyExperience(Base):
+    __tablename__ = "StudyExperience"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_id)
+    authorId: Mapped[str] = mapped_column(ForeignKey("User.id", ondelete="CASCADE"), nullable=False)
+    category: Mapped[str] = mapped_column(String(40), nullable=False)
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    topic: Mapped[str] = mapped_column(String(120), default="", server_default="", nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    isAnonymous: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False)
+    moderationStatus: Mapped[ModerationStatus] = mapped_column(
+        Enum(ModerationStatus, name="ModerationStatus"),
+        default=ModerationStatus.PUBLISHED,
+        nullable=False,
+    )
+    createdAt: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
+    updatedAt: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False
+    )
+
+    author: Mapped["User"] = relationship(foreign_keys=[authorId])
+    likes: Mapped[list["StudyExperienceLike"]] = relationship(
+        back_populates="experience", cascade="all, delete-orphan"
+    )
+    replies: Mapped[list["StudyExperienceReply"]] = relationship(
+        back_populates="experience", cascade="all, delete-orphan"
+    )
+
+    __table_args__ = (
+        Index("StudyExperience_mod_created_id_idx", "moderationStatus", "createdAt", "id"),
+        Index("StudyExperience_cat_mod_created_idx", "category", "moderationStatus", "createdAt"),
+        Index("StudyExperience_authorId_createdAt_idx", "authorId", "createdAt"),
+    )
+
+
+class StudyExperienceLike(Base):
+    __tablename__ = "StudyExperienceLike"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_id)
+    experienceId: Mapped[str] = mapped_column(
+        ForeignKey("StudyExperience.id", ondelete="CASCADE"), nullable=False
+    )
+    userId: Mapped[str] = mapped_column(ForeignKey("User.id", ondelete="CASCADE"), nullable=False)
+    createdAt: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
+
+    experience: Mapped["StudyExperience"] = relationship(back_populates="likes")
+
+    __table_args__ = (
+        UniqueConstraint("experienceId", "userId", name="StudyExperienceLike_exp_user_key"),
+        Index("StudyExperienceLike_experienceId_idx", "experienceId"),
+    )
+
+
+class StudyExperienceReply(Base):
+    __tablename__ = "StudyExperienceReply"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_id)
+    experienceId: Mapped[str] = mapped_column(
+        ForeignKey("StudyExperience.id", ondelete="CASCADE"), nullable=False
+    )
+    authorId: Mapped[str] = mapped_column(ForeignKey("User.id", ondelete="CASCADE"), nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    isAnonymous: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False)
+    moderationStatus: Mapped[ModerationStatus] = mapped_column(
+        Enum(ModerationStatus, name="ModerationStatus"),
+        default=ModerationStatus.PUBLISHED,
+        nullable=False,
+    )
+    createdAt: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
+
+    experience: Mapped["StudyExperience"] = relationship(back_populates="replies")
+    author: Mapped["User"] = relationship(foreign_keys=[authorId])
+
+    __table_args__ = (
+        Index("StudyExperienceReply_exp_mod_created_idx", "experienceId", "moderationStatus", "createdAt"),
+    )

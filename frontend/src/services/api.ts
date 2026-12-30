@@ -697,6 +697,65 @@ export const apiClient = {
   listDoubts() {
     return request<{ doubts: StudyDoubt[] }>('/api/study/doubts');
   },
+  listExperiences(params: { category?: string; limit?: number; beforeCreatedAt?: string; beforeId?: string } = {}) {
+    const q = new URLSearchParams();
+    if (params.category && params.category !== 'All') q.set('category', params.category);
+    if (params.limit) q.set('limit', String(params.limit));
+    if (params.beforeCreatedAt) q.set('beforeCreatedAt', params.beforeCreatedAt);
+    if (params.beforeId) q.set('beforeId', params.beforeId);
+    const qs = q.toString();
+    return request<{
+      experiences: Array<{
+        id: string;
+        category: string;
+        title: string;
+        topic: string;
+        content: string;
+        isAnonymous: boolean;
+        isOwn: boolean;
+        likes: number;
+        liked: boolean;
+        replyCount: number;
+        moderationStatus: string;
+        createdAt: string;
+        updatedAt: string;
+        author: { id: string; displayName: string; avatarId?: string | null; department?: string | null; year?: string | null } | null;
+      }>;
+      hasMore: boolean;
+      nextCursor: { beforeCreatedAt: string; beforeId: string } | null;
+    }>(`/api/study/experiences${qs ? `?${qs}` : ''}`);
+  },
+  createExperience(payload: { category: string; title: string; topic?: string; content: string; isAnonymous?: boolean }) {
+    return request<{ experience: any }>('/api/study/experiences', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  deleteExperience(id: string) {
+    return request<{ deleted: boolean; id: string }>(`/api/study/experiences/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+  toggleExperienceLike(id: string) {
+    return request<{ id: string; liked: boolean; likes: number }>(`/api/study/experiences/${encodeURIComponent(id)}/like`, {
+      method: 'POST',
+    });
+  },
+  listExperienceReplies(id: string) {
+    return request<{ replies: Array<any> }>(`/api/study/experiences/${encodeURIComponent(id)}/replies`);
+  },
+  createExperienceReply(id: string, payload: { content: string; isAnonymous?: boolean }) {
+    return request<{ reply: any }>(`/api/study/experiences/${encodeURIComponent(id)}/replies`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  deleteExperienceReply(experienceId: string, replyId: string) {
+    return request<{ deleted: boolean; id: string }>(
+      `/api/study/experiences/${encodeURIComponent(experienceId)}/replies/${encodeURIComponent(replyId)}`,
+      { method: 'DELETE' }
+    );
+  },
   createDoubt(payload: {
     subject: string;
     department: string;

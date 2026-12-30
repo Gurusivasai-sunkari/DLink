@@ -23,7 +23,7 @@ def test_alembic_single_head_is_0017() -> None:
     script = ScriptDirectory.from_config(cfg)
     heads = script.get_heads()
     assert len(heads) == 1
-    assert heads[0] == "0020_notification_user_created_idx"
+    assert heads[0] == "0021_study_experiences"
     assert script.get_revision("0017_feed_performance_indexes") is not None
     rev = script.get_revision("0017_feed_performance_indexes")
     assert rev.down_revision == "0016_chat_message_idempotency"
