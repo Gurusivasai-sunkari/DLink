@@ -3,8 +3,14 @@ import {
   createReactionBaselineTracker,
   createReactionSequencer,
   createSerializedTargetQueue,
-  resolveReactionErrorOutcome,
+  createUncertainTargetTracker,
+  executeSerializedReaction,
 } from './services/reactionOrdering';
+import {
+  currentExperienceEventSeq,
+  nextExperienceRecoveryId,
+} from './services/studyReconciliation';
+import { currentQotdReplyEventSeq } from './services/recoveryReconciliation';
 import {
   acceptArchiveEventVersion,
   consumePendingOwnedPost,
@@ -324,6 +330,7 @@ function SessionApp({ initialNotice, resetView }: {
   // Bumped on logout so late responses can't restore the old session's data.
   const openMicReactionSeqRef = useRef(createReactionSequencer());
   const openMicReactionQueueRef = useRef(createSerializedTargetQueue());
+  const openMicReactionUncertainRef = useRef(createUncertainTargetTracker());
   const openMicReactionBaselineRef = useRef(
     createReactionBaselineTracker<{
       likes: number;
@@ -1749,12 +1756,15 @@ function SessionApp({ initialNotice, resetView }: {
         // via shared schedule event so newly activated or closed items update immediately.
         if (plan.refreshQotd) {
           const qotdRequestedAt = Date.now();
+          const qotdStartReplySeq = currentQotdReplyEventSeq();
           void apiClient
             .getQotd()
             .then((res) => {
               if (!isMountedRef.current || !hasBackendAuth()) return;
               window.dispatchEvent(
-                new CustomEvent('dlink:funzone-qotd', { detail: { ...res, __requestedAt: qotdRequestedAt } }),
+                new CustomEvent('dlink:funzone-qotd', {
+                  detail: { ...res, __requestedAt: qotdRequestedAt, __startReplyEventSeq: qotdStartReplySeq },
+                }),
               );
             })
             .catch(() => {
@@ -1913,10 +1923,15 @@ function SessionApp({ initialNotice, resetView }: {
       if (plan.funZone) {
         reads.push(loadFunZoneContent(boundary));
         const qotdRequestStartedAt = Date.now();
+        const qotdStartReplySeq = currentQotdReplyEventSeq();
         reads.push(
           apiClient.getQotd().then((res) => {
             if (ownsSocket() && isMountedRef.current) {
-              window.dispatchEvent(new CustomEvent('dlink:funzone-qotd', { detail: { ...res, __requestedAt: qotdRequestStartedAt } }));
+              window.dispatchEvent(
+                new CustomEvent('dlink:funzone-qotd', {
+                  detail: { ...res, __requestedAt: qotdRequestStartedAt, __startReplyEventSeq: qotdStartReplySeq },
+                }),
+              );
             }
           }),
         );
@@ -1942,15 +1957,23 @@ function SessionApp({ initialNotice, resetView }: {
         );
       }
       if (plan.studyExperiences) {
-        // S01: Stamp request dispatch timestamp & session epoch BEFORE the async GET starts.
+        // S01 / FH05 R01: Stamp timestamp, session epoch, monotonic event seq & recovery ID BEFORE the initial GET starts.
         const requestedAt = Date.now();
         const dispatchEpoch = sessionEpoch.current;
+        const startEventSeq = currentExperienceEventSeq();
+        const recoveryId = nextExperienceRecoveryId();
         reads.push(
           apiClient.listExperiences({ limit: 30 }).then((res) => {
             if (ownsSocket() && isMountedRef.current && dispatchEpoch === sessionEpoch.current) {
               window.dispatchEvent(
                 new CustomEvent('dlink:study-experiences-refresh', {
-                  detail: { ...res, __requestedAt: requestedAt, __dispatchEpoch: dispatchEpoch },
+                  detail: {
+                    ...res,
+                    __requestedAt: requestedAt,
+                    __dispatchEpoch: dispatchEpoch,
+                    __startEventSeq: startEventSeq,
+                    __recoveryId: recoveryId,
+                  },
                 }),
               );
             }
@@ -2116,6 +2139,7 @@ function SessionApp({ initialNotice, resetView }: {
     feedRetryCoordinatorRef.current.clearAll();
     openMicReactionSeqRef.current.advanceSession(sessionEpoch.current);
     openMicReactionQueueRef.current.clearAll();
+    openMicReactionUncertainRef.current.clearAll();
     openMicReactionBaselineRef.current.clear();
     sessionBoundary.invalidate();
     if (!keepCredentials) authStorage.clearSession();
@@ -4840,93 +4864,50 @@ function SessionApp({ initialNotice, resetView }: {
               const ownerEpoch = sessionEpoch.current;
               const ownerToken = authStorage.getToken();
               const op = openMicReactionSeqRef.current.next(targetKey, ownerEpoch);
-              void openMicReactionQueueRef.current
-                .enqueue(targetKey, () => {
-                  if (sessionEpoch.current !== ownerEpoch || !ownerToken || authStorage.getToken() !== ownerToken) {
-                    return Promise.resolve(null);
-                  }
-                  return apiClient.toggleCreativeLike(entryId);
-                })
-                .then((res) => {
-                  if (res === null) return;
-                  if (sessionEpoch.current !== ownerEpoch) return;
-                  const currentBase = openMicReactionBaselineRef.current.get(targetKey) ?? fallbackBaseline;
-                  openMicReactionBaselineRef.current.confirm(targetKey, {
-                    likes: res.likes,
-                    likedByMe: res.liked,
-                    reactions: res.reactions ? { ...res.reactions } : currentBase.reactions,
-                    myReaction: res.myReaction !== undefined
+              void executeSerializedReaction({
+                targetKey,
+                op,
+                ownerEpoch,
+                getCurrentEpoch: () => sessionEpoch.current,
+                canDispatch: () => Boolean(ownerToken && authStorage.getToken() === ownerToken),
+                sequencer: openMicReactionSeqRef.current,
+                queue: openMicReactionQueueRef.current,
+                baselineTracker: openMicReactionBaselineRef.current,
+                uncertainTracker: openMicReactionUncertainRef.current,
+                fallbackBaseline,
+                mutate: () => apiClient.toggleCreativeLike(entryId),
+                toConfirmedState: (res, currentBase) => ({
+                  likes: res.likes,
+                  likedByMe: res.liked,
+                  reactions: res.reactions ? { ...res.reactions } : currentBase.reactions,
+                  myReaction:
+                    res.myReaction !== undefined
                       ? (res.myReaction as '' | 'laugh' | 'fire' | 'skull')
                       : currentBase.myReaction,
-                  });
-                  if (!openMicReactionSeqRef.current.isCurrent(targetKey, op, sessionEpoch.current)) return;
-                  openMicReactionSeqRef.current.settle(targetKey, op);
-                  openMicReactionBaselineRef.current.delete(targetKey);
+                }),
+                reconcile: () => apiClient.getCreativeReactionState(entryId),
+                applyUi: (state) => {
                   setOpenMic((prev) =>
                     prev.map((e) =>
                       e.id === entryId
                         ? {
                             ...e,
-                            likedByMe: res.liked,
-                            likes: res.likes,
-                            ...(res.reactions ? { reactions: res.reactions } : {}),
-                            ...(res.myReaction !== undefined
-                              ? { myReaction: res.myReaction as '' | 'laugh' | 'fire' | 'skull' }
-                              : {}),
+                            likes: state.likes,
+                            likedByMe: state.likedByMe,
+                            reactions: state.reactions,
+                            myReaction: state.myReaction,
                           }
-                        : e
-                    )
+                        : e,
+                    ),
                   );
-                })
-                .catch(async (err) => {
-                  if (!openMicReactionSeqRef.current.isCurrent(targetKey, op, sessionEpoch.current)) return;
-                  const fallback = openMicReactionBaselineRef.current.get(targetKey) ?? fallbackBaseline;
-                  const outcome = await resolveReactionErrorOutcome(
-                    err,
-                    () => apiClient.getCreativeReactionState(entryId),
-                    fallback,
-                  );
-                  if (!openMicReactionSeqRef.current.isCurrent(targetKey, op, sessionEpoch.current)) return;
-                  if (sessionEpoch.current !== ownerEpoch) return;
-                  if (outcome.status === 'reconciled') {
-                    openMicReactionBaselineRef.current.confirm(targetKey, outcome.state);
-                    openMicReactionSeqRef.current.settle(targetKey, op);
-                    openMicReactionBaselineRef.current.delete(targetKey);
-                    setOpenMic((prev) =>
-                      prev.map((e) =>
-                        e.id === entryId
-                          ? {
-                              ...e,
-                              likes: outcome.state.likes,
-                              likedByMe: outcome.state.likedByMe,
-                              reactions: outcome.state.reactions,
-                              myReaction: outcome.state.myReaction,
-                            }
-                          : e
-                      )
-                    );
-                  } else if (outcome.status === 'rolled_back') {
-                    openMicReactionSeqRef.current.settle(targetKey, op);
-                    openMicReactionBaselineRef.current.delete(targetKey);
-                    setOpenMic((prev) =>
-                      prev.map((e) =>
-                        e.id === entryId
-                          ? {
-                              ...e,
-                              likes: outcome.state.likes,
-                              likedByMe: outcome.state.likedByMe,
-                              reactions: outcome.state.reactions,
-                              myReaction: outcome.state.myReaction,
-                            }
-                          : e
-                      )
-                    );
-                    showToast(err instanceof Error ? err.message : 'Like failed', 'warning');
-                  } else {
-                    openMicReactionSeqRef.current.settle(targetKey, op);
-                    showToast('Connection lost while updating like. Please refresh to confirm.', 'warning');
-                  }
-                });
+                },
+                onRolledBack: (err) => {
+                  showToast(err instanceof Error ? err.message : 'Like failed', 'warning');
+                },
+                onUncertain: () => {
+                  showToast('Connection lost while updating like. Please refresh to confirm.', 'warning');
+                },
+              });
             }
           }}
           onCreativeReacted={(entryId, reactions) => {
@@ -4958,88 +4939,47 @@ function SessionApp({ initialNotice, resetView }: {
               const ownerEpoch = sessionEpoch.current;
               const ownerToken = authStorage.getToken();
               const op = openMicReactionSeqRef.current.next(targetKey, ownerEpoch);
-              void openMicReactionQueueRef.current
-                .enqueue(targetKey, () => {
-                  if (sessionEpoch.current !== ownerEpoch || !ownerToken || authStorage.getToken() !== ownerToken) {
-                    return Promise.resolve(null);
-                  }
-                  return apiClient.reactCreativeEntry(entryId, key);
-                })
-                .then((res) => {
-                  if (res === null) return;
-                  if (sessionEpoch.current !== ownerEpoch) return;
-                  openMicReactionBaselineRef.current.confirm(targetKey, {
-                    reactions: { ...res.reactions },
-                    myReaction: res.myReaction,
-                    likes: res.reactions.laugh,
-                    likedByMe: res.myReaction === 'laugh',
-                  });
-                  if (!openMicReactionSeqRef.current.isCurrent(targetKey, op, sessionEpoch.current)) return;
-                  openMicReactionSeqRef.current.settle(targetKey, op);
-                  openMicReactionBaselineRef.current.delete(targetKey);
+              void executeSerializedReaction({
+                targetKey,
+                op,
+                ownerEpoch,
+                getCurrentEpoch: () => sessionEpoch.current,
+                canDispatch: () => Boolean(ownerToken && authStorage.getToken() === ownerToken),
+                sequencer: openMicReactionSeqRef.current,
+                queue: openMicReactionQueueRef.current,
+                baselineTracker: openMicReactionBaselineRef.current,
+                uncertainTracker: openMicReactionUncertainRef.current,
+                fallbackBaseline,
+                mutate: () => apiClient.reactCreativeEntry(entryId, key),
+                toConfirmedState: (res) => ({
+                  reactions: { ...res.reactions },
+                  myReaction: res.myReaction,
+                  likes: res.reactions.laugh,
+                  likedByMe: res.myReaction === 'laugh',
+                }),
+                reconcile: () => apiClient.getCreativeReactionState(entryId),
+                applyUi: (state) => {
                   setOpenMic((prev) =>
                     prev.map((e) =>
                       e.id === entryId
                         ? {
                             ...e,
-                            reactions: res.reactions,
-                            myReaction: res.myReaction,
-                            likes: res.reactions.laugh,
-                            likedByMe: res.myReaction === 'laugh',
+                            reactions: state.reactions,
+                            myReaction: state.myReaction,
+                            likes: state.likes,
+                            likedByMe: state.likedByMe,
                           }
-                        : e
-                    )
+                        : e,
+                    ),
                   );
-                })
-                .catch(async (err) => {
-                  if (!openMicReactionSeqRef.current.isCurrent(targetKey, op, sessionEpoch.current)) return;
-                  const fallback = openMicReactionBaselineRef.current.get(targetKey) ?? fallbackBaseline;
-                  const outcome = await resolveReactionErrorOutcome(
-                    err,
-                    () => apiClient.getCreativeReactionState(entryId),
-                    fallback,
-                  );
-                  if (!openMicReactionSeqRef.current.isCurrent(targetKey, op, sessionEpoch.current)) return;
-                  if (sessionEpoch.current !== ownerEpoch) return;
-                  if (outcome.status === 'reconciled') {
-                    openMicReactionBaselineRef.current.confirm(targetKey, outcome.state);
-                    openMicReactionSeqRef.current.settle(targetKey, op);
-                    openMicReactionBaselineRef.current.delete(targetKey);
-                    setOpenMic((prev) =>
-                      prev.map((e) =>
-                        e.id === entryId
-                          ? {
-                              ...e,
-                              reactions: outcome.state.reactions,
-                              myReaction: outcome.state.myReaction,
-                              likes: outcome.state.likes,
-                              likedByMe: outcome.state.likedByMe,
-                            }
-                          : e
-                      )
-                    );
-                  } else if (outcome.status === 'rolled_back') {
-                    openMicReactionSeqRef.current.settle(targetKey, op);
-                    openMicReactionBaselineRef.current.delete(targetKey);
-                    setOpenMic((prev) =>
-                      prev.map((e) =>
-                        e.id === entryId
-                          ? {
-                              ...e,
-                              reactions: outcome.state.reactions,
-                              myReaction: outcome.state.myReaction,
-                              likes: outcome.state.likes,
-                              likedByMe: outcome.state.likedByMe,
-                            }
-                          : e
-                      )
-                    );
-                    showToast(err instanceof Error ? err.message : 'Reaction failed', 'warning');
-                  } else {
-                    openMicReactionSeqRef.current.settle(targetKey, op);
-                    showToast('Connection lost while updating reaction. Please refresh to confirm.', 'warning');
-                  }
-                });
+                },
+                onRolledBack: (err) => {
+                  showToast(err instanceof Error ? err.message : 'Reaction failed', 'warning');
+                },
+                onUncertain: () => {
+                  showToast('Connection lost while updating reaction. Please refresh to confirm.', 'warning');
+                },
+              });
             }
           }}
           onNotify={(m) => showToast(m)}

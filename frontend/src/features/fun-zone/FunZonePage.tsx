@@ -7,6 +7,8 @@ import type { MediaAttachmentItem } from '../../types';
 import { mergeRecoveryRecords } from '../../services/feedReconciliation';
 import {
   applyQotdReplyVisibilityResults,
+  currentQotdReplyEventSeq,
+  nextQotdReplyEventSeq,
   reconcileBattlesRecovery,
   reconcileQotdRecovery,
 } from '../../services/recoveryReconciliation';
@@ -15,9 +17,10 @@ import {
   createReactionBaselineTracker,
   createReactionSequencer,
   createSerializedTargetQueue,
+  createUncertainTargetTracker,
   cursorFromHistoricalPreview,
+  executeSerializedReaction,
   resolveQotdDraftClear,
-  resolveReactionErrorOutcome,
   shouldShowLoadMoreReplies,
   type ReplyPaginationCursor,
 } from '../../services/reactionOrdering';
@@ -783,7 +786,27 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
   const qotdAnswerUpdatedAtRef = useRef<Map<string, number>>(new Map());
   const deletedQotdAnswerIdsRef = useRef<Map<string, number>>(new Map());
   const deletedQotdReplyIdsRef = useRef<Set<string>>(new Set());
+  const seenQotdReplyIdsRef = useRef<Set<string>>(new Set());
   const qotdReplyCreatedAtRef = useRef<Map<string, number>>(new Map());
+  const qotdReplyCreatedSeqRef = useRef<Map<string, number>>(new Map());
+  const qotdReplyCountRevRef = useRef<Map<string, number>>(new Map());
+  const recordBoundedQotdRev = (map: Map<string, number>, key: string, value: number) => {
+    if (map.has(key)) {
+      map.delete(key);
+    } else if (map.size >= 500) {
+      const oldest = map.keys().next().value;
+      if (oldest !== undefined) map.delete(oldest);
+    }
+    map.set(key, value);
+  };
+  const recordBoundedQotdId = (set: Set<string>, id: string) => {
+    if (set.has(id)) return;
+    if (set.size >= 500) {
+      const oldest = set.values().next().value;
+      if (oldest !== undefined) set.delete(oldest);
+    }
+    set.add(id);
+  };
   const qotdRecoverySeqRef = useRef(0);
   const battlesUpdatedAtRef = useRef<Map<string, number>>(new Map());
   const deletedBattleIdsRef = useRef<Map<string, number>>(new Map());
@@ -794,6 +817,10 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
       if (!data?.question) return;
       const requestedAt = typeof data.__requestedAt === 'number' ? data.__requestedAt : Date.now();
       if (requestedAt < qotdUpdatedAtRef.current) return;
+      const recoveryStartReplySeq =
+        typeof data.__startReplyEventSeq === 'number'
+          ? data.__startReplyEventSeq
+          : currentQotdReplyEventSeq();
       const questionId = data.question.id ?? null;
       const sameQuestion = activeQotd.current === questionId;
       const myRecoverySeq = ++qotdRecoverySeqRef.current;
@@ -841,9 +868,17 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
             deletedQotdAnswerIdsRef.current,
             deletedQotdReplyIdsRef.current,
             qotdReplyCreatedAtRef.current,
+            {
+              refreshStartEventSeq: recoveryStartReplySeq,
+              replyCountRevMap: qotdReplyCountRevRef.current,
+              replyCreatedSeqMap: qotdReplyCreatedSeqRef.current,
+            },
           ) as QotdAnswerItem[];
         });
         if (questionId && deepReplyIdsToVerify.length > 0) {
+          // FH05 R03: Capture monotonic reply event boundary right BEFORE visibility POST dispatches.
+          const visStartReplySeq = currentQotdReplyEventSeq();
+          const visRequestedAt = Date.now();
           void apiClient
             .checkQotdReplyVisibility(questionId, deepReplyIdsToVerify)
             .then((vis) => {
@@ -854,11 +889,8 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
               const removedSet = new Set(vis.removedIds || []);
               for (const rid of removedSet) {
                 if (!checkedSet.has(rid)) continue;
-                if (deletedQotdReplyIdsRef.current.size >= 500) {
-                  const oldest = deletedQotdReplyIdsRef.current.values().next().value;
-                  if (oldest !== undefined) deletedQotdReplyIdsRef.current.delete(oldest);
-                }
-                deletedQotdReplyIdsRef.current.add(rid);
+                recordBoundedQotdId(deletedQotdReplyIdsRef.current, rid);
+                seenQotdReplyIdsRef.current.delete(rid);
               }
               setQotdAnswers((prev) =>
                 applyQotdReplyVisibilityResults(
@@ -866,8 +898,13 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                   checkedSet,
                   removedSet,
                   vis.replyCounts || {},
-                  requestedAt,
+                  visRequestedAt,
                   qotdReplyCreatedAtRef.current,
+                  {
+                    refreshStartEventSeq: visStartReplySeq,
+                    replyCountRevMap: qotdReplyCountRevRef.current,
+                    replyCreatedSeqMap: qotdReplyCreatedSeqRef.current,
+                  },
                 ) as QotdAnswerItem[],
               );
             })
@@ -1044,16 +1081,24 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
       (ev) => {
         const rep = ev?.reply;
         if (!ev?.responseId || !rep?.id) return;
-        if (qotdReplyCreatedAtRef.current.size >= 500) {
-          const oldest = qotdReplyCreatedAtRef.current.keys().next().value;
-          if (oldest !== undefined) qotdReplyCreatedAtRef.current.delete(oldest);
+        if (deletedQotdReplyIdsRef.current.has(rep.id)) return;
+        recordBoundedQotdRev(qotdReplyCreatedAtRef.current, rep.id, Date.now());
+        const isFirstSeen = !seenQotdReplyIdsRef.current.has(rep.id);
+        if (isFirstSeen) {
+          const seq = nextQotdReplyEventSeq();
+          recordBoundedQotdId(seenQotdReplyIdsRef.current, rep.id);
+          recordBoundedQotdRev(qotdReplyCreatedSeqRef.current, rep.id, seq);
+          recordBoundedQotdRev(qotdReplyCountRevRef.current, ev.responseId, seq);
         }
-        qotdReplyCreatedAtRef.current.set(rep.id, Date.now());
         setQotdAnswers((prev) =>
           prev.map((a) => {
             if (a.id !== ev.responseId) return a;
             const list = a.replies ?? [];
-            if (list.some((r) => r.id === rep.id)) return a;
+            const alreadyInList = list.some((r) => r.id === rep.id);
+            const nextCount = isFirstSeen && !alreadyInList
+              ? Math.max(0, (typeof a.replyCount === 'number' ? a.replyCount : list.length) + 1)
+              : a.replyCount;
+            if (alreadyInList) return a;
             return {
               ...a,
               replies: [
@@ -1066,6 +1111,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                   myReaction: '',
                 },
               ],
+              replyCount: nextCount,
             };
           })
         );
@@ -1115,19 +1161,23 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
       'fun_zone:reply_deleted',
       (ev) => {
         if (!ev?.responseId || !ev?.replyId) return;
-        // S03: Track bounded deleted reply IDs so recovery merge never resurrects removed replies.
-        if (deletedQotdReplyIdsRef.current.size >= 500) {
-          const oldest = deletedQotdReplyIdsRef.current.values().next().value;
-          if (oldest !== undefined) deletedQotdReplyIdsRef.current.delete(oldest);
+        // S03 / FH05 R03: Track bounded deleted reply IDs and decrement count exactly once per unique deletion.
+        const alreadyDeleted = deletedQotdReplyIdsRef.current.has(ev.replyId);
+        if (!alreadyDeleted) {
+          recordBoundedQotdId(deletedQotdReplyIdsRef.current, ev.replyId);
+          seenQotdReplyIdsRef.current.delete(ev.replyId);
+          recordBoundedQotdRev(qotdReplyCountRevRef.current, ev.responseId, nextQotdReplyEventSeq());
         }
-        deletedQotdReplyIdsRef.current.add(ev.replyId);
         setQotdAnswers((prev) =>
           prev.map((a) =>
             a.id === ev.responseId
               ? {
                   ...a,
                   replies: (a.replies ?? []).filter((r) => r.id !== ev.replyId),
-                  replyCount: typeof a.replyCount === 'number' ? Math.max(0, a.replyCount - 1) : a.replyCount,
+                  replyCount:
+                    !alreadyDeleted && typeof a.replyCount === 'number'
+                      ? Math.max(0, a.replyCount - 1)
+                      : a.replyCount,
                 }
               : a
           )
@@ -1403,6 +1453,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
 
   const qotdReactionSeqRef = useRef(createReactionSequencer());
   const qotdReactionQueueRef = useRef(createSerializedTargetQueue());
+  const qotdReactionUncertainRef = useRef(createUncertainTargetTracker());
   const qotdReactionBaselineRef = useRef(
     createReactionBaselineTracker<{
       reactions: { like: number; fire: number; laugh: number };
@@ -1423,6 +1474,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
       qotdReactionSeqRef.current.advanceSession();
       qotdReactionBaselineRef.current.clear();
       qotdReactionQueueRef.current.clearAll();
+      qotdReactionUncertainRef.current.clearAll();
       qotdReplyCursorsRef.current.clear();
       qotdReplyLoadingRef.current.clear();
     }
@@ -1465,75 +1517,43 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
     if (hasBackend) {
       const ownerEpoch = qotdReactionSeqRef.current.getSessionEpoch();
       const ownerToken = authStorage.getToken();
-      void qotdReactionQueueRef.current
-        .enqueue(targetKey, () => {
-          if (qotdReactionSeqRef.current.getSessionEpoch() !== ownerEpoch || !ownerToken || authStorage.getToken() !== ownerToken) {
-            return Promise.resolve(null);
-          }
-          return apiClient.reactQotdResponse(answerId, key);
-        })
-        .then((res) => {
-          if (res === null) return;
-          if (qotdReactionSeqRef.current.getSessionEpoch() !== ownerEpoch) return;
-          // P02: Server actually committed this reaction — always advance the confirmed baseline.
-          qotdReactionBaselineRef.current.confirm(targetKey, {
-            reactions: { ...res.reactions },
-            myReaction: res.myReaction,
-          });
-          // H01 / S02: Discard stale UI completion if a newer intention or session owns this target.
-          if (!qotdReactionSeqRef.current.isCurrent(targetKey, op)) return;
-          qotdReactionSeqRef.current.settle(targetKey, op);
-          qotdReactionBaselineRef.current.delete(targetKey);
+      const fallbackBaseline = {
+        reactions: { ...(target.reactions || { like: 0, fire: 0, laugh: 0 }) },
+        myReaction: target.myReaction ?? '',
+      };
+      void executeSerializedReaction({
+        targetKey,
+        op,
+        ownerEpoch,
+        getCurrentEpoch: () => qotdReactionSeqRef.current.getSessionEpoch(),
+        canDispatch: () => Boolean(ownerToken && authStorage.getToken() === ownerToken),
+        sequencer: qotdReactionSeqRef.current,
+        queue: qotdReactionQueueRef.current,
+        baselineTracker: qotdReactionBaselineRef.current,
+        uncertainTracker: qotdReactionUncertainRef.current,
+        fallbackBaseline,
+        mutate: () => apiClient.reactQotdResponse(answerId, key),
+        toConfirmedState: (res) => ({
+          reactions: { ...res.reactions },
+          myReaction: res.myReaction,
+        }),
+        reconcile: () => apiClient.getQotdResponseReactionState(answerId),
+        applyUi: (state) => {
           setQotdAnswers((prev) =>
             prev.map((a) =>
               a.id === answerId
-                ? { ...a, reactions: res.reactions, myReaction: res.myReaction }
-                : a
-            )
+                ? { ...a, reactions: state.reactions, myReaction: state.myReaction }
+                : a,
+            ),
           );
-        })
-        .catch(async (err) => {
-          // H01 / S02 / F02: Stale failure MUST NOT overwrite newer confirmed state.
-          if (!qotdReactionSeqRef.current.isCurrent(targetKey, op)) return;
-          const fallback = qotdReactionBaselineRef.current.get(targetKey) ?? {
-            reactions: { ...(target.reactions || { like: 0, fire: 0, laugh: 0 }) },
-            myReaction: target.myReaction ?? '',
-          };
-          const outcome = await resolveReactionErrorOutcome(
-            err,
-            () => apiClient.getQotdResponseReactionState(answerId),
-            fallback,
-          );
-          if (!qotdReactionSeqRef.current.isCurrent(targetKey, op)) return;
-          if (qotdReactionSeqRef.current.getSessionEpoch() !== ownerEpoch) return;
-          if (outcome.status === 'reconciled') {
-            qotdReactionBaselineRef.current.confirm(targetKey, outcome.state);
-            qotdReactionSeqRef.current.settle(targetKey, op);
-            qotdReactionBaselineRef.current.delete(targetKey);
-            setQotdAnswers((prev) =>
-              prev.map((a) =>
-                a.id === answerId
-                  ? { ...a, reactions: outcome.state.reactions, myReaction: outcome.state.myReaction }
-                  : a
-              )
-            );
-          } else if (outcome.status === 'rolled_back') {
-            qotdReactionSeqRef.current.settle(targetKey, op);
-            qotdReactionBaselineRef.current.delete(targetKey);
-            setQotdAnswers((prev) =>
-              prev.map((a) =>
-                a.id === answerId
-                  ? { ...a, reactions: outcome.state.reactions, myReaction: outcome.state.myReaction }
-                  : a
-              )
-            );
-            onNotify('Could not update reaction.');
-          } else {
-            // Uncertain outcome: keep target unlocked without falsely claiming rollback.
-            qotdReactionSeqRef.current.settle(targetKey, op);
-            onNotify('Connection lost while updating reaction. Please refresh to confirm.');
-          }
-        });
+        },
+        onRolledBack: () => {
+          onNotify('Could not update reaction.');
+        },
+        onUncertain: () => {
+          onNotify('Connection lost while updating reaction. Please refresh to confirm.');
+        },
+      });
     }
   };
 
@@ -1579,24 +1599,28 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
     if (hasBackend) {
       const ownerEpoch = qotdReactionSeqRef.current.getSessionEpoch();
       const ownerToken = authStorage.getToken();
-      void qotdReactionQueueRef.current
-        .enqueue(targetKey, () => {
-          if (qotdReactionSeqRef.current.getSessionEpoch() !== ownerEpoch || !ownerToken || authStorage.getToken() !== ownerToken) {
-            return Promise.resolve(null);
-          }
-          return apiClient.reactQotdReply(replyId, key);
-        })
-        .then((res) => {
-          if (res === null) return;
-          if (qotdReactionSeqRef.current.getSessionEpoch() !== ownerEpoch) return;
-          qotdReactionBaselineRef.current.confirm(targetKey, {
-            reactions: { ...res.reactions },
-            myReaction: res.myReaction,
-          });
-          // H01 / S02: Discard stale UI completion if a newer intention or session owns this target.
-          if (!qotdReactionSeqRef.current.isCurrent(targetKey, op)) return;
-          qotdReactionSeqRef.current.settle(targetKey, op);
-          qotdReactionBaselineRef.current.delete(targetKey);
+      const fallbackBaseline = {
+        reactions: { ...(targetReply.reactions || { like: 0, fire: 0, laugh: 0 }) },
+        myReaction: targetReply.myReaction ?? '',
+      };
+      void executeSerializedReaction({
+        targetKey,
+        op,
+        ownerEpoch,
+        getCurrentEpoch: () => qotdReactionSeqRef.current.getSessionEpoch(),
+        canDispatch: () => Boolean(ownerToken && authStorage.getToken() === ownerToken),
+        sequencer: qotdReactionSeqRef.current,
+        queue: qotdReactionQueueRef.current,
+        baselineTracker: qotdReactionBaselineRef.current,
+        uncertainTracker: qotdReactionUncertainRef.current,
+        fallbackBaseline,
+        mutate: () => apiClient.reactQotdReply(replyId, key),
+        toConfirmedState: (res) => ({
+          reactions: { ...res.reactions },
+          myReaction: res.myReaction,
+        }),
+        reconcile: () => apiClient.getQotdReplyReactionState(replyId),
+        applyUi: (state) => {
           setQotdAnswers((prev) =>
             prev.map((a) =>
               a.id === answerId
@@ -1604,69 +1628,21 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                     ...a,
                     replies: (a.replies ?? []).map((r) =>
                       r.id === replyId
-                        ? { ...r, reactions: res.reactions, myReaction: res.myReaction }
-                        : r
+                        ? { ...r, reactions: state.reactions, myReaction: state.myReaction }
+                        : r,
                     ),
                   }
-                : a
-            )
+                : a,
+            ),
           );
-        })
-        .catch(async (err) => {
-          // H01 / S02 / F02: Stale failure MUST NOT overwrite newer confirmed state.
-          if (!qotdReactionSeqRef.current.isCurrent(targetKey, op)) return;
-          const fallback = qotdReactionBaselineRef.current.get(targetKey) ?? {
-            reactions: { ...(targetReply.reactions || { like: 0, fire: 0, laugh: 0 }) },
-            myReaction: targetReply.myReaction ?? '',
-          };
-          const outcome = await resolveReactionErrorOutcome(
-            err,
-            () => apiClient.getQotdReplyReactionState(replyId),
-            fallback,
-          );
-          if (!qotdReactionSeqRef.current.isCurrent(targetKey, op)) return;
-          if (qotdReactionSeqRef.current.getSessionEpoch() !== ownerEpoch) return;
-          if (outcome.status === 'reconciled') {
-            qotdReactionBaselineRef.current.confirm(targetKey, outcome.state);
-            qotdReactionSeqRef.current.settle(targetKey, op);
-            qotdReactionBaselineRef.current.delete(targetKey);
-            setQotdAnswers((prev) =>
-              prev.map((a) =>
-                a.id === answerId
-                  ? {
-                      ...a,
-                      replies: (a.replies ?? []).map((r) =>
-                        r.id === replyId
-                          ? { ...r, reactions: outcome.state.reactions, myReaction: outcome.state.myReaction }
-                          : r
-                      ),
-                    }
-                  : a
-              )
-            );
-          } else if (outcome.status === 'rolled_back') {
-            qotdReactionSeqRef.current.settle(targetKey, op);
-            qotdReactionBaselineRef.current.delete(targetKey);
-            setQotdAnswers((prev) =>
-              prev.map((a) =>
-                a.id === answerId
-                  ? {
-                      ...a,
-                      replies: (a.replies ?? []).map((r) =>
-                        r.id === replyId
-                          ? { ...r, reactions: outcome.state.reactions, myReaction: outcome.state.myReaction }
-                          : r
-                      ),
-                    }
-                  : a
-              )
-            );
-            onNotify('Could not update reply reaction.');
-          } else {
-            qotdReactionSeqRef.current.settle(targetKey, op);
-            onNotify('Connection lost while updating reply reaction. Please refresh to confirm.');
-          }
-        });
+        },
+        onRolledBack: () => {
+          onNotify('Could not update reply reaction.');
+        },
+        onUncertain: () => {
+          onNotify('Connection lost while updating reply reaction. Please refresh to confirm.');
+        },
+      });
     }
   };
 
@@ -1730,6 +1706,15 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
           }
           const rep = res.reply;
           if (rep?.id) {
+            if (deletedQotdReplyIdsRef.current.has(rep.id)) return;
+            recordBoundedQotdRev(qotdReplyCreatedAtRef.current, rep.id, Date.now());
+            const isFirstSeen = !seenQotdReplyIdsRef.current.has(rep.id);
+            if (isFirstSeen) {
+              const seq = nextQotdReplyEventSeq();
+              recordBoundedQotdId(seenQotdReplyIdsRef.current, rep.id);
+              recordBoundedQotdRev(qotdReplyCreatedSeqRef.current, rep.id, seq);
+              recordBoundedQotdRev(qotdReplyCountRevRef.current, answerId, seq);
+            }
             setQotdAnswers((prev) =>
               prev.map((a) => {
                 if (a.id !== answerId) return a;
@@ -1752,6 +1737,9 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                       myReaction: '',
                     },
                   ],
+                  replyCount: isFirstSeen
+                    ? Math.max(0, (typeof a.replyCount === 'number' ? a.replyCount : list.length) + 1)
+                    : a.replyCount,
                 };
               })
             );
@@ -2806,6 +2794,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                               qotdReplyLoadingRef.current.add(ans.id);
                               const reqQuestionId = activeQotd.current;
                               const reqUserId = qotdActiveUserIdRef.current;
+                              const loadStartReplySeq = currentQotdReplyEventSeq();
                               // H02: Use authoritative historical cursor — never derive from appended realtime replies.
                               const cursor = qotdReplyCursorsRef.current.get(ans.id) ?? null;
                               void apiClient
@@ -2828,18 +2817,25 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                                       if (a.id !== ans.id) return a;
                                       const existing = new Set(a.replies.map((x) => x.id));
                                       const added = page.replies
-                                        .filter((rep: any) => !existing.has(rep.id))
+                                        .filter((rep: any) => !existing.has(rep.id) && !deletedQotdReplyIdsRef.current.has(rep.id))
                                         .map((rep: any) => ({
                                           ...rep,
                                           timestamp: rep.timestamp || 'Today',
                                           reactions: rep.reactions ?? { like: 0, fire: 0, laugh: 0 },
                                           myReaction: (rep.myReaction ?? '') as '' | 'like' | 'fire' | 'laugh',
                                         }));
+                                      const isStaleTotal =
+                                        (qotdReplyCountRevRef.current.get(ans.id) ?? 0) > loadStartReplySeq;
+                                      const nextReplies = [...a.replies, ...added];
+                                      const nextTotal = isStaleTotal ? a.replyCount : page.totalCount;
                                       return {
                                         ...a,
-                                        replies: [...a.replies, ...added],
-                                        replyCount: page.totalCount,
-                                        repliesHasMore: page.hasMore,
+                                        replies: nextReplies,
+                                        replyCount: nextTotal,
+                                        repliesHasMore:
+                                          typeof nextTotal === 'number'
+                                            ? nextTotal > nextReplies.length
+                                            : Boolean(page.hasMore),
                                       };
                                     })
                                   );

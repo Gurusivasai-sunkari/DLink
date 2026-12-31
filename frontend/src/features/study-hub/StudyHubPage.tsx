@@ -9,10 +9,12 @@ import {
   applyExperienceReplyDelta,
   captureLikeRollbackTarget,
   createExperienceLikeSequencer,
+  currentExperienceEventSeq,
   filterExperiencesAgainstDeletions,
   mergeExperienceReply,
   mergeExperienceReplyList,
   mergeRecoveredExperienceEngagement,
+  nextExperienceEventSeq,
   reconcileVisibleExperiencesScoped,
 } from '../../services/studyReconciliation';
 import React, { startTransition, useEffect, useMemo, useRef, useState } from 'react';
@@ -341,7 +343,7 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
   const expOwnedIdsRef = useRef<Set<string>>(new Set());
   const expScrollPosRef = useRef<number>(0);
   const expRefreshSeqRef = useRef(0);
-  const expEventSeqRef = useRef(0);
+  const expLastAppliedRecoveryIdRef = useRef(0);
   const expDeletedAtRef = useRef<Map<string, number>>(new Map());
   const expDeletedSeqRef = useRef<Map<string, number>>(new Map());
   const expLikeRevRef = useRef<Map<string, number>>(new Map());
@@ -544,10 +546,13 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
       const requestedAt = typeof data.__requestedAt === 'number' ? data.__requestedAt : Date.now();
       // S01: Reject stale recovery dispatched BEFORE a filter/search/account change.
       if (requestedAt < expLastScopeChangeAtRef.current) return;
+      // FH05 R01: Reject an older recovery request resolving after a newer recovery already applied.
+      const recoveryId = typeof data.__recoveryId === 'number' ? data.__recoveryId : undefined;
+      if (recoveryId !== undefined && recoveryId < expLastAppliedRecoveryIdRef.current) return;
       const myRefreshSeq = ++expRefreshSeqRef.current;
       const myFilterKey = activeFilterKeyRef.current;
       const refreshStartEventSeq =
-        typeof data.__startEventSeq === 'number' ? data.__startEventSeq : expEventSeqRef.current;
+        typeof data.__startEventSeq === 'number' ? data.__startEventSeq : currentExperienceEventSeq();
       // S01 / P01: Never resurrect an Experience deleted at or after this recovery request was dispatched.
       const incoming = filterExperiencesAgainstDeletions(
         data.experiences.map(mapServerExperience) as StudyExperience[],
@@ -572,6 +577,10 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
       ) => {
         if (myRefreshSeq !== expRefreshSeqRef.current) return;
         if (myFilterKey !== activeFilterKeyRef.current) return;
+        if (recoveryId !== undefined && recoveryId < expLastAppliedRecoveryIdRef.current) return;
+        if (recoveryId !== undefined) {
+          expLastAppliedRecoveryIdRef.current = Math.max(expLastAppliedRecoveryIdRef.current, recoveryId);
+        }
         // P01: Re-filter incoming inside applyMerge so deletions arriving during checkExperienceVisibility cannot resurrect items.
         const freshIncoming = filterExperiencesAgainstDeletions(
           incoming,
@@ -654,7 +663,7 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
       (ev) => {
         if (!ev?.experience?.id) return;
         // P01: Newer authoritative create/restore clears any stale deletion tombstone.
-        expEventSeqRef.current += 1;
+        nextExperienceEventSeq();
         expDeletedAtRef.current.delete(ev.experience.id);
         expDeletedSeqRef.current.delete(ev.experience.id);
         const mapped = mapServerExperience(ev.experience);
@@ -685,7 +694,7 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
     const unsubDeleted = realtimeClient.subscribe<{ id?: string }>('study:experience_deleted', (ev) => {
       if (!ev?.id) return;
       // S01 / P01: Record bounded deletion timestamp AND monotonic event seq so in-flight visibility checks cannot resurrect removed items.
-      const delSeq = ++expEventSeqRef.current;
+      const delSeq = nextExperienceEventSeq();
       if (expDeletedAtRef.current.size >= 500) {
         const oldest = expDeletedAtRef.current.keys().next().value;
         if (oldest !== undefined) expDeletedAtRef.current.delete(oldest);
@@ -705,7 +714,7 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
         if (!ev?.id || typeof ev.likes !== 'number') return;
         const safeLikes = Math.max(0, ev.likes);
         // F01: Record monotonic field revision so delayed visibility/head recovery cannot revert this like count.
-        recordBoundedRev(expLikeRevRef.current, ev.id, ++expEventSeqRef.current);
+        recordBoundedRev(expLikeRevRef.current, ev.id, nextExperienceEventSeq());
         setServerExperiences((prev) =>
           prev ? prev.map((x) => (x.id === ev.id ? { ...x, likes: safeLikes } : x)) : prev
         );
@@ -722,7 +731,7 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
         const isNewReply = !seenReplyIdsRef.current.has(mapped.id);
         if (isNewReply) {
           recordBounded(seenReplyIdsRef.current, mapped.id);
-          recordBoundedRev(expReplyCountRevRef.current, ev.experienceId, ++expEventSeqRef.current);
+          recordBoundedRev(expReplyCountRevRef.current, ev.experienceId, nextExperienceEventSeq());
           setServerExperiences((prev) => applyExperienceReplyDelta(prev, ev.experienceId!, 1));
           setSelectedExp((cur) =>
             cur && cur.id === ev.experienceId
@@ -749,7 +758,7 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
         if (!alreadyDeleted) {
           recordBounded(deletedReplyIdsRef.current, ev.replyId);
           seenReplyIdsRef.current.delete(ev.replyId);
-          recordBoundedRev(expReplyCountRevRef.current, ev.experienceId, ++expEventSeqRef.current);
+          recordBoundedRev(expReplyCountRevRef.current, ev.experienceId, nextExperienceEventSeq());
           setServerExperiences((prev) => applyExperienceReplyDelta(prev, ev.experienceId!, -1));
           setSelectedExp((cur) =>
             cur && cur.id === ev.experienceId
@@ -961,7 +970,7 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
         if (!deletedReplyIdsRef.current.has(mapped.id)) {
           if (!seenReplyIdsRef.current.has(mapped.id)) {
             recordBounded(seenReplyIdsRef.current, mapped.id);
-            recordBoundedRev(expReplyCountRevRef.current, targetId, ++expEventSeqRef.current);
+            recordBoundedRev(expReplyCountRevRef.current, targetId, nextExperienceEventSeq());
             setServerExperiences((prev) => applyExperienceReplyDelta(prev, targetId, 1));
             if (stillSameDetail) setExpRepliesTotal((t) => t + 1);
             setSelectedExp((cur) =>
@@ -1006,7 +1015,7 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
         recordBounded(deletedReplyIdsRef.current, replyId);
         seenReplyIdsRef.current.delete(replyId);
         if (wasPublished) {
-          recordBoundedRev(expReplyCountRevRef.current, targetId, ++expEventSeqRef.current);
+          recordBoundedRev(expReplyCountRevRef.current, targetId, nextExperienceEventSeq());
           setServerExperiences((prev) => applyExperienceReplyDelta(prev, targetId, -1));
           // B03: Keep selectedExp.replyCount synchronized on HTTP-first deletion.
           setSelectedExp((cur) =>
@@ -1237,7 +1246,7 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
           expLikeSequencerRef.current.settle(expId, myToken);
           if (!isLatest) return;
           const safeLikes = Math.max(0, Number(res.likes || 0));
-          const rev = ++expEventSeqRef.current;
+          const rev = nextExperienceEventSeq();
           recordBoundedRev(expLikeRevRef.current, expId, rev);
           recordBoundedRev(expLikedByMeRevRef.current, expId, rev);
           setServerExperiences((prev) =>

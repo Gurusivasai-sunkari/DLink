@@ -268,3 +268,180 @@ export async function resolveReactionErrorOutcome<T>(
     return { status: 'uncertain' };
   }
 }
+
+/**
+ * FINAL-HOTFIX-05 R02: Bounded tracker for targets whose server state is currently
+ * uncertain after an ambiguous mutation failure AND a failed authoritative reconciliation GET.
+ * Prevents a subsequent definite failure from falsely rolling back to a stale pre-commit baseline.
+ */
+export function createUncertainTargetTracker(maxEntries = 500) {
+  const uncertain = new Set<string>();
+  return {
+    mark(targetKey: string): void {
+      if (uncertain.has(targetKey)) return;
+      if (uncertain.size >= maxEntries) {
+        const oldest = uncertain.values().next().value;
+        if (oldest !== undefined) uncertain.delete(oldest);
+      }
+      uncertain.add(targetKey);
+    },
+    has(targetKey: string): boolean {
+      return uncertain.has(targetKey);
+    },
+    clear(targetKey: string): void {
+      uncertain.delete(targetKey);
+    },
+    clearAll(): void {
+      uncertain.clear();
+    },
+    size(): number {
+      return uncertain.size;
+    },
+  };
+}
+
+export interface SerializedReactionParams<TState, TResult> {
+  targetKey: string;
+  op: ReactionOp;
+  ownerEpoch: number;
+  getCurrentEpoch: () => number;
+  canDispatch: () => boolean;
+  sequencer: ReturnType<typeof createReactionSequencer>;
+  queue: ReturnType<typeof createSerializedTargetQueue>;
+  baselineTracker: ReturnType<typeof createReactionBaselineTracker<TState>>;
+  uncertainTracker?: ReturnType<typeof createUncertainTargetTracker>;
+  fallbackBaseline: TState;
+  mutate: () => Promise<TResult>;
+  toConfirmedState: (result: TResult, currentBaseline: TState) => TState;
+  reconcile: () => Promise<TState>;
+  applyUi: (state: TState) => void;
+  onRolledBack?: (err: unknown) => void;
+  onUncertain?: (err: unknown) => void;
+}
+
+export type SerializedReactionOutcome<TState> =
+  | { status: 'skipped' }
+  | { status: 'confirmed'; state: TState; appliedToUi: boolean }
+  | { status: 'reconciled'; state: TState; appliedToUi: boolean }
+  | { status: 'rolled_back'; state: TState; appliedToUi: boolean }
+  | { status: 'uncertain'; appliedToUi: boolean };
+
+/**
+ * FINAL-HOTFIX-05 R02: Full-lifecycle serialized reaction mutation coordinator.
+ *
+ * Separates:
+ * 1. Ownership of visible optimistic UI (`sequencer.isCurrent`).
+ * 2. Ownership of authoritative server-state reconciliation (always runs inside the
+ *    per-target serialized queue on ambiguous outcomes while the session remains valid,
+ *    even when a newer UI intention has already superseded `op`).
+ *
+ * Dependent same-target mutations therefore cannot proceed against a stale baseline
+ * until required authoritative reconciliation completes.
+ */
+export function executeSerializedReaction<TState, TResult>(
+  params: SerializedReactionParams<TState, TResult>,
+): Promise<SerializedReactionOutcome<TState>> {
+  const {
+    targetKey,
+    op,
+    ownerEpoch,
+    getCurrentEpoch,
+    canDispatch,
+    sequencer,
+    queue,
+    baselineTracker,
+    uncertainTracker,
+    fallbackBaseline,
+    mutate,
+    toConfirmedState,
+    reconcile,
+    applyUi,
+    onRolledBack,
+    onUncertain,
+  } = params;
+
+  const isSameSession = () => getCurrentEpoch() === ownerEpoch;
+
+  return queue.enqueue(targetKey, async (): Promise<SerializedReactionOutcome<TState>> => {
+    if (!isSameSession() || !canDispatch()) {
+      if (isSameSession() && sequencer.isCurrent(targetKey, op, getCurrentEpoch())) {
+        sequencer.settle(targetKey, op);
+        baselineTracker.delete(targetKey);
+      }
+      return { status: 'skipped' };
+    }
+
+    try {
+      const res = await mutate();
+      if (!isSameSession()) {
+        return { status: 'skipped' };
+      }
+      const currentBase = baselineTracker.get(targetKey) ?? fallbackBaseline;
+      const confirmed = toConfirmedState(res, currentBase);
+      uncertainTracker?.clear(targetKey);
+      baselineTracker.confirm(targetKey, confirmed);
+
+      if (sequencer.isCurrent(targetKey, op, getCurrentEpoch())) {
+        sequencer.settle(targetKey, op);
+        baselineTracker.delete(targetKey);
+        applyUi(confirmed);
+        return { status: 'confirmed', state: confirmed, appliedToUi: true };
+      }
+      return { status: 'confirmed', state: confirmed, appliedToUi: false };
+    } catch (err) {
+      if (!isSameSession()) {
+        return { status: 'skipped' };
+      }
+
+      if (isDefiniteReactionRejection(err)) {
+        const isCurrent = sequencer.isCurrent(targetKey, op, getCurrentEpoch());
+        // If an earlier ambiguous mutation left this target uncertain and reconciliation
+        // failed, do NOT revert to a potentially stale pre-commit baseline.
+        if (uncertainTracker?.has(targetKey)) {
+          if (isCurrent) {
+            sequencer.settle(targetKey, op);
+            onUncertain?.(err);
+          }
+          return { status: 'uncertain', appliedToUi: false };
+        }
+        const baseline = baselineTracker.get(targetKey) ?? fallbackBaseline;
+        if (isCurrent) {
+          sequencer.settle(targetKey, op);
+          baselineTracker.delete(targetKey);
+          applyUi(baseline);
+          onRolledBack?.(err);
+          return { status: 'rolled_back', state: baseline, appliedToUi: true };
+        }
+        return { status: 'rolled_back', state: baseline, appliedToUi: false };
+      }
+
+      // Ambiguous outcome (lost response, timeout, abort, network error, 5xx):
+      // Reconcile inside the serialized queue even if a newer UI intention exists.
+      try {
+        const authoritative = await reconcile();
+        if (!isSameSession()) {
+          return { status: 'skipped' };
+        }
+        uncertainTracker?.clear(targetKey);
+        baselineTracker.confirm(targetKey, authoritative);
+        if (sequencer.isCurrent(targetKey, op, getCurrentEpoch())) {
+          sequencer.settle(targetKey, op);
+          baselineTracker.delete(targetKey);
+          applyUi(authoritative);
+          return { status: 'reconciled', state: authoritative, appliedToUi: true };
+        }
+        return { status: 'reconciled', state: authoritative, appliedToUi: false };
+      } catch (reconcileErr) {
+        if (!isSameSession()) {
+          return { status: 'skipped' };
+        }
+        uncertainTracker?.mark(targetKey);
+        if (sequencer.isCurrent(targetKey, op, getCurrentEpoch())) {
+          sequencer.settle(targetKey, op);
+          onUncertain?.(reconcileErr ?? err);
+        }
+        return { status: 'uncertain', appliedToUi: false };
+      }
+    }
+  });
+}

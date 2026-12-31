@@ -5,6 +5,38 @@ import type { StudyExperience, StudyExperienceReply } from '../types';
  * Both StudyHubPage.tsx and automated regression tests import these exact functions.
  */
 
+/**
+ * FINAL-HOTFIX-05 R01: Shared monotonic event & recovery-request coordinators used by
+ * both App.tsx (recovery dispatch) and StudyHubPage.tsx (realtime & local mutation handlers).
+ * Ensures `__startEventSeq` is captured BEFORE the initial recovery GET is sent and that
+ * overlapping recoveries resolving out of order cannot overwrite newer state.
+ */
+let globalExperienceEventSeq = 0;
+let globalExperienceRecoveryId = 0;
+
+export function nextExperienceEventSeq(): number {
+  globalExperienceEventSeq += 1;
+  return globalExperienceEventSeq;
+}
+
+export function currentExperienceEventSeq(): number {
+  return globalExperienceEventSeq;
+}
+
+export function nextExperienceRecoveryId(): number {
+  globalExperienceRecoveryId += 1;
+  return globalExperienceRecoveryId;
+}
+
+export function currentExperienceRecoveryId(): number {
+  return globalExperienceRecoveryId;
+}
+
+export function resetExperienceCoordinatorsForTests(): void {
+  globalExperienceEventSeq = 0;
+  globalExperienceRecoveryId = 0;
+}
+
 export function mergeExperienceReply(
   list: StudyExperienceReply[],
   incoming: StudyExperienceReply,

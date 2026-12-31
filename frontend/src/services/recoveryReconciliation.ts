@@ -94,6 +94,32 @@ export interface ReconcilableQotdAnswer {
 }
 
 /**
+ * FINAL-HOTFIX-05 R03: Shared monotonic sequence for Daily Pulse reply events so
+ * App.tsx (recovery dispatch) and FunZonePage.tsx (realtime, HTTP, visibility, Load More)
+ * share a single comparable freshness boundary.
+ */
+let globalQotdReplyEventSeq = 0;
+
+export function nextQotdReplyEventSeq(): number {
+  globalQotdReplyEventSeq += 1;
+  return globalQotdReplyEventSeq;
+}
+
+export function currentQotdReplyEventSeq(): number {
+  return globalQotdReplyEventSeq;
+}
+
+export function resetQotdReplyEventSeqForTests(): void {
+  globalQotdReplyEventSeq = 0;
+}
+
+export interface ReplyCountFreshnessOptions {
+  refreshStartEventSeq?: number;
+  replyCountRevMap?: Map<string, number>;
+  replyCreatedSeqMap?: Map<string, number>;
+}
+
+/**
  * S03 / FINAL-HOTFIX-03 P03: Merge incoming preview replies with previously loaded replies.
  * - When `isAuthoritativeComplete` is true (server returned the entire eligible reply list),
  *   drop stale historical replies missing from `incoming` (offline deletions), retaining only
@@ -182,6 +208,7 @@ export function reconcileQotdRecovery<T extends ReconcilableQotdAnswer>(
   deletedAnswerAtMap: Map<string, number>,
   deletedReplyIds?: Set<string>,
   replyCreatedAtMap?: Map<string, number>,
+  freshness?: ReplyCountFreshnessOptions,
 ): T[] {
   const prevById = new Map(prev.map((x) => [x.id, x]));
   const incoming: T[] = [];
@@ -220,11 +247,19 @@ export function reconcileQotdRecovery<T extends ReconcilableQotdAnswer>(
     } else {
       mergedReplies = incomingReplies ? incomingReplies.filter((rep: any) => !deletedReplyIds?.has(rep.id)) : [];
     }
-    const resolvedReplyCount = isAuthoritativeComplete
-      ? incomingCount! + retainedPostDispatchCount
-      : incomingCount !== undefined
-        ? Math.max(incomingCount, mergedReplies.length)
-        : Math.max(existing?.replyCount ?? 0, mergedReplies.length);
+    const rev = freshness?.replyCountRevMap?.get(r.id) ?? 0;
+    const hasNewerLocalReplyEvent =
+      sameQuestion &&
+      existing !== undefined &&
+      freshness?.refreshStartEventSeq !== undefined &&
+      rev > freshness.refreshStartEventSeq;
+    const resolvedReplyCount = hasNewerLocalReplyEvent && typeof existing?.replyCount === 'number'
+      ? Math.max(existing.replyCount, mergedReplies.length)
+      : isAuthoritativeComplete
+        ? incomingCount! + retainedPostDispatchCount
+        : incomingCount !== undefined
+          ? Math.max(incomingCount, mergedReplies.length)
+          : Math.max(existing?.replyCount ?? 0, mergedReplies.length);
     incoming.push({
       ...(existing ?? {}),
       id: r.id,
@@ -236,9 +271,12 @@ export function reconcileQotdRecovery<T extends ReconcilableQotdAnswer>(
       reactions: r.reactions ?? existing?.reactions ?? { like: 0, fire: 0, laugh: 0 },
       myReaction: (r.myReaction !== undefined ? r.myReaction : (existing?.myReaction ?? '')) as '' | 'like' | 'fire' | 'laugh',
       replyCount: resolvedReplyCount,
-      repliesHasMore: isAuthoritativeComplete
-        ? false
-        : Boolean(r.repliesHasMore) || resolvedReplyCount > mergedReplies.length,
+      repliesHasMore:
+        hasNewerLocalReplyEvent
+          ? resolvedReplyCount > mergedReplies.length
+          : isAuthoritativeComplete
+            ? false
+            : Boolean(r.repliesHasMore) || resolvedReplyCount > mergedReplies.length,
       replies: mergedReplies,
     } as T);
   }
@@ -260,10 +298,13 @@ export function reconcileQotdRecovery<T extends ReconcilableQotdAnswer>(
 }
 
 /**
- * FINAL-HOTFIX-04 F03: Apply batched authoritative deep reply visibility results.
- * - Removes ONLY replies explicitly in `checkedIds` AND `removedIds` (unless recreated after `requestedAt`).
+ * FINAL-HOTFIX-04 F03 / FINAL-HOTFIX-05 R03: Apply batched authoritative deep reply visibility results.
+ * - Removes ONLY replies explicitly in `checkedIds` AND `removedIds` (unless recreated after dispatch).
  * - Never removes unchecked replies (e.g. failed middle batch or post-dispatch realtime arrivals).
- * - Updates `replyCount` and `repliesHasMore` accurately without inflating counts with stale deleted rows.
+ * - Protects per-answer `replyCount` freshness: if a realtime/HTTP reply create or delete incremented
+ *   the answer's monotonic revision after `freshness.refreshStartEventSeq`, preserves the newer local
+ *   count instead of letting a stale visibility response revert it.
+ * - Still accepts genuinely lower authoritative server counts when no newer local event exists.
  */
 export function applyQotdReplyVisibilityResults<T extends ReconcilableQotdAnswer>(
   answers: T[],
@@ -272,16 +313,24 @@ export function applyQotdReplyVisibilityResults<T extends ReconcilableQotdAnswer
   replyCounts: Record<string, number>,
   requestedAt: number,
   replyCreatedAtMap?: Map<string, number>,
+  freshness?: ReplyCountFreshnessOptions,
 ): T[] {
   if (checkedIds.size === 0 && Object.keys(replyCounts).length === 0) {
     return answers;
   }
+  const startSeq = freshness?.refreshStartEventSeq;
+  const revMap = freshness?.replyCountRevMap;
+  const createdSeqMap = freshness?.replyCreatedSeqMap;
   let changed = false;
   const next = answers.map((ans) => {
     const currentReplies = ans.replies ?? [];
     let removedAny = false;
     const kept = currentReplies.filter((rep) => {
       if (!rep?.id || !checkedIds.has(rep.id) || !removedIds.has(rep.id)) {
+        return true;
+      }
+      const createdSeq = createdSeqMap?.get(rep.id);
+      if (startSeq !== undefined && createdSeq !== undefined && createdSeq > startSeq) {
         return true;
       }
       const createdAt = replyCreatedAtMap?.get(rep.id);
@@ -293,7 +342,13 @@ export function applyQotdReplyVisibilityResults<T extends ReconcilableQotdAnswer
     });
     const serverCount =
       typeof replyCounts[ans.id] === 'number' ? Math.max(0, replyCounts[ans.id]) : undefined;
-    const nextCount = serverCount !== undefined ? serverCount : ans.replyCount;
+    const answerRev = revMap?.get(ans.id) ?? 0;
+    const isStaleServerCount = startSeq !== undefined && answerRev > startSeq;
+    const nextCount = isStaleServerCount
+      ? ans.replyCount
+      : serverCount !== undefined
+        ? serverCount
+        : ans.replyCount;
     const nextHasMore =
       nextCount !== undefined ? nextCount > kept.length : Boolean(ans.repliesHasMore);
     if (!removedAny && nextCount === ans.replyCount && nextHasMore === Boolean(ans.repliesHasMore)) {
