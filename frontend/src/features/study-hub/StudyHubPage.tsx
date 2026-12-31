@@ -4,6 +4,7 @@ import { realtimeClient } from '../../services/realtime';
 import { accountStorageKey } from '../../services/sessionStoragePolicy';
 import { sessionBoundary } from '../../services/sessionBoundary';
 import { createMutationLocks, clearSubmittedDraft } from '../../services/mutationOwnership';
+import { canDispatchQueuedMutation } from '../../services/reactionOrdering';
 import {
   applyExperienceReplyDelta,
   captureLikeRollbackTarget,
@@ -318,6 +319,23 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
   // B04: Monotonic non-reusable like sequencer + per-experience serialization chain.
   const expLikeSequencerRef = useRef(createExperienceLikeSequencer());
   const expLikeChainRef = useRef<Map<string, Promise<void>>>(new Map());
+  const expSessionEpochRef = useRef(0);
+  const expActiveUserIdRef = useRef(user.id);
+  useEffect(() => {
+    if (expActiveUserIdRef.current !== user.id) {
+      expActiveUserIdRef.current = user.id;
+      expSessionEpochRef.current += 1;
+      expRefreshSeqRef.current += 1;
+      expLikeSequencerRef.current.clearAll();
+      expLikeChainRef.current.clear();
+    }
+  }, [user.id]);
+  useEffect(() => {
+    return () => {
+      expSessionEpochRef.current += 1;
+      expRefreshSeqRef.current += 1;
+    };
+  }, []);
   const expOwnedIdsRef = useRef<Set<string>>(new Set());
   const expScrollPosRef = useRef<number>(0);
   const expRefreshSeqRef = useRef(0);
@@ -494,6 +512,10 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
   }, [hasRealBackend, expFilter, debouncedExpSearch, user.id]);
 
   activeFilterKeyRef.current = `${expFilter}:${debouncedExpSearch}:${user.id}`;
+  useEffect(() => {
+    // H03: Invalidate any in-flight reconnect refresh on filter/search/account change (including A -> B -> A).
+    expRefreshSeqRef.current += 1;
+  }, [expFilter, debouncedExpSearch, user.id]);
   // Realtime subscriptions + authoritative reconnect visibility merge (F02, F03, F04, F07)
   useEffect(() => {
     if (!hasRealBackend) return;
@@ -1120,10 +1142,22 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
       );
       setSelectedExp((cur) => (cur && cur.id === expId ? { ...cur, likedByMe: nextLiked, likes: nextLikes } : cur));
 
+      const ownerUserId = expActiveUserIdRef.current;
+      const ownerSessionEpoch = expSessionEpochRef.current;
       const prevChain = expLikeChainRef.current.get(expId) ?? Promise.resolve();
       const nextChain = prevChain
-        .then(() => apiClient.toggleExperienceLike(expId))
+        .then(() => {
+          // H05: Never dispatch a queued mutation after logout, unmount, or account switch.
+          if (!canDispatchQueuedMutation(ownerUserId, ownerSessionEpoch, expActiveUserIdRef.current, expSessionEpochRef.current)) {
+            return null;
+          }
+          return apiClient.toggleExperienceLike(expId);
+        })
         .then((res) => {
+          if (res === null) return;
+          if (!canDispatchQueuedMutation(ownerUserId, ownerSessionEpoch, expActiveUserIdRef.current, expSessionEpochRef.current)) {
+            return;
+          }
           const isLatest = expLikeSequencerRef.current.isLatest(expId, myToken);
           expLikeSequencerRef.current.settle(expId, myToken);
           if (!isLatest) return;
@@ -1134,6 +1168,9 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
           setSelectedExp((cur) => (cur && cur.id === expId ? { ...cur, likedByMe: res.liked, likes: safeLikes } : cur));
         })
         .catch(() => {
+          if (!canDispatchQueuedMutation(ownerUserId, ownerSessionEpoch, expActiveUserIdRef.current, expSessionEpochRef.current)) {
+            return;
+          }
           const isLatest = expLikeSequencerRef.current.isLatest(expId, myToken);
           expLikeSequencerRef.current.settle(expId, myToken);
           if (!isLatest) return;

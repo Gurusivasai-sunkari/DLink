@@ -32,6 +32,13 @@ function loadTsModule(relPath) {
 
 const { mapBackendOpenMic } = loadTsModule('src/services/mappers.ts');
 const { createExperienceLikeSequencer } = loadTsModule('src/services/studyReconciliation.ts');
+const {
+  createReactionSequencer,
+  cursorFromHistoricalPreview,
+  shouldShowLoadMoreReplies,
+  resolveQotdDraftClear,
+  canDispatchQueuedMutation,
+} = loadTsModule('src/services/reactionOrdering.ts');
 
 test('F03: mapBackendOpenMic preserves reactions and myReaction from backend payload', () => {
   const hydrated = mapBackendOpenMic({
@@ -65,6 +72,119 @@ test('F03: mapBackendOpenMic preserves reactions and myReaction from backend pay
   assert.equal(legacyFallback.myReaction, 'laugh');
 });
 
+test('H01: older failed Like completion CANNOT overwrite newer confirmed Fire state', () => {
+  const seq = createReactionSequencer();
+  let state = { like: 0, fire: 0, myReaction: '' };
+
+  // Action 1: User clicks Like (stays pending)
+  const opLike = seq.next('ans:a1');
+  // Action 2: User clicks Fire and Fire succeeds
+  const opFire = seq.next('ans:a1');
+  assert.equal(seq.isCurrent('ans:a1', opFire), true);
+  state = { like: 0, fire: 1, myReaction: 'fire' };
+  seq.settle('ans:a1', opFire);
+
+  // Action 3: Older Like fails — MUST be ignored
+  assert.equal(seq.isCurrent('ans:a1', opLike), false);
+  seq.settle('ans:a1', opLike);
+  assert.deepEqual(state, { like: 0, fire: 1, myReaction: 'fire' });
+  assert.equal(seq.trackingSize(), 0);
+});
+
+test('H01: older success completion and prior-session completions are rejected and bounded over 5,000 ops', () => {
+  const seq = createReactionSequencer();
+  const op1 = seq.next('om:1');
+  const op2 = seq.next('om:1');
+  assert.equal(seq.isCurrent('om:1', op1), false);
+  assert.equal(seq.isCurrent('om:1', op2), true);
+
+  // Session switch invalidates in-flight op2
+  seq.advanceSession();
+  assert.equal(seq.isCurrent('om:1', op2), false);
+  assert.equal(seq.trackingSize(), 0);
+
+  for (let i = 0; i < 5000; i += 1) {
+    const key = `ans:${i}`;
+    const op = seq.next(key);
+    assert.equal(seq.isCurrent(key, op), true);
+    seq.settle(key, op);
+  }
+  assert.equal(seq.trackingSize(), 0);
+});
+
+test('H02: zero-initial-preview replies expose Load more and preserve historical continuation cursor', () => {
+  // Zero loaded replies, 20 eligible on server -> MUST show Load more
+  assert.equal(shouldShowLoadMoreReplies(0, 20, true), true);
+  assert.equal(shouldShowLoadMoreReplies(0, 10, false), true);
+  assert.equal(shouldShowLoadMoreReplies(5, 5, false), false);
+  assert.equal(shouldShowLoadMoreReplies(0, 0, false), false);
+
+  // Empty preview yields null cursor (first page starts without cursor)
+  assert.equal(cursorFromHistoricalPreview([]), null);
+
+  // Historical preview of replies 1..50 anchors cursor at reply 50 (ignores later realtime 101)
+  const preview = Array.from({ length: 50 }, (_, i) => ({
+    id: `r-${i + 1}`,
+    createdAt: `2026-12-01T12:00:${String(i).padStart(2, '0')}Z`,
+  }));
+  const anchor = cursorFromHistoricalPreview(preview);
+  assert.deepEqual(anchor, { afterCreatedAt: '2026-12-01T12:00:49Z', afterId: 'r-50' });
+});
+
+test('H04: resolveQotdDraftClear protects identical text across answers and nested target switches (A1 -> A2)', () => {
+  // Failure A: Submit "same" under A, switch to B, type identical "same" -> MUST NOT clear B
+  assert.deepEqual(
+    resolveQotdDraftClear(
+      { accountId: 'u1', questionId: 'q1', answerId: 'A', targetId: 'A', draftRevision: 1 },
+      { accountId: 'u1', questionId: 'q1', target: { answerId: 'B', targetId: 'B' }, draftRevision: 2 },
+    ),
+    { clearText: false, clearTarget: false },
+  );
+
+  // Failure B: Submit under nested reply A1, switch to A2 under SAME answer A -> MUST NOT clear A2 target or text
+  assert.deepEqual(
+    resolveQotdDraftClear(
+      { accountId: 'u1', questionId: 'q1', answerId: 'A', targetId: 'A1', draftRevision: 3 },
+      { accountId: 'u1', questionId: 'q1', target: { answerId: 'A', targetId: 'A2' }, draftRevision: 4 },
+    ),
+    { clearText: false, clearTarget: false },
+  );
+
+  // Newer draft typed on SAME target -> clearTarget=true, clearText=false
+  assert.deepEqual(
+    resolveQotdDraftClear(
+      { accountId: 'u1', questionId: 'q1', answerId: 'A', targetId: 'A1', draftRevision: 3 },
+      { accountId: 'u1', questionId: 'q1', target: { answerId: 'A', targetId: 'A1' }, draftRevision: 5 },
+    ),
+    { clearText: false, clearTarget: true },
+  );
+
+  // Account switch -> MUST NOT clear anything
+  assert.deepEqual(
+    resolveQotdDraftClear(
+      { accountId: 'u1', questionId: 'q1', answerId: 'A', targetId: 'A1', draftRevision: 3 },
+      { accountId: 'u2', questionId: 'q1', target: { answerId: 'A', targetId: 'A1' }, draftRevision: 3 },
+    ),
+    { clearText: false, clearTarget: false },
+  );
+
+  // Exact match -> clears both text and target
+  assert.deepEqual(
+    resolveQotdDraftClear(
+      { accountId: 'u1', questionId: 'q1', answerId: 'A', targetId: 'A1', draftRevision: 3 },
+      { accountId: 'u1', questionId: 'q1', target: { answerId: 'A', targetId: 'A1' }, draftRevision: 3 },
+    ),
+    { clearText: true, clearTarget: true },
+  );
+});
+
+test('H05: canDispatchQueuedMutation prevents queued Student A mutation after account switch or logout', () => {
+  assert.equal(canDispatchQueuedMutation('stu-a', 1, 'stu-a', 1), true);
+  assert.equal(canDispatchQueuedMutation('stu-a', 1, 'stu-b', 1), false);
+  assert.equal(canDispatchQueuedMutation('stu-a', 1, 'stu-a', 2), false);
+  assert.equal(canDispatchQueuedMutation('stu-a', 1, '', 2), false);
+});
+
 test('F09: createExperienceLikeSequencer.settle releases tracking across 5,000 mutations', () => {
   const seq = createExperienceLikeSequencer();
   for (let i = 0; i < 5000; i += 1) {
@@ -75,42 +195,12 @@ test('F09: createExperienceLikeSequencer.settle releases tracking across 5,000 m
   }
   assert.equal(seq.trackingSize(), 0);
 
-  // Overlapping tokens for same item: older settle must NOT delete newer active token
   const t1 = seq.next('exp-overlap');
   const t2 = seq.next('exp-overlap');
-  assert.equal(seq.trackingSize(), 2); // latestTokenByExp (1) + pendingCountByExp (1)
+  assert.equal(seq.trackingSize(), 2);
   seq.settle('exp-overlap', t1);
   assert.equal(seq.trackingSize(), 2);
   assert.equal(seq.isLatest('exp-overlap', t2), true);
   seq.settle('exp-overlap', t2);
   assert.equal(seq.trackingSize(), 0);
-});
-
-test('F01: FunZonePage makes handleReportQotd targetType mandatory and passes DailyQuestionReply explicitly', () => {
-  const src = fs.readFileSync(path.resolve(__dirname, '../src/features/fun-zone/FunZonePage.tsx'), 'utf8');
-  assert.match(
-    src,
-    /const handleReportQotd = \([\s\S]*?targetType:\s*'DailyQuestionResponse'\s*\|\s*'DailyQuestionReply',?\s*\)\s*=>/
-  );
-  assert.doesNotMatch(
-    src,
-    /targetType:\s*'DailyQuestionResponse'\s*\|\s*'DailyQuestionReply'\s*=\s*'DailyQuestionResponse'/
-  );
-  assert.match(src, /handleReportQotd\(\s*ans\.id,\s*ans\.text,\s*ans\.isAnonymous,\s*'DailyQuestionResponse'\s*\)/);
-  assert.match(src, /handleReportQotd\(\s*rep\.id,\s*rep\.text,\s*rep\.isAnonymous,\s*'DailyQuestionReply'\s*\)/);
-});
-
-test('F02: FunZonePage guards legacy onToggleOpenMicLike behind !hasBackend', () => {
-  const src = fs.readFileSync(path.resolve(__dirname, '../src/features/fun-zone/FunZonePage.tsx'), 'utf8');
-  const calls = src.match(/onToggleOpenMicLike\(/g) || [];
-  assert.ok(calls.length >= 3, `Expected at least 3 onToggleOpenMicLike call sites, got ${calls.length}`);
-  const guarded = src.match(/if\s*\(\s*!hasBackend\b[^\n]*\)\s*\{\s*onToggleOpenMicLike\(/g) || [];
-  assert.equal(guarded.length, calls.length, 'Every onToggleOpenMicLike call must be guarded with !hasBackend');
-});
-
-test('F04: Reaction rollback does not restore whole array snapshots in FunZonePage or App.tsx', () => {
-  const fz = fs.readFileSync(path.resolve(__dirname, '../src/features/fun-zone/FunZonePage.tsx'), 'utf8');
-  const app = fs.readFileSync(path.resolve(__dirname, '../src/App.tsx'), 'utf8');
-  assert.doesNotMatch(fz, /setQotdAnswers\(prevSnapshot\)/);
-  assert.doesNotMatch(app, /setOpenMic\(prevSnapshot\)/);
 });

@@ -7,6 +7,13 @@ import type { MediaAttachmentItem } from '../../types';
 import { mergeRecoveryRecords } from '../../services/feedReconciliation';
 import { reconcileBattlesRecovery, reconcileQotdRecovery } from '../../services/recoveryReconciliation';
 import { clearSubmittedDraft, createMutationLocks, insertConfirmed } from '../../services/mutationOwnership';
+import {
+  createReactionSequencer,
+  cursorFromHistoricalPreview,
+  resolveQotdDraftClear,
+  shouldShowLoadMoreReplies,
+  type ReplyPaginationCursor,
+} from '../../services/reactionOrdering';
 import React, { startTransition, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, LayoutGroup, motion, useReducedMotion } from 'framer-motion';
 import {
@@ -710,6 +717,16 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
           .suggestedBy;
         setQotdSuggestedBy(maybeSuggester || 'Campus Member');
         if (Array.isArray(qRes.value.responses)) {
+          // H02: Initialize authoritative historical reply continuation cursors from preview payload.
+          if (!sameQuestion) qotdReplyCursorsRef.current.clear();
+          for (const r of qRes.value.responses as any[]) {
+            if (!qotdReplyCursorsRef.current.has(r.id)) {
+              qotdReplyCursorsRef.current.set(
+                r.id,
+                Array.isArray(r.replies) ? cursorFromHistoricalPreview(r.replies) : null,
+              );
+            }
+          }
           setQotdAnswers((prev) => activeQotd.current !== question ? prev : mergeRecoveryRecords(
             sameQuestion ? prev : [], qRes.value.responses.map((r: any) => ({
               id: r.id,
@@ -1285,9 +1302,27 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
     }
   };
 
+  const qotdReactionSeqRef = useRef(createReactionSequencer());
+  const qotdReplyCursorsRef = useRef<Map<string, ReplyPaginationCursor | null>>(new Map());
+  const qotdReplyLoadingRef = useRef<Set<string>>(new Set());
+  const qotdDraftRevisionRef = useRef(0);
+  const qotdReplyTargetRef = useRef(qotdReplyTarget);
+  qotdReplyTargetRef.current = qotdReplyTarget;
+  const qotdActiveUserIdRef = useRef(user.id);
+  useEffect(() => {
+    if (qotdActiveUserIdRef.current !== user.id) {
+      qotdActiveUserIdRef.current = user.id;
+      qotdReactionSeqRef.current.advanceSession();
+      qotdReplyCursorsRef.current.clear();
+      qotdReplyLoadingRef.current.clear();
+    }
+  }, [user.id]);
+
   const toggleQotdAnswerReaction = (answerId: string, key: QotdQuickReaction) => {
     const target = qotdAnswers.find((a) => a.id === answerId);
     if (!target) return;
+    const targetKey = `ans:${answerId}`;
+    const op = qotdReactionSeqRef.current.next(targetKey);
     const priorReactions = { ...(target.reactions || { like: 0, fire: 0, laugh: 0 }) };
     const priorMyReaction = target.myReaction ?? '';
     // F09: Bound map size cleanly.
@@ -1318,6 +1353,9 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
       void apiClient
         .reactQotdResponse(answerId, key)
         .then((res) => {
+          // H01: Discard stale completion if a newer intention or session owns this target.
+          if (!qotdReactionSeqRef.current.isCurrent(targetKey, op)) return;
+          qotdReactionSeqRef.current.settle(targetKey, op);
           setQotdAnswers((prev) =>
             prev.map((a) =>
               a.id === answerId
@@ -1327,7 +1365,9 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
           );
         })
         .catch(() => {
-          // F04: Roll back ONLY the affected answer's reaction state; preserve unrelated arrivals & deletions.
+          // H01: Stale failure MUST NOT overwrite newer confirmed state.
+          if (!qotdReactionSeqRef.current.isCurrent(targetKey, op)) return;
+          qotdReactionSeqRef.current.settle(targetKey, op);
           setQotdAnswers((prev) =>
             prev.map((a) =>
               a.id === answerId
@@ -1348,6 +1388,8 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
     const parent = qotdAnswers.find((a) => a.id === answerId);
     const targetReply = parent?.replies?.find((r) => r.id === replyId);
     if (!targetReply) return;
+    const targetKey = `rep:${replyId}`;
+    const op = qotdReactionSeqRef.current.next(targetKey);
     const priorReactions = { ...(targetReply.reactions || { like: 0, fire: 0, laugh: 0 }) };
     const priorMyReaction = targetReply.myReaction ?? '';
     setQotdAnswers((prev) =>
@@ -1378,6 +1420,9 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
       void apiClient
         .reactQotdReply(replyId, key)
         .then((res) => {
+          // H01: Discard stale completion if a newer intention or session owns this target.
+          if (!qotdReactionSeqRef.current.isCurrent(targetKey, op)) return;
+          qotdReactionSeqRef.current.settle(targetKey, op);
           setQotdAnswers((prev) =>
             prev.map((a) =>
               a.id === answerId
@@ -1394,7 +1439,9 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
           );
         })
         .catch(() => {
-          // F04: Roll back ONLY the affected reply's reaction state; preserve unrelated arrivals & deletions.
+          // H01: Stale failure MUST NOT overwrite newer confirmed state.
+          if (!qotdReactionSeqRef.current.isCurrent(targetKey, op)) return;
+          qotdReactionSeqRef.current.settle(targetKey, op);
           setQotdAnswers((prev) =>
             prev.map((a) =>
               a.id === answerId
@@ -1430,11 +1477,19 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
       mentionPrefix && !raw.toLowerCase().startsWith(mentionPrefix.toLowerCase())
         ? `${mentionPrefix} ${raw}`
         : raw;
-    const submittedRaw = qotdReplyInput;
-    const submittedParentReplyId =
-      qotdReplyTarget && qotdReplyTarget.answerId === answerId && qotdReplyTarget.targetId !== answerId
+    const submittedTargetId =
+      qotdReplyTarget && qotdReplyTarget.answerId === answerId
         ? qotdReplyTarget.targetId
-        : null;
+        : answerId;
+    const submittedParentReplyId =
+      submittedTargetId !== answerId ? submittedTargetId : null;
+    const submittedSnapshot = {
+      accountId: qotdActiveUserIdRef.current,
+      questionId: activeQotd.current,
+      answerId,
+      targetId: submittedTargetId,
+      draftRevision: qotdDraftRevisionRef.current,
+    };
 
     if (hasBackend) {
       qotdReplyInFlightRef.current.add(answerId);
@@ -1445,9 +1500,21 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
           parentReplyId: submittedParentReplyId,
         })
         .then((res) => {
-          // F08: Only clear draft/target if the user has NOT moved to another target or typed newer text.
-          setQotdReplyInput((cur) => (cur === submittedRaw ? '' : cur));
-          setQotdReplyTarget((cur) => (cur && cur.answerId === answerId ? null : cur));
+          // H04: Clear ONLY when account, question, exact targetId, and draftRevision still match.
+          const decision = resolveQotdDraftClear(submittedSnapshot, {
+            accountId: qotdActiveUserIdRef.current,
+            questionId: activeQotd.current,
+            target: qotdReplyTargetRef.current
+              ? {
+                  answerId: qotdReplyTargetRef.current.answerId,
+                  targetId: qotdReplyTargetRef.current.targetId,
+                }
+              : null,
+            draftRevision: qotdDraftRevisionRef.current,
+          });
+          if (decision.clearText) setQotdReplyInput('');
+          if (decision.clearTarget) setQotdReplyTarget(null);
+          if (qotdActiveUserIdRef.current !== submittedSnapshot.accountId) return;
           if (res.heldForReview) {
             onNotify('Reply submitted for moderation review.');
             return;
@@ -2317,7 +2384,10 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                               <input
                                 type="text"
                                 value={qotdReplyInput}
-                                onChange={(e) => setQotdReplyInput(e.target.value)}
+                                onChange={(e) => {
+                                  qotdDraftRevisionRef.current += 1;
+                                  setQotdReplyInput(e.target.value);
+                                }}
                                 placeholder={`Replying to @${qotdReplyTarget.targetName}...`}
                                 className="flex-1 rounded-xl border border-[#F0D5CC] bg-white px-3 py-1.5 text-xs text-slate-800 placeholder-slate-400 focus:border-[#FF5E62] focus:outline-none"
                                 autoFocus
@@ -2341,7 +2411,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                     </div>
 
                     {/* Nested Replies with Thin Curved L-Shaped Coral-Peach Thread Line */}
-                    {replies.length > 0 && (qotdOpenReplies[ans.id] ?? true) && (
+                    {(replies.length > 0 || shouldShowLoadMoreReplies(replies.length, ans.replyCount, ans.repliesHasMore)) && (qotdOpenReplies[ans.id] ?? true) && (
                       <div className="ml-4 space-y-2.5">
                         {replies.map((rep) => {
                           const repMenuKey = `qotd-rep-${rep.id}`;
@@ -2490,9 +2560,10 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                                         <input
                                           type="text"
                                           value={qotdReplyInput}
-                                          onChange={(e) =>
-                                            setQotdReplyInput(e.target.value)
-                                          }
+                                          onChange={(e) => {
+                                            qotdDraftRevisionRef.current += 1;
+                                            setQotdReplyInput(e.target.value);
+                                          }}
                                           placeholder={`Replying to @${qotdReplyTarget.targetName}...`}
                                           className="flex-1 rounded-xl border border-[#F0D5CC] bg-white px-3 py-1.5 text-xs text-slate-800 placeholder-slate-400 focus:border-[#FF5E62] focus:outline-none"
                                           autoFocus
@@ -2517,18 +2588,32 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                             </div>
                           );
                         })}
-                        {(ans.repliesHasMore || (typeof ans.replyCount === 'number' && ans.replyCount > replies.length)) && (
+                        {shouldShowLoadMoreReplies(replies.length, ans.replyCount, ans.repliesHasMore) && (
                           <button
                             type="button"
                             onClick={() => {
                               if (!hasBackend) return;
-                              const last = replies[replies.length - 1];
+                              if (qotdReplyLoadingRef.current.has(ans.id)) return;
+                              qotdReplyLoadingRef.current.add(ans.id);
+                              const reqQuestionId = activeQotd.current;
+                              const reqUserId = qotdActiveUserIdRef.current;
+                              // H02: Use authoritative historical cursor — never derive from appended realtime replies.
+                              const cursor = qotdReplyCursorsRef.current.get(ans.id) ?? null;
                               void apiClient
                                 .listQotdReplies(ans.id, {
                                   limit: 50,
-                                  ...(last?.createdAt ? { afterCreatedAt: last.createdAt, afterId: last.id } : {}),
+                                  ...(cursor ? { afterCreatedAt: cursor.afterCreatedAt, afterId: cursor.afterId } : {}),
                                 })
                                 .then((page) => {
+                                  if (activeQotd.current !== reqQuestionId || qotdActiveUserIdRef.current !== reqUserId) return;
+                                  if (page.nextCursor) {
+                                    qotdReplyCursorsRef.current.set(ans.id, page.nextCursor);
+                                  } else if (page.replies.length > 0) {
+                                    qotdReplyCursorsRef.current.set(
+                                      ans.id,
+                                      cursorFromHistoricalPreview(page.replies),
+                                    );
+                                  }
                                   setQotdAnswers((prev) =>
                                     prev.map((a) => {
                                       if (a.id !== ans.id) return a;
@@ -2550,7 +2635,12 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                                     })
                                   );
                                 })
-                                .catch(() => {});
+                                .catch(() => {
+                                  onNotify('Could not load more replies. Please try again.');
+                                })
+                                .finally(() => {
+                                  qotdReplyLoadingRef.current.delete(ans.id);
+                                });
                             }}
                             className="pl-5 text-xs font-semibold text-[#9A3412] hover:underline cursor-pointer"
                           >

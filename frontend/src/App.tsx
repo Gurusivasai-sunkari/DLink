@@ -1,4 +1,5 @@
 import { claimChatArrival, isUnreadChatArrival } from './services/communityUnread';
+import { createReactionSequencer } from './services/reactionOrdering';
 import {
   acceptArchiveEventVersion,
   consumePendingOwnedPost,
@@ -316,6 +317,7 @@ function SessionApp({ initialNotice, resetView }: {
     setSessionRole(role);
   };
   // Bumped on logout so late responses can't restore the old session's data.
+  const openMicReactionSeqRef = useRef(createReactionSequencer());
   const sessionEpoch = useRef(0);
   const invalidated = useRef(false);
   const ownedToken = useRef(authStorage.getToken());
@@ -4807,9 +4809,12 @@ function SessionApp({ initialNotice, resetView }: {
               )
             );
             if (hasBackendAuth()) {
+              const op = openMicReactionSeqRef.current.next(`om:${entryId}`, sessionEpoch.current);
               apiClient
                 .toggleCreativeLike(entryId)
                 .then((res) => {
+                  if (!openMicReactionSeqRef.current.isCurrent(`om:${entryId}`, op, sessionEpoch.current)) return;
+                  openMicReactionSeqRef.current.settle(`om:${entryId}`, op);
                   setOpenMic((prev) =>
                     prev.map((e) =>
                       e.id === entryId
@@ -4827,6 +4832,8 @@ function SessionApp({ initialNotice, resetView }: {
                   );
                 })
                 .catch((err) => {
+                  if (!openMicReactionSeqRef.current.isCurrent(`om:${entryId}`, op, sessionEpoch.current)) return;
+                  openMicReactionSeqRef.current.settle(`om:${entryId}`, op);
                   // F04: Item-scoped rollback only — never restore whole-array snapshot.
                   setOpenMic((prev) =>
                     prev.map((e) =>
@@ -4852,9 +4859,12 @@ function SessionApp({ initialNotice, resetView }: {
             const priorLikes = target?.likes ?? 0;
             const priorLikedByMe = Boolean(target?.likedByMe);
             if (hasBackendAuth()) {
+              const op = openMicReactionSeqRef.current.next(`om:${entryId}`, sessionEpoch.current);
               apiClient
                 .reactCreativeEntry(entryId, key)
                 .then((res) => {
+                  if (!openMicReactionSeqRef.current.isCurrent(`om:${entryId}`, op, sessionEpoch.current)) return;
+                  openMicReactionSeqRef.current.settle(`om:${entryId}`, op);
                   setOpenMic((prev) =>
                     prev.map((e) =>
                       e.id === entryId
@@ -4870,6 +4880,8 @@ function SessionApp({ initialNotice, resetView }: {
                   );
                 })
                 .catch((err) => {
+                  if (!openMicReactionSeqRef.current.isCurrent(`om:${entryId}`, op, sessionEpoch.current)) return;
+                  openMicReactionSeqRef.current.settle(`om:${entryId}`, op);
                   // F04: Item-scoped rollback only — never restore whole-array snapshot.
                   setOpenMic((prev) =>
                     prev.map((e) =>
