@@ -94,20 +94,58 @@ export interface ReconcilableQotdAnswer {
 }
 
 /**
- * S03: Merge incoming preview replies with previously loaded deep replies on the same question.
- * A limited server preview is NOT proof that previously loaded replies outside the preview
- * were deleted. Confirmed deleted reply IDs are always excluded.
+ * S03 / FINAL-HOTFIX-03 P03: Merge incoming preview replies with previously loaded replies.
+ * - When `isAuthoritativeComplete` is true (server returned the entire eligible reply list),
+ *   drop stale historical replies missing from `incoming` (offline deletions), retaining only
+ *   replies created locally/via realtime AFTER `requestedAt` that are not in `deletedReplyIds`.
+ * - When `isAuthoritativeComplete` is false (limited preview), preserve previously loaded
+ *   deep replies outside the preview that are not in `deletedReplyIds`.
  */
 function mergeRecoveredReplies(
   existing: Array<{ id: string; [key: string]: any }> | undefined,
   incoming: Array<{ id: string; [key: string]: any }> | undefined,
-  deletedReplyIds?: Set<string>,
-): Array<{ id: string; [key: string]: any }> {
+  deletedReplyIds: Set<string> | undefined,
+  isAuthoritativeComplete: boolean,
+  requestedAt: number,
+  replyCreatedAtMap?: Map<string, number>,
+): { replies: Array<{ id: string; [key: string]: any }>; retainedPostDispatchCount: number } {
   const safeDeleted = deletedReplyIds ?? new Set<string>();
-  const out: Array<{ id: string; [key: string]: any }> = [];
-  const byId = new Map<string, { id: string; [key: string]: any }>();
   const existingById = new Map((existing ?? []).map((rep) => [rep.id, rep]));
 
+  if (isAuthoritativeComplete) {
+    const out: Array<{ id: string; [key: string]: any }> = [];
+    const seen = new Set<string>();
+    for (const rep of incoming ?? []) {
+      if (!rep?.id || safeDeleted.has(rep.id) || seen.has(rep.id)) continue;
+      seen.add(rep.id);
+      const prev = existingById.get(rep.id);
+      if (prev) {
+        out.push({
+          ...prev,
+          ...rep,
+          isOwn: Boolean(prev.isOwn || rep.isOwn),
+          reactions: rep.reactions ?? prev.reactions,
+          myReaction: rep.myReaction !== undefined ? rep.myReaction : prev.myReaction,
+        });
+      } else {
+        out.push(rep);
+      }
+    }
+    let retainedPostDispatchCount = 0;
+    for (const rep of existing ?? []) {
+      if (!rep?.id || safeDeleted.has(rep.id) || seen.has(rep.id)) continue;
+      const createdAt = replyCreatedAtMap?.get(rep.id);
+      if (createdAt !== undefined && createdAt > requestedAt) {
+        seen.add(rep.id);
+        out.push(rep);
+        retainedPostDispatchCount += 1;
+      }
+    }
+    return { replies: out, retainedPostDispatchCount };
+  }
+
+  const out: Array<{ id: string; [key: string]: any }> = [];
+  const byId = new Map<string, { id: string; [key: string]: any }>();
   for (const rep of existing ?? []) {
     if (!rep?.id || safeDeleted.has(rep.id)) continue;
     byId.set(rep.id, rep);
@@ -122,7 +160,7 @@ function mergeRecoveredReplies(
         ...rep,
         isOwn: Boolean(prev.isOwn || rep.isOwn),
         reactions: rep.reactions ?? prev.reactions,
-        myReaction: rep.myReaction ?? prev.myReaction,
+        myReaction: rep.myReaction !== undefined ? rep.myReaction : prev.myReaction,
       };
       const idx = out.findIndex((x) => x.id === rep.id);
       if (idx >= 0) out[idx] = merged;
@@ -132,7 +170,7 @@ function mergeRecoveredReplies(
       out.push(rep);
     }
   }
-  return out;
+  return { replies: out, retainedPostDispatchCount: 0 };
 }
 
 export function reconcileQotdRecovery<T extends ReconcilableQotdAnswer>(
@@ -143,6 +181,7 @@ export function reconcileQotdRecovery<T extends ReconcilableQotdAnswer>(
   answerUpdatedAtMap: Map<string, number>,
   deletedAnswerAtMap: Map<string, number>,
   deletedReplyIds?: Set<string>,
+  replyCreatedAtMap?: Map<string, number>,
 ): T[] {
   const prevById = new Map(prev.map((x) => [x.id, x]));
   const incoming: T[] = [];
@@ -158,13 +197,34 @@ export function reconcileQotdRecovery<T extends ReconcilableQotdAnswer>(
       incoming.push(existing);
       continue;
     }
-    const mergedReplies = sameQuestion
-      ? mergeRecoveredReplies(existing?.replies, Array.isArray(r.replies) ? r.replies : undefined, deletedReplyIds)
-      : (Array.isArray(r.replies) ? r.replies.filter((rep: any) => !deletedReplyIds?.has(rep.id)) : []);
+    const incomingReplies = Array.isArray(r.replies) ? r.replies : undefined;
     const incomingCount = typeof r.replyCount === 'number' ? r.replyCount : undefined;
-    const resolvedReplyCount = incomingCount !== undefined
-      ? Math.max(incomingCount, mergedReplies.length)
-      : Math.max(existing?.replyCount ?? 0, mergedReplies.length);
+    const isAuthoritativeComplete =
+      !Boolean(r.repliesHasMore) &&
+      incomingCount !== undefined &&
+      incomingReplies !== undefined &&
+      incomingCount === incomingReplies.length;
+    let mergedReplies: Array<{ id: string; [key: string]: any }>;
+    let retainedPostDispatchCount = 0;
+    if (sameQuestion) {
+      const merged = mergeRecoveredReplies(
+        existing?.replies,
+        incomingReplies,
+        deletedReplyIds,
+        isAuthoritativeComplete,
+        requestedAt,
+        replyCreatedAtMap,
+      );
+      mergedReplies = merged.replies;
+      retainedPostDispatchCount = merged.retainedPostDispatchCount;
+    } else {
+      mergedReplies = incomingReplies ? incomingReplies.filter((rep: any) => !deletedReplyIds?.has(rep.id)) : [];
+    }
+    const resolvedReplyCount = isAuthoritativeComplete
+      ? incomingCount! + retainedPostDispatchCount
+      : incomingCount !== undefined
+        ? Math.max(incomingCount, mergedReplies.length)
+        : Math.max(existing?.replyCount ?? 0, mergedReplies.length);
     incoming.push({
       ...(existing ?? {}),
       id: r.id,
@@ -174,9 +234,11 @@ export function reconcileQotdRecovery<T extends ReconcilableQotdAnswer>(
       text: r.text,
       timestamp: existing?.timestamp || 'Today',
       reactions: r.reactions ?? existing?.reactions ?? { like: 0, fire: 0, laugh: 0 },
-      myReaction: (r.myReaction ?? existing?.myReaction ?? '') as '' | 'like' | 'fire' | 'laugh',
+      myReaction: (r.myReaction !== undefined ? r.myReaction : (existing?.myReaction ?? '')) as '' | 'like' | 'fire' | 'laugh',
       replyCount: resolvedReplyCount,
-      repliesHasMore: Boolean(r.repliesHasMore) || resolvedReplyCount > mergedReplies.length,
+      repliesHasMore: isAuthoritativeComplete
+        ? false
+        : Boolean(r.repliesHasMore) || resolvedReplyCount > mergedReplies.length,
       replies: mergedReplies,
     } as T);
   }

@@ -175,3 +175,55 @@ export function canDispatchQueuedMutation(
     ownerSessionEpoch === currentSessionEpoch
   );
 }
+
+/**
+ * FINAL-HOTFIX-03 P02 (S02): Bounded per-target confirmed server baseline tracker.
+ * Prevents consecutive failed optimistic reactions (e.g. Like fail -> Fire fail) from
+ * rolling back to an unconfirmed optimistic snapshot instead of the last server-confirmed state.
+ */
+export function createReactionBaselineTracker<T>(maxEntries = 500) {
+  const baselines = new Map<string, T>();
+  return {
+    has(targetKey: string): boolean {
+      return baselines.has(targetKey);
+    },
+    get(targetKey: string): T | undefined {
+      return baselines.get(targetKey);
+    },
+    ensure(targetKey: string, initial: T): T {
+      if (baselines.has(targetKey)) {
+        return baselines.get(targetKey)!;
+      }
+      if (baselines.size >= maxEntries) {
+        const oldest = baselines.keys().next().value;
+        if (oldest !== undefined) baselines.delete(oldest);
+      }
+      baselines.set(targetKey, initial);
+      return initial;
+    },
+    confirm(targetKey: string, confirmed: T): void {
+      if (baselines.has(targetKey)) {
+        baselines.delete(targetKey);
+      } else if (baselines.size >= maxEntries) {
+        const oldest = baselines.keys().next().value;
+        if (oldest !== undefined) baselines.delete(oldest);
+      }
+      baselines.set(targetKey, confirmed);
+    },
+    update(targetKey: string, updater: (current: T) => T): void {
+      const cur = baselines.get(targetKey);
+      if (cur !== undefined) {
+        baselines.set(targetKey, updater(cur));
+      }
+    },
+    delete(targetKey: string): void {
+      baselines.delete(targetKey);
+    },
+    clear(): void {
+      baselines.clear();
+    },
+    size(): number {
+      return baselines.size;
+    },
+  };
+}

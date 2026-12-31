@@ -9,6 +9,7 @@ import {
   applyExperienceReplyDelta,
   captureLikeRollbackTarget,
   createExperienceLikeSequencer,
+  filterExperiencesAgainstDeletions,
   mergeExperienceReply,
   mergeExperienceReplyList,
   reconcileVisibleExperiencesScoped,
@@ -339,7 +340,9 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
   const expOwnedIdsRef = useRef<Set<string>>(new Set());
   const expScrollPosRef = useRef<number>(0);
   const expRefreshSeqRef = useRef(0);
+  const expEventSeqRef = useRef(0);
   const expDeletedAtRef = useRef<Map<string, number>>(new Map());
+  const expDeletedSeqRef = useRef<Map<string, number>>(new Map());
   const expLastScopeChangeAtRef = useRef<number>(0);
   // F07: Track current filter/search/viewer key in a ref so async reconnect callbacks never read stale closure values.
   const activeFilterKeyRef = useRef<string>('');
@@ -530,13 +533,15 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
       if (requestedAt < expLastScopeChangeAtRef.current) return;
       const myRefreshSeq = ++expRefreshSeqRef.current;
       const myFilterKey = activeFilterKeyRef.current;
-      // S01: Never resurrect an Experience deleted at or after this recovery request was dispatched.
-      const incoming = data.experiences
-        .map(mapServerExperience)
-        .filter((item: StudyExperience) => {
-          const delAt = expDeletedAtRef.current.get(item.id);
-          return delAt === undefined || requestedAt > delAt;
-        });
+      const refreshStartEventSeq = expEventSeqRef.current;
+      // S01 / P01: Never resurrect an Experience deleted at or after this recovery request was dispatched.
+      const incoming = filterExperiencesAgainstDeletions(
+        data.experiences.map(mapServerExperience) as StudyExperience[],
+        requestedAt,
+        refreshStartEventSeq,
+        expDeletedAtRef.current,
+        expDeletedSeqRef.current,
+      );
       const currentSnap = serverExperiencesRef.current ?? [];
       const headIds = new Set(incoming.map((x: StudyExperience) => x.id));
       const deepIds = currentSnap.filter((x) => !headIds.has(x.id)).map((x) => x.id);
@@ -553,10 +558,18 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
       ) => {
         if (myRefreshSeq !== expRefreshSeqRef.current) return;
         if (myFilterKey !== activeFilterKeyRef.current) return;
+        // P01: Re-filter incoming inside applyMerge so deletions arriving during checkExperienceVisibility cannot resurrect items.
+        const freshIncoming = filterExperiencesAgainstDeletions(
+          incoming,
+          requestedAt,
+          refreshStartEventSeq,
+          expDeletedAtRef.current,
+          expDeletedSeqRef.current,
+        );
         setServerExperiences((prev) => {
           const base = prev ?? [];
           const byId = new Map(base.map((x) => [x.id, x]));
-          const mergedHead = incoming.map((item: StudyExperience) => {
+          const mergedHead = freshIncoming.map((item: StudyExperience) => {
             const cur = byId.get(item.id);
             if (!cur) return item;
             const isOwn = Boolean(item.isOwn || cur.isOwn);
@@ -581,7 +594,12 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
           return [...mergedHead, ...retainedDeep];
         });
         const openId = selectedExpRef.current?.id;
-        if (openId && checkedIds.has(openId) && confirmedRemovedIds.has(openId)) {
+        const openDelSeq = openId ? expDeletedSeqRef.current.get(openId) : undefined;
+        if (
+          openId &&
+          ((checkedIds.has(openId) && confirmedRemovedIds.has(openId)) ||
+            (openDelSeq !== undefined && openDelSeq > refreshStartEventSeq))
+        ) {
           setSelectedExp(null);
           setExpReplies([]);
           setExpNotice('This experience is no longer available.');
@@ -612,6 +630,10 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
       'study:experience_created',
       (ev) => {
         if (!ev?.experience?.id) return;
+        // P01: Newer authoritative create/restore clears any stale deletion tombstone.
+        expEventSeqRef.current += 1;
+        expDeletedAtRef.current.delete(ev.experience.id);
+        expDeletedSeqRef.current.delete(ev.experience.id);
         const mapped = mapServerExperience(ev.experience);
         setServerExperiences((prev) => {
           const list = prev ?? [];
@@ -639,12 +661,18 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
     );
     const unsubDeleted = realtimeClient.subscribe<{ id?: string }>('study:experience_deleted', (ev) => {
       if (!ev?.id) return;
-      // S01: Record bounded deletion timestamp so stale recovery GETs cannot resurrect removed items.
+      // S01 / P01: Record bounded deletion timestamp AND monotonic event seq so in-flight visibility checks cannot resurrect removed items.
+      const delSeq = ++expEventSeqRef.current;
       if (expDeletedAtRef.current.size >= 500) {
         const oldest = expDeletedAtRef.current.keys().next().value;
         if (oldest !== undefined) expDeletedAtRef.current.delete(oldest);
       }
+      if (expDeletedSeqRef.current.size >= 500) {
+        const oldest = expDeletedSeqRef.current.keys().next().value;
+        if (oldest !== undefined) expDeletedSeqRef.current.delete(oldest);
+      }
       expDeletedAtRef.current.set(ev.id, Date.now());
+      expDeletedSeqRef.current.set(ev.id, delSeq);
       setServerExperiences((prev) => (prev ? prev.filter((x) => x.id !== ev.id) : prev));
       setSelectedExp((cur) => (cur?.id === ev.id ? null : cur));
     });

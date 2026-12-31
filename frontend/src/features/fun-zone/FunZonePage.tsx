@@ -8,6 +8,7 @@ import { mergeRecoveryRecords } from '../../services/feedReconciliation';
 import { reconcileBattlesRecovery, reconcileQotdRecovery } from '../../services/recoveryReconciliation';
 import { clearSubmittedDraft, createMutationLocks, insertConfirmed } from '../../services/mutationOwnership';
 import {
+  createReactionBaselineTracker,
   createReactionSequencer,
   createSerializedTargetQueue,
   cursorFromHistoricalPreview,
@@ -777,6 +778,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
   const qotdAnswerUpdatedAtRef = useRef<Map<string, number>>(new Map());
   const deletedQotdAnswerIdsRef = useRef<Map<string, number>>(new Map());
   const deletedQotdReplyIdsRef = useRef<Set<string>>(new Set());
+  const qotdReplyCreatedAtRef = useRef<Map<string, number>>(new Map());
   const battlesUpdatedAtRef = useRef<Map<string, number>>(new Map());
   const deletedBattleIdsRef = useRef<Map<string, number>>(new Map());
   useEffect(() => {
@@ -804,6 +806,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
             qotdAnswerUpdatedAtRef.current,
             deletedQotdAnswerIdsRef.current,
             deletedQotdReplyIdsRef.current,
+            qotdReplyCreatedAtRef.current,
           ) as QotdAnswerItem[];
         });
       }
@@ -961,6 +964,10 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
       'fun_zone:response_reacted',
       (ev) => {
         if (!ev?.responseId || !ev.reactions) return;
+        qotdReactionBaselineRef.current.update(`ans:${ev.responseId}`, (cur) => ({
+          ...cur,
+          reactions: { ...ev.reactions },
+        }));
         setQotdAnswers((prev) =>
           prev.map((a) => (a.id === ev.responseId ? { ...a, reactions: ev.reactions } : a))
         );
@@ -971,6 +978,11 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
       (ev) => {
         const rep = ev?.reply;
         if (!ev?.responseId || !rep?.id) return;
+        if (qotdReplyCreatedAtRef.current.size >= 500) {
+          const oldest = qotdReplyCreatedAtRef.current.keys().next().value;
+          if (oldest !== undefined) qotdReplyCreatedAtRef.current.delete(oldest);
+        }
+        qotdReplyCreatedAtRef.current.set(rep.id, Date.now());
         setQotdAnswers((prev) =>
           prev.map((a) => {
             if (a.id !== ev.responseId) return a;
@@ -1015,6 +1027,10 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
       'fun_zone:reply_reacted',
       (ev) => {
         if (!ev?.responseId || !ev?.replyId || !ev.reactions) return;
+        qotdReactionBaselineRef.current.update(`rep:${ev.replyId}`, (cur) => ({
+          ...cur,
+          reactions: { ...ev.reactions },
+        }));
         setQotdAnswers((prev) =>
           prev.map((a) =>
             a.id === ev.responseId
@@ -1321,6 +1337,12 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
 
   const qotdReactionSeqRef = useRef(createReactionSequencer());
   const qotdReactionQueueRef = useRef(createSerializedTargetQueue());
+  const qotdReactionBaselineRef = useRef(
+    createReactionBaselineTracker<{
+      reactions: { like: number; fire: number; laugh: number };
+      myReaction: '' | 'like' | 'fire' | 'laugh';
+    }>(),
+  );
   const qotdReplyCursorsRef = useRef<Map<string, ReplyPaginationCursor | null>>(new Map());
   const qotdReplyLoadingRef = useRef<Set<string>>(new Set());
   const qotdDraftRevisionRef = useRef(0);
@@ -1331,6 +1353,8 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
     if (qotdActiveUserIdRef.current !== user.id) {
       qotdActiveUserIdRef.current = user.id;
       qotdReactionSeqRef.current.advanceSession();
+      qotdReactionBaselineRef.current.clear();
+      qotdReactionQueueRef.current.clearAll();
       qotdReplyCursorsRef.current.clear();
       qotdReplyLoadingRef.current.clear();
     }
@@ -1341,8 +1365,11 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
     if (!target) return;
     const targetKey = `ans:${answerId}`;
     const op = qotdReactionSeqRef.current.next(targetKey);
-    const priorReactions = { ...(target.reactions || { like: 0, fire: 0, laugh: 0 }) };
-    const priorMyReaction = target.myReaction ?? '';
+    // P02: Capture confirmed server baseline once per active chain; never overwrite with unconfirmed optimistic state.
+    qotdReactionBaselineRef.current.ensure(targetKey, {
+      reactions: { ...(target.reactions || { like: 0, fire: 0, laugh: 0 }) },
+      myReaction: target.myReaction ?? '',
+    });
     // F09: Bound map size cleanly.
     if (qotdAnswerUpdatedAtRef.current.size >= 500) {
       const oldest = qotdAnswerUpdatedAtRef.current.keys().next().value;
@@ -1376,9 +1403,16 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
         })
         .then((res) => {
           if (res === null) return;
-          // H01 / S02: Discard stale completion if a newer intention or session owns this target.
+          if (qotdReactionSeqRef.current.getSessionEpoch() !== ownerEpoch) return;
+          // P02: Server actually committed this reaction — always advance the confirmed baseline.
+          qotdReactionBaselineRef.current.confirm(targetKey, {
+            reactions: { ...res.reactions },
+            myReaction: res.myReaction,
+          });
+          // H01 / S02: Discard stale UI completion if a newer intention or session owns this target.
           if (!qotdReactionSeqRef.current.isCurrent(targetKey, op)) return;
           qotdReactionSeqRef.current.settle(targetKey, op);
+          qotdReactionBaselineRef.current.delete(targetKey);
           setQotdAnswers((prev) =>
             prev.map((a) =>
               a.id === answerId
@@ -1390,11 +1424,16 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
         .catch(() => {
           // H01 / S02: Stale failure MUST NOT overwrite newer confirmed state.
           if (!qotdReactionSeqRef.current.isCurrent(targetKey, op)) return;
+          const confirmed = qotdReactionBaselineRef.current.get(targetKey) ?? {
+            reactions: { ...(target.reactions || { like: 0, fire: 0, laugh: 0 }) },
+            myReaction: target.myReaction ?? '',
+          };
           qotdReactionSeqRef.current.settle(targetKey, op);
+          qotdReactionBaselineRef.current.delete(targetKey);
           setQotdAnswers((prev) =>
             prev.map((a) =>
               a.id === answerId
-                ? { ...a, reactions: priorReactions, myReaction: priorMyReaction }
+                ? { ...a, reactions: confirmed.reactions, myReaction: confirmed.myReaction }
                 : a
             )
           );
@@ -1413,8 +1452,11 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
     if (!targetReply) return;
     const targetKey = `rep:${replyId}`;
     const op = qotdReactionSeqRef.current.next(targetKey);
-    const priorReactions = { ...(targetReply.reactions || { like: 0, fire: 0, laugh: 0 }) };
-    const priorMyReaction = targetReply.myReaction ?? '';
+    // P02: Capture confirmed server baseline once per active chain; never overwrite with unconfirmed optimistic state.
+    qotdReactionBaselineRef.current.ensure(targetKey, {
+      reactions: { ...(targetReply.reactions || { like: 0, fire: 0, laugh: 0 }) },
+      myReaction: targetReply.myReaction ?? '',
+    });
     setQotdAnswers((prev) =>
       prev.map((a) => {
         if (a.id !== answerId) return a;
@@ -1448,9 +1490,15 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
         })
         .then((res) => {
           if (res === null) return;
-          // H01 / S02: Discard stale completion if a newer intention or session owns this target.
+          if (qotdReactionSeqRef.current.getSessionEpoch() !== ownerEpoch) return;
+          qotdReactionBaselineRef.current.confirm(targetKey, {
+            reactions: { ...res.reactions },
+            myReaction: res.myReaction,
+          });
+          // H01 / S02: Discard stale UI completion if a newer intention or session owns this target.
           if (!qotdReactionSeqRef.current.isCurrent(targetKey, op)) return;
           qotdReactionSeqRef.current.settle(targetKey, op);
+          qotdReactionBaselineRef.current.delete(targetKey);
           setQotdAnswers((prev) =>
             prev.map((a) =>
               a.id === answerId
@@ -1469,7 +1517,12 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
         .catch(() => {
           // H01 / S02: Stale failure MUST NOT overwrite newer confirmed state.
           if (!qotdReactionSeqRef.current.isCurrent(targetKey, op)) return;
+          const confirmed = qotdReactionBaselineRef.current.get(targetKey) ?? {
+            reactions: { ...(targetReply.reactions || { like: 0, fire: 0, laugh: 0 }) },
+            myReaction: targetReply.myReaction ?? '',
+          };
           qotdReactionSeqRef.current.settle(targetKey, op);
+          qotdReactionBaselineRef.current.delete(targetKey);
           setQotdAnswers((prev) =>
             prev.map((a) =>
               a.id === answerId
@@ -1477,7 +1530,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                     ...a,
                     replies: (a.replies ?? []).map((r) =>
                       r.id === replyId
-                        ? { ...r, reactions: priorReactions, myReaction: priorMyReaction }
+                        ? { ...r, reactions: confirmed.reactions, myReaction: confirmed.myReaction }
                         : r
                     ),
                   }

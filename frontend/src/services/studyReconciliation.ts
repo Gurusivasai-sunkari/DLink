@@ -80,6 +80,27 @@ export function reconcileExperiencesWithVisibility(
   return mergedHead;
 }
 
+/**
+ * FINAL-HOTFIX-03 P01 (S01): Filter incoming recovery experiences against both
+ * timestamped deletions AND monotonic deletion event sequence numbers recorded
+ * while an async visibility check was in flight.
+ */
+export function filterExperiencesAgainstDeletions<T extends { id: string }>(
+  incoming: T[],
+  requestedAt: number,
+  refreshStartEventSeq: number,
+  deletedAtMap: Map<string, number>,
+  deletedSeqMap: Map<string, number>,
+): T[] {
+  return incoming.filter((item) => {
+    const delSeq = deletedSeqMap.get(item.id);
+    if (delSeq !== undefined && delSeq > refreshStartEventSeq) return false;
+    const delAt = deletedAtMap.get(item.id);
+    if (delAt !== undefined && requestedAt <= delAt) return false;
+    return true;
+  });
+}
+
 export function captureLikeRollbackTarget(
   expId: string,
   list: StudyExperience[] | null,
