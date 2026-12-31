@@ -275,8 +275,10 @@ def test_admin_runtime_metrics_and_readiness(monkeypatch: pytest.MonkeyPatch):
 
 
 def test_migration_0016_offline_postgresql_ddl(tmp_path: Path, capsys, monkeypatch):
+    monkeypatch.delenv("DLINK_REQUIRE_LOCAL_DB", raising=False)
+    monkeypatch.delenv("DLINK_EXPECTED_LOCAL_DB", raising=False)
     monkeypatch.setenv("DATABASE_URL", "postgresql+psycopg://user:pass@localhost:5432/dlink")
-    monkeypatch.delenv("DIRECT_URL", raising=False)
+    monkeypatch.setenv("DIRECT_URL", "postgresql+psycopg://user:pass@localhost:5432/dlink")
     get_settings.cache_clear()
     backend_dir = Path(__file__).resolve().parents[1]
     cfg = Config(str(backend_dir / "alembic.ini"))

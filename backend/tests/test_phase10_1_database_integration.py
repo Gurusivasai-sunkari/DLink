@@ -61,6 +61,8 @@ def test_build_postgres_connect_args_for_neon_and_local():
 def test_alembic_offline_postgresql_sql_generation(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ):
+    monkeypatch.delenv("DLINK_REQUIRE_LOCAL_DB", raising=False)
+    monkeypatch.delenv("DLINK_EXPECTED_LOCAL_DB", raising=False)
     monkeypatch.setenv("DATABASE_URL", "postgresql://u:p@ep-pooler.aws.neon.tech/neondb?sslmode=require")
     monkeypatch.setenv("DIRECT_URL", "postgresql://u:p@ep-direct.aws.neon.tech/neondb?sslmode=require")
     get_settings.cache_clear()

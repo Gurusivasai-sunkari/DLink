@@ -258,3 +258,54 @@ export function reconcileQotdRecovery<T extends ReconcilableQotdAnswer>(
   }
   return incoming;
 }
+
+/**
+ * FINAL-HOTFIX-04 F03: Apply batched authoritative deep reply visibility results.
+ * - Removes ONLY replies explicitly in `checkedIds` AND `removedIds` (unless recreated after `requestedAt`).
+ * - Never removes unchecked replies (e.g. failed middle batch or post-dispatch realtime arrivals).
+ * - Updates `replyCount` and `repliesHasMore` accurately without inflating counts with stale deleted rows.
+ */
+export function applyQotdReplyVisibilityResults<T extends ReconcilableQotdAnswer>(
+  answers: T[],
+  checkedIds: Set<string>,
+  removedIds: Set<string>,
+  replyCounts: Record<string, number>,
+  requestedAt: number,
+  replyCreatedAtMap?: Map<string, number>,
+): T[] {
+  if (checkedIds.size === 0 && Object.keys(replyCounts).length === 0) {
+    return answers;
+  }
+  let changed = false;
+  const next = answers.map((ans) => {
+    const currentReplies = ans.replies ?? [];
+    let removedAny = false;
+    const kept = currentReplies.filter((rep) => {
+      if (!rep?.id || !checkedIds.has(rep.id) || !removedIds.has(rep.id)) {
+        return true;
+      }
+      const createdAt = replyCreatedAtMap?.get(rep.id);
+      if (createdAt !== undefined && createdAt > requestedAt) {
+        return true;
+      }
+      removedAny = true;
+      return false;
+    });
+    const serverCount =
+      typeof replyCounts[ans.id] === 'number' ? Math.max(0, replyCounts[ans.id]) : undefined;
+    const nextCount = serverCount !== undefined ? serverCount : ans.replyCount;
+    const nextHasMore =
+      nextCount !== undefined ? nextCount > kept.length : Boolean(ans.repliesHasMore);
+    if (!removedAny && nextCount === ans.replyCount && nextHasMore === Boolean(ans.repliesHasMore)) {
+      return ans;
+    }
+    changed = true;
+    return {
+      ...ans,
+      replies: removedAny ? kept : currentReplies,
+      replyCount: nextCount,
+      repliesHasMore: nextHasMore,
+    };
+  });
+  return changed ? next : answers;
+}

@@ -620,6 +620,45 @@ def _toggle_qotd_response_reaction_counts(db: Session, response_id: str) -> dict
     return counts
 
 
+@router.get("/qotd/responses/{response_id}/reaction-state")
+def get_qotd_response_reaction_state(
+    response_id: str,
+    auth: AuthPayload = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """F02: Read-only authoritative viewer reaction state & aggregates after ambiguous mutation outcome."""
+    resp = (
+        db.query(DailyQuestionResponse.id)
+        .filter(
+            DailyQuestionResponse.id == response_id,
+            DailyQuestionResponse.moderationStatus == ModerationStatus.PUBLISHED,
+        )
+        .first()
+    )
+    if resp is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Response not found.")
+
+    from sqlalchemy import case as _case
+
+    counts = {"like": 0, "fire": 0, "laugh": 0}
+    my_reaction = ""
+    for rtype, cnt, is_mine in (
+        db.query(
+            DailyQuestionResponseReaction.type,
+            func.count(DailyQuestionResponseReaction.id),
+            func.max(_case((DailyQuestionResponseReaction.userId == auth.user_id, 1), else_=0)),
+        )
+        .filter(DailyQuestionResponseReaction.responseId == response_id)
+        .group_by(DailyQuestionResponseReaction.type)
+        .all()
+    ):
+        if rtype in counts:
+            counts[rtype] = int(cnt)
+        if is_mine:
+            my_reaction = rtype
+    return {"reactions": counts, "myReaction": my_reaction}
+
+
 @router.post("/qotd/responses/{response_id}/react")
 def react_qotd_response(
     response_id: str,
@@ -801,6 +840,136 @@ def create_qotd_reply(
             pass
 
     return {"reply": {**payload, "isOwn": True}, "heldForReview": decision.flagged}
+
+
+@router.get("/qotd/replies/{reply_id}/reaction-state")
+def get_qotd_reply_reaction_state(
+    reply_id: str,
+    auth: AuthPayload = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """F02: Read-only authoritative viewer reaction state & aggregates for a Daily Pulse reply."""
+    reply = (
+        db.query(DailyQuestionResponseReply.id)
+        .join(
+            DailyQuestionResponse,
+            DailyQuestionResponse.id == DailyQuestionResponseReply.responseId,
+        )
+        .filter(
+            DailyQuestionResponseReply.id == reply_id,
+            DailyQuestionResponseReply.moderationStatus == ModerationStatus.PUBLISHED,
+            DailyQuestionResponse.moderationStatus == ModerationStatus.PUBLISHED,
+        )
+        .first()
+    )
+    if reply is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Reply not found.")
+
+    from sqlalchemy import case as _case
+
+    counts = {"like": 0, "fire": 0, "laugh": 0}
+    my_reaction = ""
+    for rtype, cnt, is_mine in (
+        db.query(
+            DailyQuestionReplyReaction.type,
+            func.count(DailyQuestionReplyReaction.id),
+            func.max(_case((DailyQuestionReplyReaction.userId == auth.user_id, 1), else_=0)),
+        )
+        .filter(DailyQuestionReplyReaction.replyId == reply_id)
+        .group_by(DailyQuestionReplyReaction.type)
+        .all()
+    ):
+        if rtype in counts:
+            counts[rtype] = int(cnt)
+        if is_mine:
+            my_reaction = rtype
+    return {"reactions": counts, "myReaction": my_reaction}
+
+
+class QotdReplyVisibilityRequest(BaseModel):
+    questionId: str = Field(..., min_length=1, max_length=120)
+    replyIds: list[str] = Field(default_factory=list, max_length=250)
+
+
+@router.post("/qotd/replies/visibility")
+def check_qotd_reply_visibility(
+    body: QotdReplyVisibilityRequest,
+    _auth: AuthPayload = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """F03: Batched authoritative visibility verification for loaded deep Daily Pulse replies."""
+    unique_ids = list(dict.fromkeys(i.strip() for i in body.replyIds if i and i.strip()))[:250]
+    if not unique_ids:
+        return {"checkedIds": [], "visibleIds": [], "removedIds": [], "replyCounts": {}}
+
+    question = (
+        db.query(DailyQuestion.id)
+        .filter(DailyQuestion.id == body.questionId.strip())
+        .first()
+    )
+    if question is None:
+        return {
+            "checkedIds": unique_ids,
+            "visibleIds": [],
+            "removedIds": unique_ids,
+            "replyCounts": {},
+        }
+
+    visible_rows = (
+        db.query(DailyQuestionResponseReply.id, DailyQuestionResponseReply.responseId)
+        .join(
+            DailyQuestionResponse,
+            DailyQuestionResponse.id == DailyQuestionResponseReply.responseId,
+        )
+        .filter(
+            DailyQuestionResponseReply.id.in_(unique_ids),
+            DailyQuestionResponse.questionId == question[0],
+            DailyQuestionResponseReply.moderationStatus == ModerationStatus.PUBLISHED,
+            DailyQuestionResponse.moderationStatus == ModerationStatus.PUBLISHED,
+        )
+        .all()
+    )
+    visible_ids = [r[0] for r in visible_rows]
+    visible_set = set(visible_ids)
+    removed_ids = [rid for rid in unique_ids if rid not in visible_set]
+
+    parent_resp_ids = list(
+        dict.fromkeys(
+            r[0]
+            for r in (
+                db.query(DailyQuestionResponseReply.responseId)
+                .join(
+                    DailyQuestionResponse,
+                    DailyQuestionResponse.id == DailyQuestionResponseReply.responseId,
+                )
+                .filter(
+                    DailyQuestionResponseReply.id.in_(unique_ids),
+                    DailyQuestionResponse.questionId == question[0],
+                    DailyQuestionResponse.moderationStatus == ModerationStatus.PUBLISHED,
+                )
+                .all()
+            )
+        )
+    )
+    reply_counts: dict[str, int] = {}
+    if parent_resp_ids:
+        raw_counts = dict(
+            db.query(DailyQuestionResponseReply.responseId, func.count(DailyQuestionResponseReply.id))
+            .filter(
+                DailyQuestionResponseReply.responseId.in_(parent_resp_ids),
+                DailyQuestionResponseReply.moderationStatus == ModerationStatus.PUBLISHED,
+            )
+            .group_by(DailyQuestionResponseReply.responseId)
+            .all()
+        )
+        reply_counts = {pid: max(0, int(raw_counts.get(pid, 0))) for pid in parent_resp_ids}
+
+    return {
+        "checkedIds": unique_ids,
+        "visibleIds": visible_ids,
+        "removedIds": removed_ids,
+        "replyCounts": reply_counts,
+    }
 
 
 @router.post("/qotd/replies/{reply_id}/react")
@@ -1408,6 +1577,50 @@ def create_creative_entry(
         _emit_published_content("creative", result["entry"], auth.user_id)
     return result
 
+
+
+@router.get("/creative/{entry_id}/reaction-state")
+def get_creative_reaction_state(
+    entry_id: str,
+    auth: AuthPayload = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """F02: Read-only authoritative viewer reaction state & aggregates for Creative / Campus Shot entries."""
+    entry = (
+        db.query(CreativeEntry.id)
+        .filter(
+            CreativeEntry.id == entry_id,
+            CreativeEntry.moderationStatus == ModerationStatus.PUBLISHED,
+        )
+        .first()
+    )
+    if entry is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Creative entry not found.")
+
+    from sqlalchemy import case as _case
+
+    counts = {"laugh": 0, "fire": 0, "skull": 0}
+    my_reaction = ""
+    for rtype, cnt, is_mine in (
+        db.query(
+            CreativeEntryReaction.type,
+            func.count(CreativeEntryReaction.id),
+            func.max(_case((CreativeEntryReaction.userId == auth.user_id, 1), else_=0)),
+        )
+        .filter(CreativeEntryReaction.entryId == entry_id)
+        .group_by(CreativeEntryReaction.type)
+        .all()
+    ):
+        if rtype in counts:
+            counts[rtype] = int(cnt)
+        if is_mine:
+            my_reaction = rtype
+    return {
+        "reactions": counts,
+        "myReaction": my_reaction,
+        "likes": counts["laugh"],
+        "likedByMe": my_reaction == "laugh",
+    }
 
 
 @router.post("/creative/{entry_id}/like")

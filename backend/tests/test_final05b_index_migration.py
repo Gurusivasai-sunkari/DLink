@@ -43,6 +43,8 @@ def test_sqlalchemy_metadata_contains_feed_indexes() -> None:
 
 def test_offline_postgresql_ddl_0016_to_0017() -> None:
     env = os.environ.copy()
+    env.pop("DLINK_REQUIRE_LOCAL_DB", None)
+    env.pop("DLINK_EXPECTED_LOCAL_DB", None)
     env["DATABASE_URL"] = "postgresql+psycopg://postgres:postgres@127.0.0.1:5432/dlink_offline"
     env["DIRECT_URL"] = env["DATABASE_URL"]
     env["JWT_SECRET"] = "offline-ddl-test-secret-32chars!!"
@@ -72,6 +74,8 @@ def test_sqlite_upgrade_downgrade_0017(tmp_path: Path, monkeypatch) -> None:
     db_path = tmp_path / "mig_05b.db"
     db_url = f"sqlite:///{db_path.as_posix()}"
     env = os.environ.copy()
+    env.pop("DLINK_REQUIRE_LOCAL_DB", None)
+    env.pop("DLINK_EXPECTED_LOCAL_DB", None)
     env["DATABASE_URL"] = db_url
     env["DIRECT_URL"] = db_url
     env["JWT_SECRET"] = "sqlite-mig-test-secret-32chars!!"

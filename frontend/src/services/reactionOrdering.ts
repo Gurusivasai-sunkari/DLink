@@ -227,3 +227,44 @@ export function createReactionBaselineTracker<T>(maxEntries = 500) {
     },
   };
 }
+
+/**
+ * FINAL-HOTFIX-04 F02: Distinguish definite pre-commit rejections from ambiguous outcomes.
+ * Only explicit client/auth/not-found/validation HTTP statuses guarantee the write did NOT commit.
+ * Network errors, aborts, timeouts, lost responses, and 5xx errors are AMBIGUOUS and must be
+ * reconciled via a read-only authoritative GET — never blindly retried as a toggle.
+ */
+const DEFINITE_NON_COMMIT_STATUSES = new Set([400, 401, 403, 404, 409, 422, 429]);
+
+export function isDefiniteReactionRejection(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const status = (err as { status?: unknown }).status;
+  return typeof status === 'number' && DEFINITE_NON_COMMIT_STATUSES.has(status);
+}
+
+/**
+ * FINAL-HOTFIX-04 F02: Resolve a rejected reaction mutation promise safely.
+ * - Definite rejection: return rollback baseline without an extra GET.
+ * - Ambiguous outcome: perform a single targeted read-only reconciliation GET.
+ *   If reconciliation succeeds, return the authoritative server state (`status: 'reconciled'`).
+ *   If reconciliation also fails, return `status: 'uncertain'` without falsely claiming rollback.
+ */
+export async function resolveReactionErrorOutcome<T>(
+  err: unknown,
+  reconcile: () => Promise<T>,
+  fallbackBaseline: T,
+): Promise<
+  | { status: 'rolled_back'; state: T }
+  | { status: 'reconciled'; state: T }
+  | { status: 'uncertain' }
+> {
+  if (isDefiniteReactionRejection(err)) {
+    return { status: 'rolled_back', state: fallbackBaseline };
+  }
+  try {
+    const authoritative = await reconcile();
+    return { status: 'reconciled', state: authoritative };
+  } catch {
+    return { status: 'uncertain' };
+  }
+}

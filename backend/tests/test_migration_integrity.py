@@ -22,8 +22,10 @@ def test_offline_postgresql_ddl_0014_to_head(monkeypatch: pytest.MonkeyPatch, ca
     """Verify 0014 -> 0016 PostgreSQL DDL generation without touching any live database."""
     from app.core.config import get_settings
 
+    monkeypatch.delenv("DLINK_REQUIRE_LOCAL_DB", raising=False)
+    monkeypatch.delenv("DLINK_EXPECTED_LOCAL_DB", raising=False)
     monkeypatch.setenv("DATABASE_URL", "postgresql+psycopg://test:test@127.0.0.1:5432/dlink_offline")
-    monkeypatch.delenv("DIRECT_URL", raising=False)
+    monkeypatch.setenv("DIRECT_URL", "postgresql+psycopg://test:test@127.0.0.1:5432/dlink_offline")
     get_settings.cache_clear()
     backend_dir = Path(__file__).resolve().parents[1]
     cfg = Config(str(backend_dir / "alembic.ini"))

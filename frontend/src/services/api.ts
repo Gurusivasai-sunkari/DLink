@@ -923,6 +923,11 @@ export const apiClient = {
       { method: 'POST', body: JSON.stringify({ type }) }
     );
   },
+  getQotdResponseReactionState(responseId: string) {
+    return request<{ reactions: { like: number; fire: number; laugh: number }; myReaction: '' | 'like' | 'fire' | 'laugh' }>(
+      `/api/fun-zone/qotd/responses/${encodeURIComponent(responseId)}/reaction-state`
+    );
+  },
   createQotdReply(responseId: string, payload: { text: string; isAnonymous?: boolean; parentReplyId?: string | null }) {
     return request<{ reply: any; heldForReview?: boolean }>(
       `/api/fun-zone/qotd/responses/${encodeURIComponent(responseId)}/replies`,
@@ -944,6 +949,49 @@ export const apiClient = {
       `/api/fun-zone/qotd/replies/${encodeURIComponent(replyId)}/react`,
       { method: 'POST', body: JSON.stringify({ type }) }
     );
+  },
+  getQotdReplyReactionState(replyId: string) {
+    return request<{ reactions: { like: number; fire: number; laugh: number }; myReaction: '' | 'like' | 'fire' | 'laugh' }>(
+      `/api/fun-zone/qotd/replies/${encodeURIComponent(replyId)}/reaction-state`
+    );
+  },
+  async checkQotdReplyVisibility(questionId: string, replyIds: string[]) {
+    const unique = Array.from(new Set(replyIds.map((x) => x.trim()).filter(Boolean)));
+    if (!questionId || unique.length === 0) {
+      return {
+        checkedIds: [] as string[],
+        visibleIds: [] as string[],
+        removedIds: [] as string[],
+        failedBatches: 0,
+        replyCounts: {} as Record<string, number>,
+      };
+    }
+    const checkedIds: string[] = [];
+    const visibleIds: string[] = [];
+    const removedIds: string[] = [];
+    const replyCounts: Record<string, number> = {};
+    let failedBatches = 0;
+    for (let i = 0; i < unique.length; i += 250) {
+      const batch = unique.slice(i, i + 250);
+      try {
+        const res = await request<{
+          checkedIds: string[];
+          visibleIds: string[];
+          removedIds: string[];
+          replyCounts: Record<string, number>;
+        }>('/api/fun-zone/qotd/replies/visibility', {
+          method: 'POST',
+          body: JSON.stringify({ questionId, replyIds: batch }),
+        });
+        checkedIds.push(...(Array.isArray(res.checkedIds) ? res.checkedIds : batch));
+        if (Array.isArray(res.visibleIds)) visibleIds.push(...res.visibleIds);
+        if (Array.isArray(res.removedIds)) removedIds.push(...res.removedIds);
+        if (res.replyCounts) Object.assign(replyCounts, res.replyCounts);
+      } catch {
+        failedBatches += 1;
+      }
+    }
+    return { checkedIds, visibleIds, removedIds, failedBatches, replyCounts };
   },
   deleteQotdReply(replyId: string) {
     return request<{ ok: boolean; wasPublished?: boolean }>(
@@ -1016,6 +1064,14 @@ export const apiClient = {
       `/api/fun-zone/creative/${encodeURIComponent(entryId)}/react`,
       { method: 'POST', body: JSON.stringify({ type }) }
     );
+  },
+  getCreativeReactionState(entryId: string) {
+    return request<{
+      reactions: { laugh: number; fire: number; skull: number };
+      myReaction: '' | 'laugh' | 'fire' | 'skull';
+      likes: number;
+      likedByMe: boolean;
+    }>(`/api/fun-zone/creative/${encodeURIComponent(entryId)}/reaction-state`);
   },
 
   // Events

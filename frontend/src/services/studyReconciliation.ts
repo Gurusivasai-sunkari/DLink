@@ -101,6 +101,65 @@ export function filterExperiencesAgainstDeletions<T extends { id: string }>(
   });
 }
 
+/**
+ * FINAL-HOTFIX-04 F01: Field-level freshness protection for delayed Study Experience
+ * reconnect/visibility merges.
+ *
+ * If a realtime event or local mutation incremented an item's field revision AFTER
+ * `refreshStartEventSeq`, preserve the newer local/realtime value instead of letting
+ * a stale recovery head or visibility replyCounts map revert it.
+ */
+export interface ExperienceEngagementRevs {
+  likesRev: Map<string, number>;
+  likedByMeRev: Map<string, number>;
+  replyCountRev: Map<string, number>;
+}
+
+export function mergeRecoveredExperienceEngagement(
+  incoming: StudyExperience,
+  current: StudyExperience | undefined,
+  refreshStartEventSeq: number,
+  revs: ExperienceEngagementRevs,
+  visReplyCount: number | undefined,
+  viewerId: string,
+): StudyExperience {
+  if (!current) {
+    return typeof visReplyCount === 'number'
+      ? { ...incoming, replyCount: Math.max(0, visReplyCount) }
+      : incoming;
+  }
+  const isOwn = Boolean(incoming.isOwn || current.isOwn);
+  const likeIsNewer = (revs.likesRev.get(incoming.id) ?? 0) > refreshStartEventSeq;
+  const likedByMeIsNewer = (revs.likedByMeRev.get(incoming.id) ?? 0) > refreshStartEventSeq;
+  const replyCountIsNewer = (revs.replyCountRev.get(incoming.id) ?? 0) > refreshStartEventSeq;
+
+  const nextLikes = likeIsNewer ? current.likes : incoming.likes;
+  const nextLikedByMe = likedByMeIsNewer ? Boolean(current.likedByMe) : Boolean(incoming.likedByMe);
+  const candidateReplyCount =
+    typeof visReplyCount === 'number' ? Math.max(0, visReplyCount) : incoming.replyCount;
+  const nextReplyCount = replyCountIsNewer ? current.replyCount : candidateReplyCount;
+
+  if (
+    current.isOwn === isOwn &&
+    current.likes === nextLikes &&
+    Boolean(current.likedByMe) === nextLikedByMe &&
+    current.replyCount === nextReplyCount &&
+    current.title === incoming.title &&
+    current.content === incoming.content
+  ) {
+    return current;
+  }
+
+  return {
+    ...incoming,
+    isOwn,
+    authorId: isOwn ? viewerId : undefined,
+    likes: nextLikes,
+    likedByMe: nextLikedByMe,
+    replyCount: nextReplyCount,
+  };
+}
+
 export function captureLikeRollbackTarget(
   expId: string,
   list: StudyExperience[] | null,

@@ -5,7 +5,11 @@ import { captureThumbnail, imageViewer } from '../../components/media/imageViewe
 import { PrivateMediaImage } from '../../components/PrivateMediaImage';
 import type { MediaAttachmentItem } from '../../types';
 import { mergeRecoveryRecords } from '../../services/feedReconciliation';
-import { reconcileBattlesRecovery, reconcileQotdRecovery } from '../../services/recoveryReconciliation';
+import {
+  applyQotdReplyVisibilityResults,
+  reconcileBattlesRecovery,
+  reconcileQotdRecovery,
+} from '../../services/recoveryReconciliation';
 import { clearSubmittedDraft, createMutationLocks, insertConfirmed } from '../../services/mutationOwnership';
 import {
   createReactionBaselineTracker,
@@ -13,6 +17,7 @@ import {
   createSerializedTargetQueue,
   cursorFromHistoricalPreview,
   resolveQotdDraftClear,
+  resolveReactionErrorOutcome,
   shouldShowLoadMoreReplies,
   type ReplyPaginationCursor,
 } from '../../services/reactionOrdering';
@@ -779,6 +784,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
   const deletedQotdAnswerIdsRef = useRef<Map<string, number>>(new Map());
   const deletedQotdReplyIdsRef = useRef<Set<string>>(new Set());
   const qotdReplyCreatedAtRef = useRef<Map<string, number>>(new Map());
+  const qotdRecoverySeqRef = useRef(0);
   const battlesUpdatedAtRef = useRef<Map<string, number>>(new Map());
   const deletedBattleIdsRef = useRef<Map<string, number>>(new Map());
   useEffect(() => {
@@ -790,12 +796,40 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
       if (requestedAt < qotdUpdatedAtRef.current) return;
       const questionId = data.question.id ?? null;
       const sameQuestion = activeQotd.current === questionId;
+      const myRecoverySeq = ++qotdRecoverySeqRef.current;
+      const ownerEpoch = qotdReactionSeqRef.current.getSessionEpoch();
       activeQotd.current = questionId;
       setQotdId(questionId);
       setQotdPrompt(data.question.prompt);
       const maybeSuggester = (data.question as { suggestedBy?: string }).suggestedBy;
       setQotdSuggestedBy(maybeSuggester || 'Campus Member');
       if (Array.isArray(data.responses)) {
+        // F03: Collect previously loaded deep reply IDs that are NOT covered by an authoritative
+        // complete preview so we can verify their live visibility in bounded 250-ID batches.
+        const deepReplyIdsToVerify: string[] = [];
+        if (sameQuestion && questionId) {
+          const previewById = new Map<string, any>(
+            data.responses.filter((r: any) => r?.id).map((r: any) => [r.id, r]),
+          );
+          for (const ans of qotdAnswersRef.current) {
+            const incomingAns = previewById.get(ans.id);
+            if (!incomingAns) continue;
+            const incReplies = Array.isArray(incomingAns.replies) ? incomingAns.replies : [];
+            const incCount = typeof incomingAns.replyCount === 'number' ? incomingAns.replyCount : undefined;
+            const isComplete =
+              !Boolean(incomingAns.repliesHasMore) &&
+              incCount !== undefined &&
+              incCount === incReplies.length;
+            if (isComplete) continue;
+            const previewReplyIds = new Set(incReplies.map((r: any) => r?.id).filter(Boolean));
+            for (const rep of ans.replies ?? []) {
+              if (!rep?.id || previewReplyIds.has(rep.id)) continue;
+              const createdAt = qotdReplyCreatedAtRef.current.get(rep.id);
+              if (createdAt !== undefined && createdAt > requestedAt) continue;
+              deepReplyIdsToVerify.push(rep.id);
+            }
+          }
+        }
         setQotdAnswers((prev) => {
           if (activeQotd.current !== questionId) return prev;
           return reconcileQotdRecovery(
@@ -809,6 +843,38 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
             qotdReplyCreatedAtRef.current,
           ) as QotdAnswerItem[];
         });
+        if (questionId && deepReplyIdsToVerify.length > 0) {
+          void apiClient
+            .checkQotdReplyVisibility(questionId, deepReplyIdsToVerify)
+            .then((vis) => {
+              if (myRecoverySeq !== qotdRecoverySeqRef.current) return;
+              if (activeQotd.current !== questionId) return;
+              if (qotdReactionSeqRef.current.getSessionEpoch() !== ownerEpoch) return;
+              const checkedSet = new Set(vis.checkedIds || []);
+              const removedSet = new Set(vis.removedIds || []);
+              for (const rid of removedSet) {
+                if (!checkedSet.has(rid)) continue;
+                if (deletedQotdReplyIdsRef.current.size >= 500) {
+                  const oldest = deletedQotdReplyIdsRef.current.values().next().value;
+                  if (oldest !== undefined) deletedQotdReplyIdsRef.current.delete(oldest);
+                }
+                deletedQotdReplyIdsRef.current.add(rid);
+              }
+              setQotdAnswers((prev) =>
+                applyQotdReplyVisibilityResults(
+                  prev,
+                  checkedSet,
+                  removedSet,
+                  vis.replyCounts || {},
+                  requestedAt,
+                  qotdReplyCreatedAtRef.current,
+                ) as QotdAnswerItem[],
+              );
+            })
+            .catch(() => {
+              // Failed visibility check must never delete unchecked replies.
+            });
+        }
       }
       qotdUpdatedAtRef.current = Math.max(qotdUpdatedAtRef.current, requestedAt);
     };
@@ -1343,6 +1409,8 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
       myReaction: '' | 'like' | 'fire' | 'laugh';
     }>(),
   );
+  const qotdAnswersRef = useRef<QotdAnswerItem[]>(qotdAnswers);
+  qotdAnswersRef.current = qotdAnswers;
   const qotdReplyCursorsRef = useRef<Map<string, ReplyPaginationCursor | null>>(new Map());
   const qotdReplyLoadingRef = useRef<Set<string>>(new Set());
   const qotdDraftRevisionRef = useRef(0);
@@ -1396,9 +1464,12 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
     );
     if (hasBackend) {
       const ownerEpoch = qotdReactionSeqRef.current.getSessionEpoch();
+      const ownerToken = authStorage.getToken();
       void qotdReactionQueueRef.current
         .enqueue(targetKey, () => {
-          if (qotdReactionSeqRef.current.getSessionEpoch() !== ownerEpoch) return Promise.resolve(null);
+          if (qotdReactionSeqRef.current.getSessionEpoch() !== ownerEpoch || !ownerToken || authStorage.getToken() !== ownerToken) {
+            return Promise.resolve(null);
+          }
           return apiClient.reactQotdResponse(answerId, key);
         })
         .then((res) => {
@@ -1421,23 +1492,47 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
             )
           );
         })
-        .catch(() => {
-          // H01 / S02: Stale failure MUST NOT overwrite newer confirmed state.
+        .catch(async (err) => {
+          // H01 / S02 / F02: Stale failure MUST NOT overwrite newer confirmed state.
           if (!qotdReactionSeqRef.current.isCurrent(targetKey, op)) return;
-          const confirmed = qotdReactionBaselineRef.current.get(targetKey) ?? {
+          const fallback = qotdReactionBaselineRef.current.get(targetKey) ?? {
             reactions: { ...(target.reactions || { like: 0, fire: 0, laugh: 0 }) },
             myReaction: target.myReaction ?? '',
           };
-          qotdReactionSeqRef.current.settle(targetKey, op);
-          qotdReactionBaselineRef.current.delete(targetKey);
-          setQotdAnswers((prev) =>
-            prev.map((a) =>
-              a.id === answerId
-                ? { ...a, reactions: confirmed.reactions, myReaction: confirmed.myReaction }
-                : a
-            )
+          const outcome = await resolveReactionErrorOutcome(
+            err,
+            () => apiClient.getQotdResponseReactionState(answerId),
+            fallback,
           );
-          onNotify('Could not update reaction.');
+          if (!qotdReactionSeqRef.current.isCurrent(targetKey, op)) return;
+          if (qotdReactionSeqRef.current.getSessionEpoch() !== ownerEpoch) return;
+          if (outcome.status === 'reconciled') {
+            qotdReactionBaselineRef.current.confirm(targetKey, outcome.state);
+            qotdReactionSeqRef.current.settle(targetKey, op);
+            qotdReactionBaselineRef.current.delete(targetKey);
+            setQotdAnswers((prev) =>
+              prev.map((a) =>
+                a.id === answerId
+                  ? { ...a, reactions: outcome.state.reactions, myReaction: outcome.state.myReaction }
+                  : a
+              )
+            );
+          } else if (outcome.status === 'rolled_back') {
+            qotdReactionSeqRef.current.settle(targetKey, op);
+            qotdReactionBaselineRef.current.delete(targetKey);
+            setQotdAnswers((prev) =>
+              prev.map((a) =>
+                a.id === answerId
+                  ? { ...a, reactions: outcome.state.reactions, myReaction: outcome.state.myReaction }
+                  : a
+              )
+            );
+            onNotify('Could not update reaction.');
+          } else {
+            // Uncertain outcome: keep target unlocked without falsely claiming rollback.
+            qotdReactionSeqRef.current.settle(targetKey, op);
+            onNotify('Connection lost while updating reaction. Please refresh to confirm.');
+          }
         });
     }
   };
@@ -1483,9 +1578,12 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
     );
     if (hasBackend) {
       const ownerEpoch = qotdReactionSeqRef.current.getSessionEpoch();
+      const ownerToken = authStorage.getToken();
       void qotdReactionQueueRef.current
         .enqueue(targetKey, () => {
-          if (qotdReactionSeqRef.current.getSessionEpoch() !== ownerEpoch) return Promise.resolve(null);
+          if (qotdReactionSeqRef.current.getSessionEpoch() !== ownerEpoch || !ownerToken || authStorage.getToken() !== ownerToken) {
+            return Promise.resolve(null);
+          }
           return apiClient.reactQotdReply(replyId, key);
         })
         .then((res) => {
@@ -1514,30 +1612,60 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
             )
           );
         })
-        .catch(() => {
-          // H01 / S02: Stale failure MUST NOT overwrite newer confirmed state.
+        .catch(async (err) => {
+          // H01 / S02 / F02: Stale failure MUST NOT overwrite newer confirmed state.
           if (!qotdReactionSeqRef.current.isCurrent(targetKey, op)) return;
-          const confirmed = qotdReactionBaselineRef.current.get(targetKey) ?? {
+          const fallback = qotdReactionBaselineRef.current.get(targetKey) ?? {
             reactions: { ...(targetReply.reactions || { like: 0, fire: 0, laugh: 0 }) },
             myReaction: targetReply.myReaction ?? '',
           };
-          qotdReactionSeqRef.current.settle(targetKey, op);
-          qotdReactionBaselineRef.current.delete(targetKey);
-          setQotdAnswers((prev) =>
-            prev.map((a) =>
-              a.id === answerId
-                ? {
-                    ...a,
-                    replies: (a.replies ?? []).map((r) =>
-                      r.id === replyId
-                        ? { ...r, reactions: confirmed.reactions, myReaction: confirmed.myReaction }
-                        : r
-                    ),
-                  }
-                : a
-            )
+          const outcome = await resolveReactionErrorOutcome(
+            err,
+            () => apiClient.getQotdReplyReactionState(replyId),
+            fallback,
           );
-          onNotify('Could not update reply reaction.');
+          if (!qotdReactionSeqRef.current.isCurrent(targetKey, op)) return;
+          if (qotdReactionSeqRef.current.getSessionEpoch() !== ownerEpoch) return;
+          if (outcome.status === 'reconciled') {
+            qotdReactionBaselineRef.current.confirm(targetKey, outcome.state);
+            qotdReactionSeqRef.current.settle(targetKey, op);
+            qotdReactionBaselineRef.current.delete(targetKey);
+            setQotdAnswers((prev) =>
+              prev.map((a) =>
+                a.id === answerId
+                  ? {
+                      ...a,
+                      replies: (a.replies ?? []).map((r) =>
+                        r.id === replyId
+                          ? { ...r, reactions: outcome.state.reactions, myReaction: outcome.state.myReaction }
+                          : r
+                      ),
+                    }
+                  : a
+              )
+            );
+          } else if (outcome.status === 'rolled_back') {
+            qotdReactionSeqRef.current.settle(targetKey, op);
+            qotdReactionBaselineRef.current.delete(targetKey);
+            setQotdAnswers((prev) =>
+              prev.map((a) =>
+                a.id === answerId
+                  ? {
+                      ...a,
+                      replies: (a.replies ?? []).map((r) =>
+                        r.id === replyId
+                          ? { ...r, reactions: outcome.state.reactions, myReaction: outcome.state.myReaction }
+                          : r
+                      ),
+                    }
+                  : a
+              )
+            );
+            onNotify('Could not update reply reaction.');
+          } else {
+            qotdReactionSeqRef.current.settle(targetKey, op);
+            onNotify('Connection lost while updating reply reaction. Please refresh to confirm.');
+          }
         });
     }
   };
