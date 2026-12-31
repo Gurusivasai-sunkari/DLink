@@ -119,9 +119,43 @@ export function resolveQotdDraftClear(
     current.target !== null &&
     current.target.answerId === submitted.answerId &&
     current.target.targetId === submitted.targetId;
+  // S06: Never clear target or close composer when a newer draft exists on the same target.
+  const sameRevision = current.draftRevision === submitted.draftRevision;
   return {
-    clearText: sameTarget && current.draftRevision === submitted.draftRevision,
-    clearTarget: sameTarget,
+    clearText: sameTarget && sameRevision,
+    clearTarget: sameTarget && sameRevision,
+  };
+}
+
+/**
+ * S02: Per-target serialized async queue with bounded cleanup.
+ * Ensures toggle mutations for the same target commit on the server in exact
+ * user-intention order while independent targets run concurrently.
+ */
+export function createSerializedTargetQueue() {
+  const chains = new Map<string, Promise<void>>();
+  return {
+    enqueue<T>(targetKey: string, task: () => Promise<T>): Promise<T> {
+      const prev = chains.get(targetKey) ?? Promise.resolve();
+      const resultPromise = prev.then(() => task());
+      const settled = resultPromise.then(
+        () => undefined,
+        () => undefined,
+      );
+      chains.set(targetKey, settled);
+      void settled.finally(() => {
+        if (chains.get(targetKey) === settled) {
+          chains.delete(targetKey);
+        }
+      });
+      return resultPromise;
+    },
+    size(): number {
+      return chains.size;
+    },
+    clearAll(): void {
+      chains.clear();
+    },
   };
 }
 

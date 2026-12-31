@@ -1,5 +1,5 @@
 import { claimChatArrival, isUnreadChatArrival } from './services/communityUnread';
-import { createReactionSequencer } from './services/reactionOrdering';
+import { createReactionSequencer, createSerializedTargetQueue } from './services/reactionOrdering';
 import {
   acceptArchiveEventVersion,
   consumePendingOwnedPost,
@@ -318,6 +318,7 @@ function SessionApp({ initialNotice, resetView }: {
   };
   // Bumped on logout so late responses can't restore the old session's data.
   const openMicReactionSeqRef = useRef(createReactionSequencer());
+  const openMicReactionQueueRef = useRef(createSerializedTargetQueue());
   const sessionEpoch = useRef(0);
   const invalidated = useRef(false);
   const ownedToken = useRef(authStorage.getToken());
@@ -1928,10 +1929,17 @@ function SessionApp({ initialNotice, resetView }: {
         );
       }
       if (plan.studyExperiences) {
+        // S01: Stamp request dispatch timestamp & session epoch BEFORE the async GET starts.
+        const requestedAt = Date.now();
+        const dispatchEpoch = sessionEpoch.current;
         reads.push(
           apiClient.listExperiences({ limit: 30 }).then((res) => {
-            if (ownsSocket() && isMountedRef.current) {
-              window.dispatchEvent(new CustomEvent('dlink:study-experiences-refresh', { detail: res }));
+            if (ownsSocket() && isMountedRef.current && dispatchEpoch === sessionEpoch.current) {
+              window.dispatchEvent(
+                new CustomEvent('dlink:study-experiences-refresh', {
+                  detail: { ...res, __requestedAt: requestedAt, __dispatchEpoch: dispatchEpoch },
+                }),
+              );
             }
           }),
         );
@@ -4809,12 +4817,18 @@ function SessionApp({ initialNotice, resetView }: {
               )
             );
             if (hasBackendAuth()) {
-              const op = openMicReactionSeqRef.current.next(`om:${entryId}`, sessionEpoch.current);
-              apiClient
-                .toggleCreativeLike(entryId)
+              const targetKey = `om:${entryId}`;
+              const ownerEpoch = sessionEpoch.current;
+              const op = openMicReactionSeqRef.current.next(targetKey, ownerEpoch);
+              void openMicReactionQueueRef.current
+                .enqueue(targetKey, () => {
+                  if (sessionEpoch.current !== ownerEpoch) return Promise.resolve(null);
+                  return apiClient.toggleCreativeLike(entryId);
+                })
                 .then((res) => {
-                  if (!openMicReactionSeqRef.current.isCurrent(`om:${entryId}`, op, sessionEpoch.current)) return;
-                  openMicReactionSeqRef.current.settle(`om:${entryId}`, op);
+                  if (res === null) return;
+                  if (!openMicReactionSeqRef.current.isCurrent(targetKey, op, sessionEpoch.current)) return;
+                  openMicReactionSeqRef.current.settle(targetKey, op);
                   setOpenMic((prev) =>
                     prev.map((e) =>
                       e.id === entryId
@@ -4832,8 +4846,8 @@ function SessionApp({ initialNotice, resetView }: {
                   );
                 })
                 .catch((err) => {
-                  if (!openMicReactionSeqRef.current.isCurrent(`om:${entryId}`, op, sessionEpoch.current)) return;
-                  openMicReactionSeqRef.current.settle(`om:${entryId}`, op);
+                  if (!openMicReactionSeqRef.current.isCurrent(targetKey, op, sessionEpoch.current)) return;
+                  openMicReactionSeqRef.current.settle(targetKey, op);
                   // F04: Item-scoped rollback only — never restore whole-array snapshot.
                   setOpenMic((prev) =>
                     prev.map((e) =>
@@ -4852,6 +4866,16 @@ function SessionApp({ initialNotice, resetView }: {
                 });
             }
           }}
+          onCreativeReacted={(entryId, reactions) => {
+            // S05: Update authoritative openMic aggregates without overwriting viewer myReaction/likedByMe.
+            setOpenMic((prev) =>
+              prev.map((e) =>
+                e.id === entryId
+                  ? { ...e, reactions, likes: reactions.laugh }
+                  : e
+              )
+            );
+          }}
           onReactOpenMic={(entryId, key) => {
             const target = openMic.find((e) => e.id === entryId);
             const priorReactions = target?.reactions ?? { laugh: target?.likes ?? 0, fire: 0, skull: 0 };
@@ -4859,12 +4883,18 @@ function SessionApp({ initialNotice, resetView }: {
             const priorLikes = target?.likes ?? 0;
             const priorLikedByMe = Boolean(target?.likedByMe);
             if (hasBackendAuth()) {
-              const op = openMicReactionSeqRef.current.next(`om:${entryId}`, sessionEpoch.current);
-              apiClient
-                .reactCreativeEntry(entryId, key)
+              const targetKey = `om:${entryId}`;
+              const ownerEpoch = sessionEpoch.current;
+              const op = openMicReactionSeqRef.current.next(targetKey, ownerEpoch);
+              void openMicReactionQueueRef.current
+                .enqueue(targetKey, () => {
+                  if (sessionEpoch.current !== ownerEpoch) return Promise.resolve(null);
+                  return apiClient.reactCreativeEntry(entryId, key);
+                })
                 .then((res) => {
-                  if (!openMicReactionSeqRef.current.isCurrent(`om:${entryId}`, op, sessionEpoch.current)) return;
-                  openMicReactionSeqRef.current.settle(`om:${entryId}`, op);
+                  if (res === null) return;
+                  if (!openMicReactionSeqRef.current.isCurrent(targetKey, op, sessionEpoch.current)) return;
+                  openMicReactionSeqRef.current.settle(targetKey, op);
                   setOpenMic((prev) =>
                     prev.map((e) =>
                       e.id === entryId
@@ -4880,8 +4910,8 @@ function SessionApp({ initialNotice, resetView }: {
                   );
                 })
                 .catch((err) => {
-                  if (!openMicReactionSeqRef.current.isCurrent(`om:${entryId}`, op, sessionEpoch.current)) return;
-                  openMicReactionSeqRef.current.settle(`om:${entryId}`, op);
+                  if (!openMicReactionSeqRef.current.isCurrent(targetKey, op, sessionEpoch.current)) return;
+                  openMicReactionSeqRef.current.settle(targetKey, op);
                   // F04: Item-scoped rollback only — never restore whole-array snapshot.
                   setOpenMic((prev) =>
                     prev.map((e) =>

@@ -339,6 +339,8 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
   const expOwnedIdsRef = useRef<Set<string>>(new Set());
   const expScrollPosRef = useRef<number>(0);
   const expRefreshSeqRef = useRef(0);
+  const expDeletedAtRef = useRef<Map<string, number>>(new Map());
+  const expLastScopeChangeAtRef = useRef<number>(0);
   // F07: Track current filter/search/viewer key in a ref so async reconnect callbacks never read stale closure values.
   const activeFilterKeyRef = useRef<string>('');
   // F03/F07: Track detail selection ownership and seen/deleted reply IDs to avoid
@@ -513,8 +515,9 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
 
   activeFilterKeyRef.current = `${expFilter}:${debouncedExpSearch}:${user.id}`;
   useEffect(() => {
-    // H03: Invalidate any in-flight reconnect refresh on filter/search/account change (including A -> B -> A).
+    // H03 / S01: Invalidate any in-flight reconnect refresh on filter/search/account change (including A -> B -> A).
     expRefreshSeqRef.current += 1;
+    expLastScopeChangeAtRef.current = Date.now();
   }, [expFilter, debouncedExpSearch, user.id]);
   // Realtime subscriptions + authoritative reconnect visibility merge (F02, F03, F04, F07)
   useEffect(() => {
@@ -522,9 +525,18 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
     const onRefresh = (ev: Event) => {
       const data = (ev as CustomEvent<any>).detail;
       if (!Array.isArray(data?.experiences)) return;
+      const requestedAt = typeof data.__requestedAt === 'number' ? data.__requestedAt : Date.now();
+      // S01: Reject stale recovery dispatched BEFORE a filter/search/account change.
+      if (requestedAt < expLastScopeChangeAtRef.current) return;
       const myRefreshSeq = ++expRefreshSeqRef.current;
       const myFilterKey = activeFilterKeyRef.current;
-      const incoming = data.experiences.map(mapServerExperience);
+      // S01: Never resurrect an Experience deleted at or after this recovery request was dispatched.
+      const incoming = data.experiences
+        .map(mapServerExperience)
+        .filter((item: StudyExperience) => {
+          const delAt = expDeletedAtRef.current.get(item.id);
+          return delAt === undefined || requestedAt > delAt;
+        });
       const currentSnap = serverExperiencesRef.current ?? [];
       const headIds = new Set(incoming.map((x: StudyExperience) => x.id));
       const deepIds = currentSnap.filter((x) => !headIds.has(x.id)).map((x) => x.id);
@@ -627,6 +639,12 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
     );
     const unsubDeleted = realtimeClient.subscribe<{ id?: string }>('study:experience_deleted', (ev) => {
       if (!ev?.id) return;
+      // S01: Record bounded deletion timestamp so stale recovery GETs cannot resurrect removed items.
+      if (expDeletedAtRef.current.size >= 500) {
+        const oldest = expDeletedAtRef.current.keys().next().value;
+        if (oldest !== undefined) expDeletedAtRef.current.delete(oldest);
+      }
+      expDeletedAtRef.current.set(ev.id, Date.now());
       setServerExperiences((prev) => (prev ? prev.filter((x) => x.id !== ev.id) : prev));
       setSelectedExp((cur) => (cur?.id === ev.id ? null : cur));
     });

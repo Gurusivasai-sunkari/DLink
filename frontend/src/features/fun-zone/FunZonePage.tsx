@@ -9,6 +9,7 @@ import { reconcileBattlesRecovery, reconcileQotdRecovery } from '../../services/
 import { clearSubmittedDraft, createMutationLocks, insertConfirmed } from '../../services/mutationOwnership';
 import {
   createReactionSequencer,
+  createSerializedTargetQueue,
   cursorFromHistoricalPreview,
   resolveQotdDraftClear,
   shouldShowLoadMoreReplies,
@@ -80,6 +81,7 @@ interface FunZonePageProps {
   onAddOpenMic: (entry: OpenMicEntry) => void | Promise<void>;
   onToggleOpenMicLike: (entryId: string) => void;
   onReactOpenMic?: (entryId: string, key: 'laugh' | 'fire' | 'skull') => void;
+  onCreativeReacted?: (entryId: string, reactions: { laugh: number; fire: number; skull: number }) => void;
   onNotify: (msg: string) => void;
   onAuthorClick?: (author: PublicAuthor) => void;
   onReportQotdContent?: (payload: {
@@ -534,6 +536,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
   onAddOpenMic,
   onToggleOpenMicLike,
   onReactOpenMic,
+  onCreativeReacted,
   onNotify,
   onAuthorClick,
   onReportQotdContent,
@@ -773,6 +776,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
   const qotdUpdatedAtRef = useRef<number>(0);
   const qotdAnswerUpdatedAtRef = useRef<Map<string, number>>(new Map());
   const deletedQotdAnswerIdsRef = useRef<Map<string, number>>(new Map());
+  const deletedQotdReplyIdsRef = useRef<Set<string>>(new Set());
   const battlesUpdatedAtRef = useRef<Map<string, number>>(new Map());
   const deletedBattleIdsRef = useRef<Map<string, number>>(new Map());
   useEffect(() => {
@@ -799,6 +803,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
             requestedAt,
             qotdAnswerUpdatedAtRef.current,
             deletedQotdAnswerIdsRef.current,
+            deletedQotdReplyIdsRef.current,
           ) as QotdAnswerItem[];
         });
       }
@@ -1028,10 +1033,20 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
       'fun_zone:reply_deleted',
       (ev) => {
         if (!ev?.responseId || !ev?.replyId) return;
+        // S03: Track bounded deleted reply IDs so recovery merge never resurrects removed replies.
+        if (deletedQotdReplyIdsRef.current.size >= 500) {
+          const oldest = deletedQotdReplyIdsRef.current.values().next().value;
+          if (oldest !== undefined) deletedQotdReplyIdsRef.current.delete(oldest);
+        }
+        deletedQotdReplyIdsRef.current.add(ev.replyId);
         setQotdAnswers((prev) =>
           prev.map((a) =>
             a.id === ev.responseId
-              ? { ...a, replies: (a.replies ?? []).filter((r) => r.id !== ev.replyId) }
+              ? {
+                  ...a,
+                  replies: (a.replies ?? []).filter((r) => r.id !== ev.replyId),
+                  replyCount: typeof a.replyCount === 'number' ? Math.max(0, a.replyCount - 1) : a.replyCount,
+                }
               : a
           )
         );
@@ -1041,6 +1056,8 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
       'fun_zone:creative_reacted',
       (ev) => {
         if (!ev?.entryId || !ev.reactions) return;
+        // S05: Update authoritative openMic aggregates used by backend-enabled Creative/Campus Shot cards.
+        onCreativeReacted?.(ev.entryId, ev.reactions);
         setExtraReactions((prev) => ({
           ...prev,
           [ev.entryId]: { ...ev.reactions, my: prev[ev.entryId]?.my },
@@ -1303,6 +1320,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
   };
 
   const qotdReactionSeqRef = useRef(createReactionSequencer());
+  const qotdReactionQueueRef = useRef(createSerializedTargetQueue());
   const qotdReplyCursorsRef = useRef<Map<string, ReplyPaginationCursor | null>>(new Map());
   const qotdReplyLoadingRef = useRef<Set<string>>(new Set());
   const qotdDraftRevisionRef = useRef(0);
@@ -1350,10 +1368,15 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
       })
     );
     if (hasBackend) {
-      void apiClient
-        .reactQotdResponse(answerId, key)
+      const ownerEpoch = qotdReactionSeqRef.current.getSessionEpoch();
+      void qotdReactionQueueRef.current
+        .enqueue(targetKey, () => {
+          if (qotdReactionSeqRef.current.getSessionEpoch() !== ownerEpoch) return Promise.resolve(null);
+          return apiClient.reactQotdResponse(answerId, key);
+        })
         .then((res) => {
-          // H01: Discard stale completion if a newer intention or session owns this target.
+          if (res === null) return;
+          // H01 / S02: Discard stale completion if a newer intention or session owns this target.
           if (!qotdReactionSeqRef.current.isCurrent(targetKey, op)) return;
           qotdReactionSeqRef.current.settle(targetKey, op);
           setQotdAnswers((prev) =>
@@ -1365,7 +1388,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
           );
         })
         .catch(() => {
-          // H01: Stale failure MUST NOT overwrite newer confirmed state.
+          // H01 / S02: Stale failure MUST NOT overwrite newer confirmed state.
           if (!qotdReactionSeqRef.current.isCurrent(targetKey, op)) return;
           qotdReactionSeqRef.current.settle(targetKey, op);
           setQotdAnswers((prev) =>
@@ -1417,10 +1440,15 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
       })
     );
     if (hasBackend) {
-      void apiClient
-        .reactQotdReply(replyId, key)
+      const ownerEpoch = qotdReactionSeqRef.current.getSessionEpoch();
+      void qotdReactionQueueRef.current
+        .enqueue(targetKey, () => {
+          if (qotdReactionSeqRef.current.getSessionEpoch() !== ownerEpoch) return Promise.resolve(null);
+          return apiClient.reactQotdReply(replyId, key);
+        })
         .then((res) => {
-          // H01: Discard stale completion if a newer intention or session owns this target.
+          if (res === null) return;
+          // H01 / S02: Discard stale completion if a newer intention or session owns this target.
           if (!qotdReactionSeqRef.current.isCurrent(targetKey, op)) return;
           qotdReactionSeqRef.current.settle(targetKey, op);
           setQotdAnswers((prev) =>
@@ -1439,7 +1467,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
           );
         })
         .catch(() => {
-          // H01: Stale failure MUST NOT overwrite newer confirmed state.
+          // H01 / S02: Stale failure MUST NOT overwrite newer confirmed state.
           if (!qotdReactionSeqRef.current.isCurrent(targetKey, op)) return;
           qotdReactionSeqRef.current.settle(targetKey, op);
           setQotdAnswers((prev) =>

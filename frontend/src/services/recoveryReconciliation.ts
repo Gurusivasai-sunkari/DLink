@@ -88,7 +88,51 @@ export interface ReconcilableQotdAnswer {
   timestamp: string;
   reactions: { like: number; fire: number; laugh: number };
   myReaction?: '' | 'like' | 'fire' | 'laugh';
+  replyCount?: number;
+  repliesHasMore?: boolean;
   replies?: Array<{ id: string; [key: string]: any }>;
+}
+
+/**
+ * S03: Merge incoming preview replies with previously loaded deep replies on the same question.
+ * A limited server preview is NOT proof that previously loaded replies outside the preview
+ * were deleted. Confirmed deleted reply IDs are always excluded.
+ */
+function mergeRecoveredReplies(
+  existing: Array<{ id: string; [key: string]: any }> | undefined,
+  incoming: Array<{ id: string; [key: string]: any }> | undefined,
+  deletedReplyIds?: Set<string>,
+): Array<{ id: string; [key: string]: any }> {
+  const safeDeleted = deletedReplyIds ?? new Set<string>();
+  const out: Array<{ id: string; [key: string]: any }> = [];
+  const byId = new Map<string, { id: string; [key: string]: any }>();
+  const existingById = new Map((existing ?? []).map((rep) => [rep.id, rep]));
+
+  for (const rep of existing ?? []) {
+    if (!rep?.id || safeDeleted.has(rep.id)) continue;
+    byId.set(rep.id, rep);
+    out.push(rep);
+  }
+  for (const rep of incoming ?? []) {
+    if (!rep?.id || safeDeleted.has(rep.id)) continue;
+    const prev = existingById.get(rep.id);
+    if (prev) {
+      const merged = {
+        ...prev,
+        ...rep,
+        isOwn: Boolean(prev.isOwn || rep.isOwn),
+        reactions: rep.reactions ?? prev.reactions,
+        myReaction: rep.myReaction ?? prev.myReaction,
+      };
+      const idx = out.findIndex((x) => x.id === rep.id);
+      if (idx >= 0) out[idx] = merged;
+      byId.set(rep.id, merged);
+    } else if (!byId.has(rep.id)) {
+      byId.set(rep.id, rep);
+      out.push(rep);
+    }
+  }
+  return out;
 }
 
 export function reconcileQotdRecovery<T extends ReconcilableQotdAnswer>(
@@ -98,6 +142,7 @@ export function reconcileQotdRecovery<T extends ReconcilableQotdAnswer>(
   requestedAt: number,
   answerUpdatedAtMap: Map<string, number>,
   deletedAnswerAtMap: Map<string, number>,
+  deletedReplyIds?: Set<string>,
 ): T[] {
   const prevById = new Map(prev.map((x) => [x.id, x]));
   const incoming: T[] = [];
@@ -113,6 +158,13 @@ export function reconcileQotdRecovery<T extends ReconcilableQotdAnswer>(
       incoming.push(existing);
       continue;
     }
+    const mergedReplies = sameQuestion
+      ? mergeRecoveredReplies(existing?.replies, Array.isArray(r.replies) ? r.replies : undefined, deletedReplyIds)
+      : (Array.isArray(r.replies) ? r.replies.filter((rep: any) => !deletedReplyIds?.has(rep.id)) : []);
+    const incomingCount = typeof r.replyCount === 'number' ? r.replyCount : undefined;
+    const resolvedReplyCount = incomingCount !== undefined
+      ? Math.max(incomingCount, mergedReplies.length)
+      : Math.max(existing?.replyCount ?? 0, mergedReplies.length);
     incoming.push({
       ...(existing ?? {}),
       id: r.id,
@@ -123,7 +175,9 @@ export function reconcileQotdRecovery<T extends ReconcilableQotdAnswer>(
       timestamp: existing?.timestamp || 'Today',
       reactions: r.reactions ?? existing?.reactions ?? { like: 0, fire: 0, laugh: 0 },
       myReaction: (r.myReaction ?? existing?.myReaction ?? '') as '' | 'like' | 'fire' | 'laugh',
-      replies: Array.isArray(r.replies) ? r.replies : (existing?.replies ?? []),
+      replyCount: resolvedReplyCount,
+      repliesHasMore: Boolean(r.repliesHasMore) || resolvedReplyCount > mergedReplies.length,
+      replies: mergedReplies,
     } as T);
   }
   if (sameQuestion) {

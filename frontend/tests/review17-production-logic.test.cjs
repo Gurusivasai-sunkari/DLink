@@ -34,11 +34,13 @@ const { mapBackendOpenMic } = loadTsModule('src/services/mappers.ts');
 const { createExperienceLikeSequencer } = loadTsModule('src/services/studyReconciliation.ts');
 const {
   createReactionSequencer,
+  createSerializedTargetQueue,
   cursorFromHistoricalPreview,
   shouldShowLoadMoreReplies,
   resolveQotdDraftClear,
   canDispatchQueuedMutation,
 } = loadTsModule('src/services/reactionOrdering.ts');
+const { reconcileQotdRecovery } = loadTsModule('src/services/recoveryReconciliation.ts');
 
 test('F03: mapBackendOpenMic preserves reactions and myReaction from backend payload', () => {
   const hydrated = mapBackendOpenMic({
@@ -76,15 +78,12 @@ test('H01: older failed Like completion CANNOT overwrite newer confirmed Fire st
   const seq = createReactionSequencer();
   let state = { like: 0, fire: 0, myReaction: '' };
 
-  // Action 1: User clicks Like (stays pending)
   const opLike = seq.next('ans:a1');
-  // Action 2: User clicks Fire and Fire succeeds
   const opFire = seq.next('ans:a1');
   assert.equal(seq.isCurrent('ans:a1', opFire), true);
   state = { like: 0, fire: 1, myReaction: 'fire' };
   seq.settle('ans:a1', opFire);
 
-  // Action 3: Older Like fails — MUST be ignored
   assert.equal(seq.isCurrent('ans:a1', opLike), false);
   seq.settle('ans:a1', opLike);
   assert.deepEqual(state, { like: 0, fire: 1, myReaction: 'fire' });
@@ -98,7 +97,6 @@ test('H01: older success completion and prior-session completions are rejected a
   assert.equal(seq.isCurrent('om:1', op1), false);
   assert.equal(seq.isCurrent('om:1', op2), true);
 
-  // Session switch invalidates in-flight op2
   seq.advanceSession();
   assert.equal(seq.isCurrent('om:1', op2), false);
   assert.equal(seq.trackingSize(), 0);
@@ -113,16 +111,12 @@ test('H01: older success completion and prior-session completions are rejected a
 });
 
 test('H02: zero-initial-preview replies expose Load more and preserve historical continuation cursor', () => {
-  // Zero loaded replies, 20 eligible on server -> MUST show Load more
   assert.equal(shouldShowLoadMoreReplies(0, 20, true), true);
   assert.equal(shouldShowLoadMoreReplies(0, 10, false), true);
   assert.equal(shouldShowLoadMoreReplies(5, 5, false), false);
   assert.equal(shouldShowLoadMoreReplies(0, 0, false), false);
-
-  // Empty preview yields null cursor (first page starts without cursor)
   assert.equal(cursorFromHistoricalPreview([]), null);
 
-  // Historical preview of replies 1..50 anchors cursor at reply 50 (ignores later realtime 101)
   const preview = Array.from({ length: 50 }, (_, i) => ({
     id: `r-${i + 1}`,
     createdAt: `2026-12-01T12:00:${String(i).padStart(2, '0')}Z`,
@@ -131,8 +125,7 @@ test('H02: zero-initial-preview replies expose Load more and preserve historical
   assert.deepEqual(anchor, { afterCreatedAt: '2026-12-01T12:00:49Z', afterId: 'r-50' });
 });
 
-test('H04: resolveQotdDraftClear protects identical text across answers and nested target switches (A1 -> A2)', () => {
-  // Failure A: Submit "same" under A, switch to B, type identical "same" -> MUST NOT clear B
+test('H04/S06: resolveQotdDraftClear protects identical text, A1->A2 switches, AND keeps composer open for newer draft', () => {
   assert.deepEqual(
     resolveQotdDraftClear(
       { accountId: 'u1', questionId: 'q1', answerId: 'A', targetId: 'A', draftRevision: 1 },
@@ -140,8 +133,6 @@ test('H04: resolveQotdDraftClear protects identical text across answers and nest
     ),
     { clearText: false, clearTarget: false },
   );
-
-  // Failure B: Submit under nested reply A1, switch to A2 under SAME answer A -> MUST NOT clear A2 target or text
   assert.deepEqual(
     resolveQotdDraftClear(
       { accountId: 'u1', questionId: 'q1', answerId: 'A', targetId: 'A1', draftRevision: 3 },
@@ -149,17 +140,14 @@ test('H04: resolveQotdDraftClear protects identical text across answers and nest
     ),
     { clearText: false, clearTarget: false },
   );
-
-  // Newer draft typed on SAME target -> clearTarget=true, clearText=false
+  // S06: Newer draft typed on SAME target -> BOTH clearText=false and clearTarget=false!
   assert.deepEqual(
     resolveQotdDraftClear(
       { accountId: 'u1', questionId: 'q1', answerId: 'A', targetId: 'A1', draftRevision: 3 },
       { accountId: 'u1', questionId: 'q1', target: { answerId: 'A', targetId: 'A1' }, draftRevision: 5 },
     ),
-    { clearText: false, clearTarget: true },
+    { clearText: false, clearTarget: false },
   );
-
-  // Account switch -> MUST NOT clear anything
   assert.deepEqual(
     resolveQotdDraftClear(
       { accountId: 'u1', questionId: 'q1', answerId: 'A', targetId: 'A1', draftRevision: 3 },
@@ -167,8 +155,6 @@ test('H04: resolveQotdDraftClear protects identical text across answers and nest
     ),
     { clearText: false, clearTarget: false },
   );
-
-  // Exact match -> clears both text and target
   assert.deepEqual(
     resolveQotdDraftClear(
       { accountId: 'u1', questionId: 'q1', answerId: 'A', targetId: 'A1', draftRevision: 3 },
@@ -203,4 +189,86 @@ test('F09: createExperienceLikeSequencer.settle releases tracking across 5,000 m
   assert.equal(seq.isLatest('exp-overlap', t2), true);
   seq.settle('exp-overlap', t2);
   assert.equal(seq.trackingSize(), 0);
+});
+
+test('S02: createSerializedTargetQueue serializes same-target mutations in dispatch order and cleans up', async () => {
+  const q = createSerializedTargetQueue();
+  const order = [];
+  let releaseFirst;
+  const firstGate = new Promise((r) => { releaseFirst = r; });
+
+  const p1 = q.enqueue('ans:1', async () => {
+    order.push('start-1');
+    await firstGate;
+    order.push('end-1');
+    return 'like';
+  });
+  const p2 = q.enqueue('ans:1', async () => {
+    order.push('start-2');
+    order.push('end-2');
+    return 'fire';
+  });
+  const pOther = q.enqueue('ans:2', async () => {
+    order.push('other');
+    return 'laugh';
+  });
+
+  await pOther;
+  assert.equal(order.includes('start-2'), false, 'second mutation on ans:1 must wait for first');
+  releaseFirst();
+  const [r1, r2] = await Promise.all([p1, p2]);
+  assert.equal(r1, 'like');
+  assert.equal(r2, 'fire');
+  assert.deepEqual(order, ['start-1', 'other', 'end-1', 'start-2', 'end-2']);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(q.size(), 0);
+});
+
+test('S03: reconcileQotdRecovery preserves loaded deep replies across limited preview and excludes deleted replies', () => {
+  const prev = [
+    {
+      id: 'ans-1',
+      authorLabel: 'Aarav',
+      isAnonymous: false,
+      text: 'Parent',
+      timestamp: 'Today',
+      reactions: { like: 0, fire: 0, laugh: 0 },
+      myReaction: '',
+      replyCount: 3,
+      repliesHasMore: false,
+      replies: [
+        { id: 'r1', text: 'Loaded deep 1' },
+        { id: 'r2', text: 'Loaded deep 2' },
+        { id: 'r-del', text: 'Deleted while disconnected' },
+      ],
+    },
+  ];
+  const incomingLimitedPreview = [
+    {
+      id: 'ans-1',
+      authorLabel: 'Aarav',
+      isAnonymous: false,
+      text: 'Parent',
+      reactions: { like: 1, fire: 0, laugh: 0 },
+      myReaction: 'like',
+      replyCount: 2,
+      repliesHasMore: true,
+      replies: [],
+    },
+  ];
+  const merged = reconcileQotdRecovery(
+    prev,
+    incomingLimitedPreview,
+    true,
+    1000,
+    new Map(),
+    new Map(),
+    new Set(['r-del']),
+  );
+  assert.equal(merged.length, 1);
+  assert.deepEqual(
+    merged[0].replies.map((x) => x.id),
+    ['r1', 'r2'],
+  );
+  assert.equal(merged[0].reactions.like, 1);
 });
