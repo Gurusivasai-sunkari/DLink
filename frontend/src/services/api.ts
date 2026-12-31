@@ -729,6 +729,31 @@ export const apiClient = {
   getExperience(id: string) {
     return request<{ experience: any }>(`/api/study/experiences/${encodeURIComponent(id)}`);
   },
+  async checkExperienceVisibility(ids: string[]) {
+    // V05: Chunk into bounded 250-ID batches so >250 deep-loaded experiences are never silently truncated.
+    const unique = Array.from(new Set(ids.map((x) => x.trim()).filter(Boolean)));
+    if (unique.length === 0) {
+      return { visibleIds: [] as string[], removedIds: [] as string[], replyCounts: {} as Record<string, number> };
+    }
+    const visibleIds: string[] = [];
+    const removedIds: string[] = [];
+    const replyCounts: Record<string, number> = {};
+    for (let i = 0; i < unique.length; i += 250) {
+      const batch = unique.slice(i, i + 250);
+      const res = await request<{
+        visibleIds: string[];
+        removedIds: string[];
+        replyCounts: Record<string, number>;
+      }>('/api/study/experiences/visibility', {
+        method: 'POST',
+        body: JSON.stringify({ ids: batch }),
+      });
+      if (Array.isArray(res.visibleIds)) visibleIds.push(...res.visibleIds);
+      if (Array.isArray(res.removedIds)) removedIds.push(...res.removedIds);
+      if (res.replyCounts) Object.assign(replyCounts, res.replyCounts);
+    }
+    return { visibleIds, removedIds, replyCounts };
+  },
   createExperience(payload: { category: string; title: string; topic?: string; content: string; isAnonymous?: boolean }) {
     return request<{ experience: any; pendingReview?: boolean; status?: string; message?: string }>('/api/study/experiences', {
       method: 'POST',

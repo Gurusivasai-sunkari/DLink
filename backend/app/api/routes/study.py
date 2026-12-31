@@ -594,10 +594,31 @@ def report_note(
     if note is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Note not found.")
 
+    if note.uploaderId == auth.user_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You cannot report your own resource.",
+        )
+    existing = (
+        db.query(Report.id)
+        .filter(
+            Report.reporterId == auth.user_id,
+            Report.targetType == "Resource",
+            Report.targetId == note.id,
+        )
+        .first()
+    )
+    if existing is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="You have already reported this resource.",
+        )
+
     report = Report(
         reporterId=auth.user_id,
         targetType="Resource",
         targetId=note.id,
+        reportedUserId=note.uploaderId,
         snippet=f"{note.title} ({note.subject})",
         reason=body.reason.strip(),
     )
@@ -906,6 +927,48 @@ def create_experience(
         rooms=["campus:global"],
     )
     return {"experience": own_payload, "pendingReview": False, "status": "PUBLISHED"}
+
+
+class ExperienceVisibilityRequest(BaseModel):
+    ids: list[str] = Field(default_factory=list, max_length=250)
+
+
+@router.post("/experiences/visibility")
+def check_experience_visibility(
+    body: ExperienceVisibilityRequest,
+    _auth: AuthPayload = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """F02: Batched authoritative visibility check for previously loaded experiences on reconnect."""
+    from sqlalchemy import func
+
+    unique_ids = list(dict.fromkeys(i.strip() for i in body.ids if i and i.strip()))[:250]
+    if not unique_ids:
+        return {"visibleIds": [], "removedIds": [], "replyCounts": {}}
+    visible_rows = (
+        db.query(StudyExperience.id)
+        .filter(
+            StudyExperience.id.in_(unique_ids),
+            StudyExperience.moderationStatus == ModerationStatus.PUBLISHED,
+        )
+        .all()
+    )
+    visible_ids = [r[0] for r in visible_rows]
+    visible_set = set(visible_ids)
+    removed_ids = [i for i in unique_ids if i not in visible_set]
+    reply_counts: dict[str, int] = {}
+    if visible_ids:
+        raw_counts = dict(
+            db.query(StudyExperienceReply.experienceId, func.count(StudyExperienceReply.id))
+            .filter(
+                StudyExperienceReply.experienceId.in_(visible_ids),
+                StudyExperienceReply.moderationStatus == ModerationStatus.PUBLISHED,
+            )
+            .group_by(StudyExperienceReply.experienceId)
+            .all()
+        )
+        reply_counts = {eid: max(0, int(raw_counts.get(eid, 0))) for eid in visible_ids}
+    return {"visibleIds": visible_ids, "removedIds": removed_ids, "replyCounts": reply_counts}
 
 
 @router.get("/experiences/{experience_id}")

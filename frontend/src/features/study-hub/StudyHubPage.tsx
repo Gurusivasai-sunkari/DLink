@@ -4,6 +4,12 @@ import { realtimeClient } from '../../services/realtime';
 import { accountStorageKey } from '../../services/sessionStoragePolicy';
 import { sessionBoundary } from '../../services/sessionBoundary';
 import { createMutationLocks, clearSubmittedDraft } from '../../services/mutationOwnership';
+import {
+  applyExperienceReplyDelta,
+  captureLikeRollbackTarget,
+  mergeExperienceReply,
+  reconcileExperiencesWithVisibility,
+} from '../../services/studyReconciliation';
 import React, { startTransition, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, LayoutGroup, motion, useReducedMotion } from 'framer-motion';
 import {
@@ -308,6 +314,23 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
   const expLikeSeqRef = useRef<Map<string, number>>(new Map());
   const expOwnedIdsRef = useRef<Set<string>>(new Set());
   const expScrollPosRef = useRef<number>(0);
+  // F03/F07: Track detail selection ownership and seen/deleted reply IDs to avoid
+  // double-counting and stale cross-experience updates.
+  const selectedExpRef = useRef<StudyExperience | null>(null);
+  selectedExpRef.current = selectedExp;
+  const serverExperiencesRef = useRef<StudyExperience[] | null>(null);
+  serverExperiencesRef.current = serverExperiences;
+  const detailReqSeqRef = useRef(0);
+  const detailAbortRef = useRef<AbortController | null>(null);
+  const seenReplyIdsRef = useRef<Set<string>>(new Set());
+  const deletedReplyIdsRef = useRef<Set<string>>(new Set());
+  const recordBounded = (set: Set<string>, id: string) => {
+    if (set.size >= 1000) {
+      const oldest = set.values().next().value;
+      if (oldest !== undefined) set.delete(oldest);
+    }
+    set.add(id);
+  };
 
   const [expFilter, setExpFilter] = useViewState<'All' | StudyExperienceCategory>('study-hub:experience-filter', 'All');
   const [expModalOpen, setExpModalOpen] = useState(false);
@@ -459,37 +482,42 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
     };
   }, [hasRealBackend, expFilter, debouncedExpSearch, user.id]);
 
-  // Realtime subscriptions + reconnect head merge (never discards deep pages, A03/A06/A09)
+  // Realtime subscriptions + authoritative reconnect visibility merge (F02, F03, F04)
   useEffect(() => {
     if (!hasRealBackend) return;
     const onRefresh = (ev: Event) => {
       const data = (ev as CustomEvent<any>).detail;
       if (!Array.isArray(data?.experiences)) return;
       const incoming = data.experiences.map(mapServerExperience);
-      setServerExperiences((prev) => {
-        const current = prev ?? [];
-        const currentById = new Map(current.map((x) => [x.id, x]));
-        const mergedHead = incoming.map((item: StudyExperience) => {
-          const cur = currentById.get(item.id);
-          if (!cur) return item;
-          const pendingLikeSeq = expLikeSeqRef.current.get(item.id) ?? 0;
-          return {
-            ...item,
-            isOwn: Boolean(item.isOwn || cur.isOwn),
-            authorId: item.isOwn || cur.isOwn ? user.id : undefined,
-            likes: pendingLikeSeq > 0 ? cur.likes : item.likes,
-            likedByMe: pendingLikeSeq > 0 ? cur.likedByMe : item.likedByMe,
-          };
-        });
-        const headIds = new Set(mergedHead.map((x: StudyExperience) => x.id));
-        // Preserve already-loaded deeper pages beyond the head recovery window.
-        for (const cur of current) {
-          if (!headIds.has(cur.id)) {
-            mergedHead.push(cur);
-          }
+      const currentSnap = serverExperiencesRef.current ?? [];
+      const headIds = new Set(incoming.map((x: StudyExperience) => x.id));
+      const deepIds = currentSnap.filter((x) => !headIds.has(x.id)).map((x) => x.id);
+
+      const applyMerge = (visibleDeepIds: Set<string> | null, replyCounts?: Record<string, number>) => {
+        setServerExperiences((prev) =>
+          reconcileExperiencesWithVisibility(prev ?? [], incoming, visibleDeepIds, replyCounts, user.id),
+        );
+        const openId = selectedExpRef.current?.id;
+        if (openId && !headIds.has(openId) && visibleDeepIds !== null && !visibleDeepIds.has(openId)) {
+          setSelectedExp(null);
+          setExpReplies([]);
+          setExpNotice('This experience is no longer available.');
         }
-        return mergedHead;
-      });
+      };
+
+      if (deepIds.length === 0) {
+        applyMerge(new Set(), undefined);
+        return;
+      }
+      // Batched authoritative visibility check for previously loaded deep pages (F02).
+      apiClient
+        .checkExperienceVisibility(deepIds)
+        .then((vis) => {
+          applyMerge(new Set(vis.visibleIds || []), vis.replyCounts);
+        })
+        .catch(() => {
+          applyMerge(null, undefined);
+        });
     };
     window.addEventListener('dlink:study-experiences-refresh', onRefresh);
     const unsubCreated = realtimeClient.subscribe<{ id?: string; experience?: any }>(
@@ -541,40 +569,50 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
       'study:experience_reply_created',
       (ev) => {
         if (!ev?.experienceId || !ev?.reply?.id) return;
+        if (deletedReplyIdsRef.current.has(ev.reply.id)) return;
         const mapped = mapServerReply(ev.reply);
-        setServerExperiences((prev) =>
-          prev
-            ? prev.map((x) =>
-                x.id === ev.experienceId ? { ...x, replyCount: Math.max(0, (x.replyCount ?? 0) + 1) } : x
-              )
-            : prev
-        );
-        setSelectedExp((cur) =>
-          cur && cur.id === ev.experienceId
-            ? { ...cur, replyCount: Math.max(0, (cur.replyCount ?? 0) + 1) }
-            : cur
-        );
-        setExpReplies((prev) => {
-          if (selectedExp?.id !== ev.experienceId && !prev.some((r) => r.experienceId === ev.experienceId)) {
-            return prev;
+        // F03: Increment replyCount exactly once per unique reply ID.
+        const isNewReply = !seenReplyIdsRef.current.has(mapped.id);
+        if (isNewReply) {
+          recordBounded(seenReplyIdsRef.current, mapped.id);
+          setServerExperiences((prev) => applyExperienceReplyDelta(prev, ev.experienceId!, 1));
+          setSelectedExp((cur) =>
+            cur && cur.id === ev.experienceId
+              ? { ...cur, replyCount: Math.max(0, (cur.replyCount ?? 0) + 1) }
+              : cur,
+          );
+          if (selectedExpRef.current?.id === ev.experienceId) {
+            setExpRepliesTotal((t) => t + 1);
           }
-          if (prev.some((r) => r.id === mapped.id)) return prev;
-          return [...prev, mapped];
-        });
+        }
+        // F04: Merge ownership into existing reply without losing isOwn=true.
+        if (selectedExpRef.current?.id === ev.experienceId) {
+          setExpReplies((prev) => mergeExperienceReply(prev, mapped).replies);
+        }
       }
     );
     const unsubReplyDeleted = realtimeClient.subscribe<{ experienceId?: string; replyId?: string }>(
       'study:experience_reply_deleted',
       (ev) => {
         if (!ev?.experienceId || !ev?.replyId) return;
-        setServerExperiences((prev) =>
-          prev
-            ? prev.map((x) =>
-                x.id === ev.experienceId ? { ...x, replyCount: Math.max(0, (x.replyCount ?? 0) - 1) } : x
-              )
-            : prev
-        );
-        setExpReplies((prev) => prev.filter((r) => r.id !== ev.replyId));
+        // F03: Decrement replyCount exactly once per deleted reply ID.
+        const alreadyDeleted = deletedReplyIdsRef.current.has(ev.replyId);
+        if (!alreadyDeleted) {
+          recordBounded(deletedReplyIdsRef.current, ev.replyId);
+          seenReplyIdsRef.current.delete(ev.replyId);
+          setServerExperiences((prev) => applyExperienceReplyDelta(prev, ev.experienceId!, -1));
+          setSelectedExp((cur) =>
+            cur && cur.id === ev.experienceId
+              ? { ...cur, replyCount: Math.max(0, (cur.replyCount ?? 0) - 1) }
+              : cur,
+          );
+          if (selectedExpRef.current?.id === ev.experienceId) {
+            setExpRepliesTotal((t) => Math.max(0, t - 1));
+          }
+        }
+        if (selectedExpRef.current?.id === ev.experienceId) {
+          setExpReplies((prev) => prev.filter((r) => r.id !== ev.replyId));
+        }
       }
     );
     return () => {
@@ -656,6 +694,11 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
   };
 
   const openExperienceDetail = (exp: StudyExperience) => {
+    detailAbortRef.current?.abort();
+    const ac = new AbortController();
+    detailAbortRef.current = ac;
+    const seq = ++detailReqSeqRef.current;
+    const targetId = exp.id;
     expScrollPosRef.current = window.scrollY;
     setSelectedExp(exp);
     setExpReplies([]);
@@ -667,51 +710,68 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
     if (!hasRealBackend) return;
     setExpRepliesLoading(true);
     apiClient
-      .listExperienceReplies(exp.id, { limit: 30 })
+      .listExperienceReplies(targetId, { limit: 30 })
       .then((res) => {
-        setExpReplies((res.replies || []).map(mapServerReply));
+        if (ac.signal.aborted || seq !== detailReqSeqRef.current || selectedExpRef.current?.id !== targetId) return;
+        const mapped = (res.replies || []).map(mapServerReply);
+        for (const r of mapped) recordBounded(seenReplyIdsRef.current, r.id);
+        setExpReplies(mapped);
         setExpRepliesHasMore(Boolean(res.hasMore));
         setExpRepliesCursor(res.nextCursor ?? null);
-        setExpRepliesTotal(Number(res.totalCount ?? (res.replies || []).length));
+        setExpRepliesTotal(Number(res.totalCount ?? mapped.length));
       })
       .catch(() => {
+        if (ac.signal.aborted || seq !== detailReqSeqRef.current || selectedExpRef.current?.id !== targetId) return;
         setExpReplyNotice('Unable to load replies right now.');
       })
-      .finally(() => setExpRepliesLoading(false));
+      .finally(() => {
+        if (!ac.signal.aborted && seq === detailReqSeqRef.current) setExpRepliesLoading(false);
+      });
   };
 
   const closeExperienceDetail = () => {
+    detailAbortRef.current?.abort();
+    detailReqSeqRef.current += 1;
     setSelectedExp(null);
     setExpReplies([]);
     setExpReplyNotice(null);
+    setExpRepliesLoading(false);
     window.requestAnimationFrame(() => window.scrollTo(0, expScrollPosRef.current));
   };
 
   const handleLoadMoreReplies = () => {
     if (!selectedExp || !expRepliesHasMore || !expRepliesCursor || expRepliesLoading) return;
+    const seq = detailReqSeqRef.current;
     const targetId = selectedExp.id;
+    const cursorSnapshot = expRepliesCursor;
     setExpRepliesLoading(true);
     apiClient
       .listExperienceReplies(targetId, {
         limit: 30,
-        afterCreatedAt: expRepliesCursor.afterCreatedAt,
-        afterId: expRepliesCursor.afterId,
+        afterCreatedAt: cursorSnapshot.afterCreatedAt,
+        afterId: cursorSnapshot.afterId,
       })
       .then((res) => {
+        if (seq !== detailReqSeqRef.current || selectedExpRef.current?.id !== targetId) return;
         const incoming = (res.replies || []).map(mapServerReply);
+        for (const r of incoming) recordBounded(seenReplyIdsRef.current, r.id);
         setExpReplies((prev) => {
-          const seen = new Set(prev.map((r) => r.id));
-          return [...prev, ...incoming.filter((r) => !seen.has(r.id))];
+          let next = prev;
+          for (const item of incoming) next = mergeExperienceReply(next, item).replies;
+          return next;
         });
         setExpRepliesHasMore(Boolean(res.hasMore));
         setExpRepliesCursor(res.nextCursor ?? null);
       })
-      .finally(() => setExpRepliesLoading(false));
+      .finally(() => {
+        if (seq === detailReqSeqRef.current) setExpRepliesLoading(false);
+      });
   };
 
   const handleSubmitExpReply = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedExp || !expReplyInput.trim() || expReplyPosting) return;
+    const seq = detailReqSeqRef.current;
     const text = expReplyInput.trim();
     const targetId = selectedExp.id;
     if (!hasRealBackend) {
@@ -735,29 +795,45 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
         content: text,
         isAnonymous: expReplyAnon,
       });
+      const stillSameDetail = seq === detailReqSeqRef.current && selectedExpRef.current?.id === targetId;
       if (res.pendingReview || res.status === 'PENDING_REVIEW') {
-        setExpReplyNotice(res.message || 'Your reply was submitted for moderation review.');
-        setExpReplyInput('');
+        if (stillSameDetail) {
+          setExpReplyNotice(res.message || 'Your reply was submitted for moderation review.');
+          setExpReplyInput((cur) => (cur.trim() === text ? '' : cur));
+        }
         return;
       }
       if (res.reply) {
-        const mapped = mapServerReply(res.reply);
-        setExpReplies((prev) => (prev.some((r) => r.id === mapped.id) ? prev : [...prev, mapped]));
-        setExpRepliesTotal((t) => t + 1);
-        setServerExperiences((prev) =>
-          prev ? prev.map((x) => (x.id === targetId ? { ...x, replyCount: (x.replyCount ?? 0) + 1 } : x)) : prev
-        );
+        const mapped = mapServerReply({ ...res.reply, isOwn: true });
+        // F03: Increment replyCount only if Socket.IO event hasn't already counted this reply ID.
+        if (!seenReplyIdsRef.current.has(mapped.id)) {
+          recordBounded(seenReplyIdsRef.current, mapped.id);
+          setServerExperiences((prev) => applyExperienceReplyDelta(prev, targetId, 1));
+          if (stillSameDetail) setExpRepliesTotal((t) => t + 1);
+          setSelectedExp((cur) =>
+            cur && cur.id === targetId
+              ? { ...cur, replyCount: Math.max(0, (cur.replyCount ?? 0) + 1) }
+              : cur,
+          );
+        }
+        if (stillSameDetail) {
+          // F04: Always merge authoritative isOwn=true even if Socket event arrived first.
+          setExpReplies((prev) => mergeExperienceReply(prev, mapped).replies);
+        }
       }
-      setExpReplyInput('');
+      if (stillSameDetail) setExpReplyInput((cur) => (cur.trim() === text ? '' : cur));
     } catch (err: any) {
-      setExpReplyNotice(err?.message || 'Unable to post reply right now.');
+      if (seq === detailReqSeqRef.current && selectedExpRef.current?.id === targetId) {
+        setExpReplyNotice(err?.message || 'Unable to post reply right now.');
+      }
     } finally {
-      setExpReplyPosting(false);
+      if (seq === detailReqSeqRef.current) setExpReplyPosting(false);
     }
   };
 
   const handleDeleteExpReply = async (replyId: string) => {
     if (!selectedExp) return;
+    const seq = detailReqSeqRef.current;
     const targetId = selectedExp.id;
     if (!hasRealBackend) {
       setExpReplies((prev) => prev.filter((r) => r.id !== replyId));
@@ -765,13 +841,21 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
     }
     try {
       await apiClient.deleteExperienceReply(targetId, replyId);
-      setExpReplies((prev) => prev.filter((r) => r.id !== replyId));
-      setExpRepliesTotal((t) => Math.max(0, t - 1));
-      setServerExperiences((prev) =>
-        prev ? prev.map((x) => (x.id === targetId ? { ...x, replyCount: Math.max(0, (x.replyCount ?? 0) - 1) } : x)) : prev
-      );
+      if (!deletedReplyIdsRef.current.has(replyId)) {
+        recordBounded(deletedReplyIdsRef.current, replyId);
+        seenReplyIdsRef.current.delete(replyId);
+        setServerExperiences((prev) => applyExperienceReplyDelta(prev, targetId, -1));
+        if (seq === detailReqSeqRef.current && selectedExpRef.current?.id === targetId) {
+          setExpRepliesTotal((t) => Math.max(0, t - 1));
+        }
+      }
+      if (seq === detailReqSeqRef.current && selectedExpRef.current?.id === targetId) {
+        setExpReplies((prev) => prev.filter((r) => r.id !== replyId));
+      }
     } catch {
-      setExpReplyNotice('Unable to delete reply right now.');
+      if (seq === detailReqSeqRef.current && selectedExpRef.current?.id === targetId) {
+        setExpReplyNotice('Unable to delete reply right now.');
+      }
     }
   };
 
@@ -949,35 +1033,20 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
 
   const handleToggleExpLike = (expId: string) => {
     if (hasRealBackend) {
-      // A09: Per-experience optimistic rollback only (never clobber unrelated items).
+      // F08: Capture prior authoritative state BEFORE calling setState (works for deep links outside list).
+      const prior = captureLikeRollbackTarget(expId, serverExperiencesRef.current, selectedExpRef.current);
+      if (!prior) return;
+      const prevItemLikes = prior.likes;
+      const prevItemLiked = prior.likedByMe;
       const prevSeq = expLikeSeqRef.current.get(expId) ?? 0;
       const mySeq = prevSeq + 1;
       expLikeSeqRef.current.set(expId, mySeq);
-      let prevItemLikes = 0;
-      let prevItemLiked = false;
+      const nextLiked = !prevItemLiked;
+      const nextLikes = prevItemLiked ? Math.max(0, prevItemLikes - 1) : prevItemLikes + 1;
       setServerExperiences((prev) =>
-        prev
-          ? prev.map((e) => {
-              if (e.id !== expId) return e;
-              prevItemLikes = e.likes;
-              prevItemLiked = Boolean(e.likedByMe);
-              return {
-                ...e,
-                likedByMe: !prevItemLiked,
-                likes: prevItemLiked ? Math.max(0, prevItemLikes - 1) : prevItemLikes + 1,
-              };
-            })
-          : prev
+        prev ? prev.map((e) => (e.id === expId ? { ...e, likedByMe: nextLiked, likes: nextLikes } : e)) : prev,
       );
-      setSelectedExp((cur) => {
-        if (!cur || cur.id !== expId) return cur;
-        const wasLiked = Boolean(cur.likedByMe);
-        return {
-          ...cur,
-          likedByMe: !wasLiked,
-          likes: wasLiked ? Math.max(0, cur.likes - 1) : cur.likes + 1,
-        };
-      });
+      setSelectedExp((cur) => (cur && cur.id === expId ? { ...cur, likedByMe: nextLiked, likes: nextLikes } : cur));
       apiClient
         .toggleExperienceLike(expId)
         .then((res) => {
@@ -985,7 +1054,7 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
           expLikeSeqRef.current.delete(expId);
           const safeLikes = Math.max(0, Number(res.likes || 0));
           setServerExperiences((prev) =>
-            prev ? prev.map((e) => (e.id === expId ? { ...e, likedByMe: res.liked, likes: safeLikes } : e)) : prev
+            prev ? prev.map((e) => (e.id === expId ? { ...e, likedByMe: res.liked, likes: safeLikes } : e)) : prev,
           );
           setSelectedExp((cur) => (cur && cur.id === expId ? { ...cur, likedByMe: res.liked, likes: safeLikes } : cur));
         })
@@ -993,10 +1062,10 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
           if (expLikeSeqRef.current.get(expId) !== mySeq) return;
           expLikeSeqRef.current.delete(expId);
           setServerExperiences((prev) =>
-            prev ? prev.map((e) => (e.id === expId ? { ...e, likedByMe: prevItemLiked, likes: prevItemLikes } : e)) : prev
+            prev ? prev.map((e) => (e.id === expId ? { ...e, likedByMe: prevItemLiked, likes: prevItemLikes } : e)) : prev,
           );
           setSelectedExp((cur) =>
-            cur && cur.id === expId ? { ...cur, likedByMe: prevItemLiked, likes: prevItemLikes } : cur
+            cur && cur.id === expId ? { ...cur, likedByMe: prevItemLiked, likes: prevItemLikes } : cur,
           );
         });
       return;

@@ -49,6 +49,7 @@ from app.models import (
     StudyDoubt,
     StudyExperience,
     StudyExperienceReply,
+    StudyNote,
     DoubtAnswer,
     User,
     UserRole,
@@ -58,7 +59,7 @@ from app.security.passwords import hash_password
 from app.security.rbac import require_roles
 from app.security.sanitize import clean_name, clean_text, require_text
 from app.services.media_attachments import release_attachments_for_target
-from app.services.media_cleanup import execute_media_cleanup, prepare_media_cleanup
+from app.services.media_cleanup import execute_media_cleanup, prepare_media_cleanup, prepare_media_cleanup_by_ids
 
 # Role tiers, lowest to highest privilege. Every endpoint below states its tier explicitly.
 # Global /api/admin routes are strictly restricted to ADMIN and SUPER_ADMIN.
@@ -431,6 +432,24 @@ def _delete_reported_content(
         target_ans = db.query(DoubtAnswer).filter(DoubtAnswer.id == report.targetId).first()
         if target_ans is not None:
             db.delete(target_ans)
+            deleted = True
+    elif report.targetType in {"Resource", "StudyNote"}:
+        target_note = db.query(StudyNote).filter(StudyNote.id == report.targetId).first()
+        if target_note is not None:
+            note_file_url = target_note.fileUrl
+            released_ids = release_attachments_for_target(
+                db,
+                target_type="study_note",
+                target_id=target_note.id,
+            )
+            db.delete(target_note)
+            db.flush()
+            if released_ids:
+                cleanup_ids.extend(prepare_media_cleanup_by_ids(db, released_ids))
+            if note_file_url:
+                for cid in prepare_media_cleanup(db, [note_file_url]):
+                    if cid not in cleanup_ids:
+                        cleanup_ids.append(cid)
             deleted = True
     return deleted, cleanup_ids
 
@@ -1132,6 +1151,9 @@ def moderate_report_action(
                 elif report.targetType == "DoubtAnswer":
                     da = db.query(DoubtAnswer).filter(DoubtAnswer.id == report.targetId).first()
                     target_uid = da.authorId if da else None
+                elif report.targetType in {"Resource", "StudyNote"}:
+                    sn = db.query(StudyNote).filter(StudyNote.id == report.targetId).first()
+                    target_uid = sn.uploaderId if sn else None
                 elif report.targetType == "User":
                     target_uid = report.targetId
 
@@ -1642,6 +1664,13 @@ def decide_ml_moderation_log(
             detail="This moderation log entry has already been reviewed.",
         )
 
+    supported_content_types = {"post", "comment", "study_experience", "study_exp_reply"}
+    if log.contentType not in supported_content_types:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Unsupported moderation contentType '{log.contentType}'.",
+        )
+
     now = datetime.now(timezone.utc)
     clean_reason = clean_text(body.reason or "", max_length=500)
     # Atomic conditional transition so two concurrent admins cannot both resolve
@@ -1674,6 +1703,12 @@ def decide_ml_moderation_log(
     deleted_comment: Comment | None = None
     approved_post: Post | None = None
     approved_comment: Comment | None = None
+    approved_exp: StudyExperience | None = None
+    deleted_exp: StudyExperience | None = None
+    approved_exp_reply: StudyExperienceReply | None = None
+    deleted_exp_reply: StudyExperienceReply | None = None
+    was_published_exp_removed = False
+    was_published_exp_reply_removed = False
     issued_slip: PinkSlip | None = None
     slip_notifs: list[Notification] = []
     escalated_to_super_admin = False
@@ -1691,6 +1726,31 @@ def decide_ml_moderation_log(
             if comment is not None and comment.moderationStatus == ModerationStatus.PENDING_REVIEW:
                 comment.moderationStatus = ModerationStatus.PUBLISHED
                 approved_comment = comment
+        elif log.contentType == "study_experience":
+            exp = db.query(StudyExperience).filter(StudyExperience.id == log.contentId).first()
+            if exp is not None and exp.moderationStatus == ModerationStatus.PENDING_REVIEW:
+                exp.moderationStatus = ModerationStatus.PUBLISHED
+                approved_exp = exp
+        elif log.contentType == "study_exp_reply":
+            rep = db.query(StudyExperienceReply).filter(StudyExperienceReply.id == log.contentId).first()
+            if rep is not None and rep.moderationStatus == ModerationStatus.PENDING_REVIEW:
+                parent_pub = (
+                    db.query(StudyExperience.id)
+                    .filter(
+                        StudyExperience.id == rep.experienceId,
+                        StudyExperience.moderationStatus == ModerationStatus.PUBLISHED,
+                    )
+                    .first()
+                    is not None
+                )
+                if not parent_pub:
+                    db.rollback()
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail="Cannot approve reply because its parent experience is removed or unavailable.",
+                    )
+                rep.moderationStatus = ModerationStatus.PUBLISHED
+                approved_exp_reply = rep
     elif body.decision == "removed_strike":
         if log.contentType == "post":
             post = db.query(Post).filter(Post.id == log.contentId).first()
@@ -1717,12 +1777,32 @@ def decide_ml_moderation_log(
                         db, target_type="comment", target_id=comment.id
                     )
                 )
+        elif log.contentType == "study_experience":
+            exp = db.query(StudyExperience).filter(StudyExperience.id == log.contentId).first()
+            if exp is not None and exp.moderationStatus != ModerationStatus.REMOVED:
+                was_published_exp_removed = exp.moderationStatus == ModerationStatus.PUBLISHED
+                exp.moderationStatus = ModerationStatus.REMOVED
+                content_removed = True
+                deleted_exp = exp
+        elif log.contentType == "study_exp_reply":
+            rep = db.query(StudyExperienceReply).filter(StudyExperienceReply.id == log.contentId).first()
+            if rep is not None and rep.moderationStatus != ModerationStatus.REMOVED:
+                was_published_exp_reply_removed = rep.moderationStatus == ModerationStatus.PUBLISHED
+                rep.moderationStatus = ModerationStatus.REMOVED
+                content_removed = True
+                deleted_exp_reply = rep
 
         # Finalized owner policy: Remove + Strike uses the single authoritative
         # Pink Slip workflow (1 -> #1, 2 -> #2, 3 -> #3 + Super Admin escalation,
         # NEVER auto-suspend). Duplicate report + ML flag on the same content
         # share incidentKey and therefore cannot issue double penalties.
-        eff_target_type = "Post" if log.contentType == "post" else "Comment"
+        target_type_map = {
+            "post": "Post",
+            "comment": "Comment",
+            "study_experience": "StudyExperience",
+            "study_exp_reply": "StudyExperienceReply",
+        }
+        eff_target_type = target_type_map[log.contentType]
         target_user = db.query(User).filter(User.id == log.authorId).first()
         if target_user is not None and target_user.role not in {UserRole.ADMIN, UserRole.SUPER_ADMIN}:
             slip_reason = clean_reason or "Content removed with strike following ML moderation review."
@@ -1862,6 +1942,37 @@ def decide_ml_moderation_log(
                 },
                 rooms=_post_rooms(parent_post),
             )
+    elif approved_exp is not None:
+        from app.api.routes.study import _serialize_experience
+        exp_author = None if approved_exp.isAnonymous else db.query(User).filter(User.id == approved_exp.authorId).first()
+        pub_exp = _serialize_experience(
+            approved_exp, viewer_id="", like_count=0, liked_by_me=False, reply_count=0, author=exp_author
+        )
+        emit_realtime_sync("study:experience_created", {"id": approved_exp.id, "experience": pub_exp}, rooms=["campus:global"])
+        emit_realtime_sync("study:experience_owned", {"id": approved_exp.id, "isOwn": True}, rooms=[f"user:{approved_exp.authorId}"])
+    elif approved_exp_reply is not None:
+        rep_author = None if approved_exp_reply.isAnonymous else db.query(User).filter(User.id == approved_exp_reply.authorId).first()
+        pub_rep = {
+            "id": approved_exp_reply.id,
+            "experienceId": approved_exp_reply.experienceId,
+            "content": approved_exp_reply.content,
+            "isAnonymous": bool(approved_exp_reply.isAnonymous),
+            "isOwn": False,
+            "moderationStatus": approved_exp_reply.moderationStatus.value,
+            "createdAt": approved_exp_reply.createdAt.isoformat(),
+            "author": None if (approved_exp_reply.isAnonymous or rep_author is None) else {
+                "id": rep_author.id,
+                "displayName": rep_author.displayName,
+                "avatarId": rep_author.avatarId,
+                "department": rep_author.department,
+                "year": rep_author.year,
+            },
+        }
+        emit_realtime_sync(
+            "study:experience_reply_created",
+            {"experienceId": approved_exp_reply.experienceId, "reply": pub_rep},
+            rooms=["campus:global"],
+        )
     if deleted_post is not None:
         emit_realtime_sync("post:deleted", {"id": deleted_post.id}, rooms=_post_rooms(deleted_post))
     elif deleted_comment is not None:
@@ -1872,6 +1983,14 @@ def decide_ml_moderation_log(
                 {"postId": parent_post.id, "commentId": deleted_comment.id},
                 rooms=_post_rooms(parent_post),
             )
+    elif deleted_exp is not None and was_published_exp_removed:
+        emit_realtime_sync("study:experience_deleted", {"id": deleted_exp.id}, rooms=["campus:global"])
+    elif deleted_exp_reply is not None and was_published_exp_reply_removed:
+        emit_realtime_sync(
+            "study:experience_reply_deleted",
+            {"experienceId": deleted_exp_reply.experienceId, "replyId": deleted_exp_reply.id},
+            rooms=["campus:global"],
+        )
     if author_notif is not None:
         _emit_created_notifications([author_notif])
     if slip_notifs:
@@ -3649,6 +3768,21 @@ def moderate_study_experience(
         }
 
     exp.moderationStatus = new_status
+    # F01: Synchronize corresponding ModerationLog rows atomically with content transition.
+    now_mod = datetime.now(timezone.utc)
+    db.query(ModerationLog).filter(
+        ModerationLog.contentType == "study_experience",
+        ModerationLog.contentId == exp.id,
+        ModerationLog.adminDecision == "pending",
+    ).update(
+        {
+            ModerationLog.adminDecision: "approved" if new_status == ModerationStatus.PUBLISHED else "removed_strike",
+            ModerationLog.finalLabel: 0 if new_status == ModerationStatus.PUBLISHED else 1,
+            ModerationLog.reviewedBy: auth.user_id,
+            ModerationLog.reviewedAt: now_mod,
+        },
+        synchronize_session=False,
+    )
     db.add(
         AuditLog(
             adminId=auth.user_id,
@@ -3704,6 +3838,21 @@ def moderate_study_experience_reply(
         }
 
     reply.moderationStatus = new_status
+    # F01: Synchronize corresponding ModerationLog rows atomically with reply transition.
+    now_mod_rep = datetime.now(timezone.utc)
+    db.query(ModerationLog).filter(
+        ModerationLog.contentType == "study_exp_reply",
+        ModerationLog.contentId == reply.id,
+        ModerationLog.adminDecision == "pending",
+    ).update(
+        {
+            ModerationLog.adminDecision: "approved" if new_status == ModerationStatus.PUBLISHED else "removed_strike",
+            ModerationLog.finalLabel: 0 if new_status == ModerationStatus.PUBLISHED else 1,
+            ModerationLog.reviewedBy: auth.user_id,
+            ModerationLog.reviewedAt: now_mod_rep,
+        },
+        synchronize_session=False,
+    )
     db.add(
         AuditLog(
             adminId=auth.user_id,

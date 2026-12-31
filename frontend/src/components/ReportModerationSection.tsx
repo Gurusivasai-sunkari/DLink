@@ -5,6 +5,7 @@ import { apiClient, isBackendConfigured } from '../services/api';
 import { mapBackendReport } from '../services/mappers';
 import { realtimeClient } from '../services/realtime';
 import { applyReportQueueTransition, isActiveReportFilter } from '../services/reportQueue';
+import { reconcileAdminReportsList } from '../services/recoveryReconciliation';
 import { Modal } from './Modal';
 import GlassSelect from './ui/GlassSelect';
 import LabelInput from './ui/LabelInput';
@@ -35,6 +36,7 @@ export const ReportModerationSection: React.FC<ReportModerationSectionProps> = (
   const [total, setTotal] = useState<number>(fallbackReports.length);
   const reportsRef = useRef<ModerationReport[]>(fallbackReports);
   const totalRef = useRef<number>(fallbackReports.length);
+  const resolvedReportsRef = useRef<Map<string, ModerationReport['status']>>(new Map());
   const fallbackReportsRef = useRef<ModerationReport[]>(fallbackReports);
   const loadSeqRef = useRef<number>(0);
   const seenReportVersionsRef = useRef<Set<string>>(new Set());
@@ -146,7 +148,9 @@ export const ReportModerationSection: React.FC<ReportModerationSectionProps> = (
         pageSize,
       });
       if (seq !== loadSeqRef.current) return;
-      setReports(res.reports.map(mapBackendReport));
+      const incoming = res.reports.map(mapBackendReport);
+      // F06: Never resurrect reports already transitioned to non-Pending via realtime/local action.
+      setReports(reconcileAdminReportsList(incoming, resolvedReportsRef.current, statusFilter));
       setTotal(res.total);
     } catch (err) {
       if (seq !== loadSeqRef.current) return;
@@ -178,6 +182,13 @@ export const ReportModerationSection: React.FC<ReportModerationSectionProps> = (
       (ev) => {
         if (!ev?.report?.id) return;
         const mapped = mapBackendReport(ev.report);
+        if (mapped.status !== 'Pending') {
+          if (resolvedReportsRef.current.size >= 500) {
+            const oldest = resolvedReportsRef.current.keys().next().value;
+            if (oldest !== undefined) resolvedReportsRef.current.delete(oldest);
+          }
+          resolvedReportsRef.current.set(mapped.id, mapped.status);
+        }
         const result = applyReportQueueTransition(
           reportsRef.current,
           totalRef.current,

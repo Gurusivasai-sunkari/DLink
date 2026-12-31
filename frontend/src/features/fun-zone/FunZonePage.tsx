@@ -5,6 +5,7 @@ import { captureThumbnail, imageViewer } from '../../components/media/imageViewe
 import { PrivateMediaImage } from '../../components/PrivateMediaImage';
 import type { MediaAttachmentItem } from '../../types';
 import { mergeRecoveryRecords } from '../../services/feedReconciliation';
+import { reconcileBattlesRecovery } from '../../services/recoveryReconciliation';
 import { clearSubmittedDraft, createMutationLocks, insertConfirmed } from '../../services/mutationOwnership';
 import React, { startTransition, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, LayoutGroup, motion, useReducedMotion } from 'framer-motion';
@@ -741,8 +742,6 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
   const deletedBattleIdsRef = useRef<Map<string, number>>(new Map());
   useEffect(() => {
     if (!hasBackend) return;
-    const battleTotal = (b: any) =>
-      Number(b?.totalVotes ?? (Number(b?.left?.votes || 0) + Number(b?.right?.votes || 0)));
     const onQotd = (ev: Event) => {
       const data = (ev as CustomEvent<any>).detail;
       if (!data?.question) return;
@@ -789,43 +788,15 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
       const data = (ev as CustomEvent<any>).detail;
       if (!Array.isArray(data?.battles)) return;
       const requestedAt = typeof data.__requestedAt === 'number' ? data.__requestedAt : Date.now();
-      setBattles((prev) => {
-        const prevById = new Map(prev.map((x) => [x.id, x]));
-        // Never resurrect battles deleted after this recovery request began.
-        const filtered = data.battles.filter((b: any) => {
-          const delAt = deletedBattleIdsRef.current.get(b.id);
-          return delAt === undefined || requestedAt > delAt;
-        });
-        const incoming = filtered.map((b: any) => {
-          const cur = prevById.get(b.id);
-          if (!cur) return b;
-          const localUpdatedAt = battlesUpdatedAtRef.current.get(b.id) ?? 0;
-          if (requestedAt < localUpdatedAt) {
-            // Preserve the entire newer authoritative battle record (never corrupt left/right with independent Math.max).
-            return cur;
-          }
-          const curTotal = battleTotal(cur);
-          const incTotal = battleTotal(b);
-          if (incTotal < curTotal && requestedAt <= localUpdatedAt) {
-            return cur;
-          }
-          return {
-            ...cur,
-            ...b,
-            voted: b.voted || cur.voted,
-          };
-        });
-        const seen = new Set(incoming.map((x: any) => x.id));
-        for (const cur of prev) {
-          if (!seen.has(cur.id)) {
-            const localUpdatedAt = battlesUpdatedAtRef.current.get(cur.id) ?? 0;
-            if (requestedAt < localUpdatedAt || requestedAt <= localUpdatedAt) {
-              incoming.unshift(cur);
-            }
-          }
-        }
-        return incoming;
-      });
+      setBattles((prev) =>
+        reconcileBattlesRecovery(
+          prev,
+          data.battles,
+          requestedAt,
+          battlesUpdatedAtRef.current,
+          deletedBattleIdsRef.current,
+        ),
+      );
     };
     window.addEventListener('dlink:funzone-qotd', onQotd);
     window.addEventListener('dlink:funzone-battles', onBattles);
@@ -900,6 +871,10 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
           ];
         });
       } else if (ev.kind === 'battle' && ev.action === 'deleted') {
+        if (deletedBattleIdsRef.current.size >= 500) {
+          const oldest = deletedBattleIdsRef.current.keys().next().value;
+          if (oldest !== undefined) deletedBattleIdsRef.current.delete(oldest);
+        }
         deletedBattleIdsRef.current.set(ev.id, Date.now());
         battlesUpdatedAtRef.current.set(ev.id, Date.now());
         setBattles((prev) => prev.filter((x) => x.id !== ev.id));

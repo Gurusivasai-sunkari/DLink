@@ -1732,22 +1732,28 @@ function SessionApp({ initialNotice, resetView }: {
         // U02 / REVIEW-13 F02: Apply refreshed QOTD/battle responses to active Fun Zone state
         // via shared schedule event so newly activated or closed items update immediately.
         if (plan.refreshQotd) {
+          const qotdRequestedAt = Date.now();
           void apiClient
             .getQotd()
             .then((res) => {
               if (!isMountedRef.current || !hasBackendAuth()) return;
-              window.dispatchEvent(new CustomEvent('dlink:funzone-qotd', { detail: res }));
+              window.dispatchEvent(
+                new CustomEvent('dlink:funzone-qotd', { detail: { ...res, __requestedAt: qotdRequestedAt } }),
+              );
             })
             .catch(() => {
               sectionLoadStateRef.current.funZone = 'idle';
             });
         }
         if (plan.refreshBattles) {
+          const battlesRequestedAt = Date.now();
           void apiClient
             .listBattles()
             .then((res) => {
               if (!isMountedRef.current || !hasBackendAuth()) return;
-              window.dispatchEvent(new CustomEvent('dlink:funzone-battles', { detail: res }));
+              window.dispatchEvent(
+                new CustomEvent('dlink:funzone-battles', { detail: { ...res, __requestedAt: battlesRequestedAt } }),
+              );
             })
             .catch(() => {
               sectionLoadStateRef.current.funZone = 'idle';
@@ -4587,23 +4593,38 @@ function SessionApp({ initialNotice, resetView }: {
             if (hasBackendAuth()) {
               apiClient
                 .reportNote(note.id, 'Reported Study Hub resource')
-                .then((res) => setReports((prev) => [mapBackendReport(res.report), ...prev]))
-                .catch(() => {});
-            } else {
-              setReports((prev) => [
-                {
-                  id: `rep-note-${Date.now()}`,
-                  targetType: 'Resource',
-                  targetId: note.id,
-                  targetSnippet: `${note.title} (${note.subject})`,
-                  reason: 'Reported Study Hub resource',
-                  reportedAt: 'Just now',
-                  status: 'Pending',
-                  isAnonymousTarget: false,
-                },
-                ...prev,
-              ]);
+                .then((res) => {
+                  setReports((prev) => [mapBackendReport(res.report), ...prev]);
+                  showToast('Resource reported to moderation queue', 'warning');
+                })
+                .catch((err) => {
+                  const status = err && typeof err === 'object' ? (err as { status?: number }).status : undefined;
+                  if (status === 409) {
+                    showToast('You have already reported this resource.', 'warning');
+                  } else if (status === 403) {
+                    showToast('You cannot report your own resource.', 'warning');
+                  } else {
+                    showToast(
+                      err instanceof Error ? err.message : 'Unable to report resource right now.',
+                      'warning',
+                    );
+                  }
+                });
+              return;
             }
+            setReports((prev) => [
+              {
+                id: `rep-note-${Date.now()}`,
+                targetType: 'Resource',
+                targetId: note.id,
+                targetSnippet: `${note.title} (${note.subject})`,
+                reason: 'Reported Study Hub resource',
+                reportedAt: 'Just now',
+                status: 'Pending',
+                isAnonymousTarget: false,
+              },
+              ...prev,
+            ]);
             showToast('Resource reported to moderation queue', 'warning');
           }}
           onReportContent={(payload) => {
