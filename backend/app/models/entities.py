@@ -702,10 +702,85 @@ class DailyQuestionResponse(Base):
 
     question: Mapped["DailyQuestion"] = relationship(back_populates="responses")
     author: Mapped["User"] = relationship()
+    reactions: Mapped[list["DailyQuestionResponseReaction"]] = relationship(
+        back_populates="response", cascade="all, delete-orphan"
+    )
+    replies: Mapped[list["DailyQuestionResponseReply"]] = relationship(
+        back_populates="response", cascade="all, delete-orphan"
+    )
 
     __table_args__ = (
         UniqueConstraint("questionId", "authorId", name="DailyQuestionResponse_questionId_authorId_key"),
         Index("DailyQuestionResponse_questionId_createdAt_idx", "questionId", "createdAt"),
+    )
+
+
+class DailyQuestionResponseReaction(Base):
+    __tablename__ = "DailyQuestionResponseReaction"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_id)
+    responseId: Mapped[str] = mapped_column(
+        ForeignKey("DailyQuestionResponse.id", ondelete="CASCADE"), nullable=False
+    )
+    userId: Mapped[str] = mapped_column(ForeignKey("User.id", ondelete="CASCADE"), nullable=False)
+    type: Mapped[str] = mapped_column(String(20), nullable=False)  # "like" | "fire" | "laugh"
+    createdAt: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
+
+    response: Mapped["DailyQuestionResponse"] = relationship(back_populates="reactions")
+
+    __table_args__ = (
+        UniqueConstraint("responseId", "userId", name="DailyQuestionResponseReaction_responseId_userId_key"),
+        Index("DailyQuestionResponseReaction_responseId_type_idx", "responseId", "type"),
+    )
+
+
+class DailyQuestionResponseReply(Base):
+    __tablename__ = "DailyQuestionResponseReply"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_id)
+    responseId: Mapped[str] = mapped_column(
+        ForeignKey("DailyQuestionResponse.id", ondelete="CASCADE"), nullable=False
+    )
+    parentReplyId: Mapped[str | None] = mapped_column(
+        ForeignKey("DailyQuestionResponseReply.id", ondelete="CASCADE"), nullable=True
+    )
+    authorId: Mapped[str] = mapped_column(ForeignKey("User.id", ondelete="CASCADE"), nullable=False)
+    isAnonymous: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False)
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    moderationStatus: Mapped[ModerationStatus] = mapped_column(
+        Enum(ModerationStatus, name="ModerationStatus"), default=ModerationStatus.PUBLISHED, nullable=False
+    )
+    moderationEvidence: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    createdAt: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
+
+    response: Mapped["DailyQuestionResponse"] = relationship(back_populates="replies")
+    author: Mapped["User"] = relationship()
+    reactions: Mapped[list["DailyQuestionReplyReaction"]] = relationship(
+        back_populates="reply", cascade="all, delete-orphan"
+    )
+
+    __table_args__ = (
+        Index("DailyQuestionResponseReply_responseId_createdAt_idx", "responseId", "createdAt"),
+        Index("DailyQuestionResponseReply_modStatus_createdAt_idx", "moderationStatus", "createdAt"),
+    )
+
+
+class DailyQuestionReplyReaction(Base):
+    __tablename__ = "DailyQuestionReplyReaction"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_id)
+    replyId: Mapped[str] = mapped_column(
+        ForeignKey("DailyQuestionResponseReply.id", ondelete="CASCADE"), nullable=False
+    )
+    userId: Mapped[str] = mapped_column(ForeignKey("User.id", ondelete="CASCADE"), nullable=False)
+    type: Mapped[str] = mapped_column(String(20), nullable=False)  # "like" | "fire" | "laugh"
+    createdAt: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
+
+    reply: Mapped["DailyQuestionResponseReply"] = relationship(back_populates="reactions")
+
+    __table_args__ = (
+        UniqueConstraint("replyId", "userId", name="DailyQuestionReplyReaction_replyId_userId_key"),
+        Index("DailyQuestionReplyReaction_replyId_type_idx", "replyId", "type"),
     )
 
 
@@ -831,6 +906,23 @@ class CreativeEntryLike(Base):
     __table_args__ = (
         UniqueConstraint("entryId", "userId", name="CreativeEntryLike_entryId_userId_key"),
         Index("CreativeEntryLike_entryId_idx", "entryId"),
+    )
+
+
+class CreativeEntryReaction(Base):
+    __tablename__ = "CreativeEntryReaction"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_id)
+    entryId: Mapped[str] = mapped_column(ForeignKey("CreativeEntry.id", ondelete="CASCADE"), nullable=False)
+    userId: Mapped[str] = mapped_column(ForeignKey("User.id", ondelete="CASCADE"), nullable=False)
+    type: Mapped[str] = mapped_column(String(20), nullable=False)  # "laugh" | "fire" | "skull"
+    createdAt: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
+
+    entry: Mapped["CreativeEntry"] = relationship()
+
+    __table_args__ = (
+        UniqueConstraint("entryId", "userId", name="CreativeEntryReaction_entryId_userId_key"),
+        Index("CreativeEntryReaction_entryId_type_idx", "entryId", "type"),
     )
 
 

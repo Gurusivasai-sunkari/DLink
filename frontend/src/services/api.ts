@@ -730,29 +730,43 @@ export const apiClient = {
     return request<{ experience: any }>(`/api/study/experiences/${encodeURIComponent(id)}`);
   },
   async checkExperienceVisibility(ids: string[]) {
-    // V05: Chunk into bounded 250-ID batches so >250 deep-loaded experiences are never silently truncated.
+    // V05 / B02: Chunk into bounded 250-ID batches and report exact checkedIds + failedBatches
+    // so a failed middle batch is never treated as proof that its items were deleted.
     const unique = Array.from(new Set(ids.map((x) => x.trim()).filter(Boolean)));
     if (unique.length === 0) {
-      return { visibleIds: [] as string[], removedIds: [] as string[], replyCounts: {} as Record<string, number> };
+      return {
+        visibleIds: [] as string[],
+        removedIds: [] as string[],
+        checkedIds: [] as string[],
+        failedBatches: 0,
+        replyCounts: {} as Record<string, number>,
+      };
     }
     const visibleIds: string[] = [];
     const removedIds: string[] = [];
+    const checkedIds: string[] = [];
+    let failedBatches = 0;
     const replyCounts: Record<string, number> = {};
     for (let i = 0; i < unique.length; i += 250) {
       const batch = unique.slice(i, i + 250);
-      const res = await request<{
-        visibleIds: string[];
-        removedIds: string[];
-        replyCounts: Record<string, number>;
-      }>('/api/study/experiences/visibility', {
-        method: 'POST',
-        body: JSON.stringify({ ids: batch }),
-      });
-      if (Array.isArray(res.visibleIds)) visibleIds.push(...res.visibleIds);
-      if (Array.isArray(res.removedIds)) removedIds.push(...res.removedIds);
-      if (res.replyCounts) Object.assign(replyCounts, res.replyCounts);
+      try {
+        const res = await request<{
+          visibleIds: string[];
+          removedIds: string[];
+          replyCounts: Record<string, number>;
+        }>('/api/study/experiences/visibility', {
+          method: 'POST',
+          body: JSON.stringify({ ids: batch }),
+        });
+        checkedIds.push(...batch);
+        if (Array.isArray(res.visibleIds)) visibleIds.push(...res.visibleIds);
+        if (Array.isArray(res.removedIds)) removedIds.push(...res.removedIds);
+        if (res.replyCounts) Object.assign(replyCounts, res.replyCounts);
+      } catch {
+        failedBatches += 1;
+      }
     }
-    return { visibleIds, removedIds, replyCounts };
+    return { visibleIds, removedIds, checkedIds, failedBatches, replyCounts };
   },
   createExperience(payload: { category: string; title: string; topic?: string; content: string; isAnonymous?: boolean }) {
     return request<{ experience: any; pendingReview?: boolean; status?: string; message?: string }>('/api/study/experiences', {
@@ -790,7 +804,7 @@ export const apiClient = {
     });
   },
   deleteExperienceReply(experienceId: string, replyId: string) {
-    return request<{ deleted: boolean; id: string }>(
+    return request<{ deleted: boolean; id: string; wasPublished?: boolean }>(
       `/api/study/experiences/${encodeURIComponent(experienceId)}/replies/${encodeURIComponent(replyId)}`,
       { method: 'DELETE' }
     );
@@ -898,6 +912,30 @@ export const apiClient = {
       { method: 'DELETE' }
     );
   },
+  reactQotdResponse(responseId: string, type: 'like' | 'fire' | 'laugh') {
+    return request<{ reactions: { like: number; fire: number; laugh: number }; myReaction: '' | 'like' | 'fire' | 'laugh' }>(
+      `/api/fun-zone/qotd/responses/${encodeURIComponent(responseId)}/react`,
+      { method: 'POST', body: JSON.stringify({ type }) }
+    );
+  },
+  createQotdReply(responseId: string, payload: { text: string; isAnonymous?: boolean; parentReplyId?: string | null }) {
+    return request<{ reply: any; heldForReview?: boolean }>(
+      `/api/fun-zone/qotd/responses/${encodeURIComponent(responseId)}/replies`,
+      { method: 'POST', body: JSON.stringify(payload) }
+    );
+  },
+  reactQotdReply(replyId: string, type: 'like' | 'fire' | 'laugh') {
+    return request<{ reactions: { like: number; fire: number; laugh: number }; myReaction: '' | 'like' | 'fire' | 'laugh' }>(
+      `/api/fun-zone/qotd/replies/${encodeURIComponent(replyId)}/react`,
+      { method: 'POST', body: JSON.stringify({ type }) }
+    );
+  },
+  deleteQotdReply(replyId: string) {
+    return request<{ ok: boolean; wasPublished?: boolean }>(
+      `/api/fun-zone/qotd/replies/${encodeURIComponent(replyId)}`,
+      { method: 'DELETE' }
+    );
+  },
   suggestQotd(payload: { prompt: string; isAnonymous: boolean }) {
     return request<{ question: { id: string; prompt: string; isActive: boolean; createdAt: string } }>(
       '/api/fun-zone/qotd/suggest',
@@ -954,9 +992,15 @@ export const apiClient = {
     });
   },
   toggleCreativeLike(entryId: string) {
-    return request<{ liked: boolean; likes: number }>(`/api/fun-zone/creative/${encodeURIComponent(entryId)}/like`, {
+    return request<{ liked: boolean; likes: number; reactions?: { laugh: number; fire: number; skull: number }; myReaction?: string }>(`/api/fun-zone/creative/${encodeURIComponent(entryId)}/like`, {
       method: 'POST',
     });
+  },
+  reactCreativeEntry(entryId: string, type: 'laugh' | 'fire' | 'skull') {
+    return request<{ reactions: { laugh: number; fire: number; skull: number }; myReaction: '' | 'laugh' | 'fire' | 'skull' }>(
+      `/api/fun-zone/creative/${encodeURIComponent(entryId)}/react`,
+      { method: 'POST', body: JSON.stringify({ type }) }
+    );
   },
 
   // Events
@@ -1064,7 +1108,7 @@ export const apiClient = {
     });
   },
   createReport(
-    targetType: 'Post' | 'Comment' | 'CommunityMessage' | 'User' | 'Resource' | 'StudyExperience' | 'StudyExperienceReply' | 'StudyDoubt' | 'DoubtAnswer',
+    targetType: 'Post' | 'Comment' | 'CommunityMessage' | 'User' | 'Resource' | 'StudyExperience' | 'StudyExperienceReply' | 'StudyDoubt' | 'DoubtAnswer' | 'DailyQuestionResponse' | 'DailyQuestionReply',
     targetId: string,
     reason: string,
     severity: 'LOW' | 'MEDIUM' | 'HIGH' = 'MEDIUM'

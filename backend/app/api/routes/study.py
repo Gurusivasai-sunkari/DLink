@@ -624,15 +624,53 @@ def report_note(
     )
     db.add(report)
     try:
-        db.commit()
-        db.refresh(report)
+        db.flush()
     except IntegrityError:
         db.rollback()
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="You have already reported this resource.",
         )
-    return {"report": {"id": report.id, "status": report.status.value}}
+
+    from app.models import AuditLog
+    from app.services.notifications import emit_report_notifications_sync, notify_staff_on_new_report
+
+    recipient_ids = notify_staff_on_new_report(db, report)
+    db.add(
+        AuditLog(
+            adminId=auth.user_id,
+            action="REPORT_SUBMITTED",
+            targetId=report.id,
+            details=f"Submitted Resource report ({report.severity})",
+        )
+    )
+    db.commit()
+    db.refresh(report)
+    _ = (
+        report.id,
+        report.targetType,
+        report.targetId,
+        report.snippet,
+        report.reason,
+        report.severity,
+        report.communityId,
+        report.status,
+        report.createdAt,
+    )
+    report_payload = {
+        "id": report.id,
+        "targetType": report.targetType,
+        "targetId": report.targetId,
+        "targetSnippet": report.snippet,
+        "reason": report.reason,
+        "status": report.status.value,
+        "severity": report.severity,
+        "createdAt": report.createdAt.isoformat(),
+    }
+    db.expunge(report)
+    db.close()
+    emit_report_notifications_sync(report, recipient_ids)
+    return {"report": report_payload}
 
 
 # ---------------------------------------------------------------------------
@@ -1332,13 +1370,15 @@ def delete_experience_reply(
     is_admin = auth.role in (UserRole.ADMIN, UserRole.SUPER_ADMIN)
     if reply.authorId != auth.user_id and not is_admin:
         raise HTTPException(status_code=403, detail="Not authorized to delete this reply.")
+    was_published = reply.moderationStatus == ModerationStatus.PUBLISHED
     db.delete(reply)
     db.commit()
     # Release pooled DB connection before broadcast (A12).
     db.close()
-    emit_realtime_sync(
-        "study:experience_reply_deleted",
-        {"experienceId": experience_id, "replyId": reply_id},
-        rooms=["campus:global"],
-    )
-    return {"deleted": True, "id": reply_id}
+    if was_published:
+        emit_realtime_sync(
+            "study:experience_reply_deleted",
+            {"experienceId": experience_id, "replyId": reply_id},
+            rooms=["campus:global"],
+        )
+    return {"deleted": True, "id": reply_id, "wasPublished": was_published}

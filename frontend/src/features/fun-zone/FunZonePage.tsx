@@ -5,7 +5,7 @@ import { captureThumbnail, imageViewer } from '../../components/media/imageViewe
 import { PrivateMediaImage } from '../../components/PrivateMediaImage';
 import type { MediaAttachmentItem } from '../../types';
 import { mergeRecoveryRecords } from '../../services/feedReconciliation';
-import { reconcileBattlesRecovery } from '../../services/recoveryReconciliation';
+import { reconcileBattlesRecovery, reconcileQotdRecovery } from '../../services/recoveryReconciliation';
 import { clearSubmittedDraft, createMutationLocks, insertConfirmed } from '../../services/mutationOwnership';
 import React, { startTransition, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, LayoutGroup, motion, useReducedMotion } from 'framer-motion';
@@ -72,10 +72,11 @@ interface FunZonePageProps {
   openMic: OpenMicEntry[];
   onAddOpenMic: (entry: OpenMicEntry) => void | Promise<void>;
   onToggleOpenMicLike: (entryId: string) => void;
+  onReactOpenMic?: (entryId: string, key: 'laugh' | 'fire' | 'skull') => void;
   onNotify: (msg: string) => void;
   onAuthorClick?: (author: PublicAuthor) => void;
   onReportQotdContent?: (payload: {
-    targetType: 'Comment';
+    targetType: 'DailyQuestionResponse' | 'DailyQuestionReply';
     targetId: string;
     targetSnippet: string;
     isAnonymousTarget: boolean;
@@ -518,6 +519,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
   openMic,
   onAddOpenMic,
   onToggleOpenMicLike,
+  onReactOpenMic,
   onNotify,
   onAuthorClick,
   onReportQotdContent,
@@ -702,16 +704,21 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
         setQotdSuggestedBy(maybeSuggester || 'Campus Member');
         if (Array.isArray(qRes.value.responses)) {
           setQotdAnswers((prev) => activeQotd.current !== question ? prev : mergeRecoveryRecords(
-            sameQuestion ? prev : [], qRes.value.responses.map((r) => ({
+            sameQuestion ? prev : [], qRes.value.responses.map((r: any) => ({
               id: r.id,
               authorLabel: r.authorLabel,
               isAnonymous: r.isAnonymous,
               isOwn: Boolean(r.isOwn),
               text: r.text,
               timestamp: 'Today',
-              reactions: { like: 0, fire: 0, laugh: 0 },
-              myReaction: '' as const,
-              replies: [],
+              reactions: r.reactions ?? { like: 0, fire: 0, laugh: 0 },
+              myReaction: (r.myReaction ?? '') as '' | 'like' | 'fire' | 'laugh',
+              replies: Array.isArray(r.replies) ? r.replies.map((rep: any) => ({
+                ...rep,
+                timestamp: rep.timestamp || 'Today',
+                reactions: rep.reactions ?? { like: 0, fire: 0, laugh: 0 },
+                myReaction: (rep.myReaction ?? '') as '' | 'like' | 'fire' | 'laugh',
+              })) : [],
             })), sameQuestion ? qotdBaseline : new Map(),
           ));
         }
@@ -738,6 +745,8 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
   // REVIEW-13 F02/F03 / REVIEW-14 A10: Apply schedule-updated and reconnect-recovery
   // QOTD/battle responses while preserving newer realtime answers and battle votes.
   const qotdUpdatedAtRef = useRef<number>(0);
+  const qotdAnswerUpdatedAtRef = useRef<Map<string, number>>(new Map());
+  const deletedQotdAnswerIdsRef = useRef<Map<string, number>>(new Map());
   const battlesUpdatedAtRef = useRef<Map<string, number>>(new Map());
   const deletedBattleIdsRef = useRef<Map<string, number>>(new Map());
   useEffect(() => {
@@ -757,29 +766,14 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
       if (Array.isArray(data.responses)) {
         setQotdAnswers((prev) => {
           if (activeQotd.current !== questionId) return prev;
-          const prevById = new Map(prev.map((x) => [x.id, x]));
-          const incoming = data.responses.map((r: any) => {
-            const existing = sameQuestion ? prevById.get(r.id) : undefined;
-            return {
-              id: r.id,
-              authorLabel: r.authorLabel,
-              isAnonymous: r.isAnonymous,
-              isOwn: Boolean(r.isOwn || (existing as { isOwn?: boolean } | undefined)?.isOwn),
-              text: r.text,
-              timestamp: existing?.timestamp || 'Today',
-              reactions: existing?.reactions ?? { like: 0, fire: 0, laugh: 0 },
-              myReaction: existing?.myReaction ?? ('' as const),
-              replies: existing?.replies ?? [],
-            };
-          });
-          // Preserve answers received locally/realtime after the recovery request started.
-          const seen = new Set(incoming.map((x: any) => x.id));
-          if (sameQuestion) {
-            for (const item of prev) {
-              if (!seen.has(item.id)) incoming.unshift(item);
-            }
-          }
-          return incoming;
+          return reconcileQotdRecovery(
+            prev,
+            data.responses,
+            sameQuestion,
+            requestedAt,
+            qotdAnswerUpdatedAtRef.current,
+            deletedQotdAnswerIdsRef.current,
+          ) as QotdAnswerItem[];
         });
       }
       qotdUpdatedAtRef.current = Math.max(qotdUpdatedAtRef.current, requestedAt);
@@ -904,6 +898,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
       (ev) => {
         const r = ev?.response;
         if (!r?.id || ev.questionId !== activeQotd.current) return;
+        qotdAnswerUpdatedAtRef.current.set(r.id, Date.now());
         setQotdAnswers((prev) => {
           if (prev.some((a) => a.id === r.id)) return prev;
           return [
@@ -927,7 +922,103 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
       'fun_zone:response_deleted',
       (ev) => {
         if (!ev?.id) return;
+        deletedQotdAnswerIdsRef.current.set(ev.id, Date.now());
         setQotdAnswers((prev) => prev.filter((a) => a.id !== ev.id));
+      }
+    );
+    const unsubRespReacted = realtimeClient.subscribe<{ responseId: string; reactions: { like: number; fire: number; laugh: number } }>(
+      'fun_zone:response_reacted',
+      (ev) => {
+        if (!ev?.responseId || !ev.reactions) return;
+        setQotdAnswers((prev) =>
+          prev.map((a) => (a.id === ev.responseId ? { ...a, reactions: ev.reactions } : a))
+        );
+      }
+    );
+    const unsubReplyCreated = realtimeClient.subscribe<{ responseId: string; reply: any }>(
+      'fun_zone:reply_created',
+      (ev) => {
+        const rep = ev?.reply;
+        if (!ev?.responseId || !rep?.id) return;
+        setQotdAnswers((prev) =>
+          prev.map((a) => {
+            if (a.id !== ev.responseId) return a;
+            const list = a.replies ?? [];
+            if (list.some((r) => r.id === rep.id)) return a;
+            return {
+              ...a,
+              replies: [
+                ...list,
+                {
+                  ...rep,
+                  isOwn: false,
+                  timestamp: 'Just now',
+                  reactions: rep.reactions ?? { like: 0, fire: 0, laugh: 0 },
+                  myReaction: '',
+                },
+              ],
+            };
+          })
+        );
+      }
+    );
+    const unsubReplyOwned = realtimeClient.subscribe<{ responseId: string; replyId: string }>(
+      'fun_zone:reply_owned',
+      (ev) => {
+        if (!ev?.responseId || !ev?.replyId) return;
+        setQotdAnswers((prev) =>
+          prev.map((a) =>
+            a.id === ev.responseId
+              ? {
+                  ...a,
+                  replies: (a.replies ?? []).map((r) =>
+                    r.id === ev.replyId ? { ...r, isOwn: true } : r
+                  ),
+                }
+              : a
+          )
+        );
+      }
+    );
+    const unsubReplyReacted = realtimeClient.subscribe<{ responseId: string; replyId: string; reactions: { like: number; fire: number; laugh: number } }>(
+      'fun_zone:reply_reacted',
+      (ev) => {
+        if (!ev?.responseId || !ev?.replyId || !ev.reactions) return;
+        setQotdAnswers((prev) =>
+          prev.map((a) =>
+            a.id === ev.responseId
+              ? {
+                  ...a,
+                  replies: (a.replies ?? []).map((r) =>
+                    r.id === ev.replyId ? { ...r, reactions: ev.reactions } : r
+                  ),
+                }
+              : a
+          )
+        );
+      }
+    );
+    const unsubReplyDeleted = realtimeClient.subscribe<{ responseId: string; replyId: string }>(
+      'fun_zone:reply_deleted',
+      (ev) => {
+        if (!ev?.responseId || !ev?.replyId) return;
+        setQotdAnswers((prev) =>
+          prev.map((a) =>
+            a.id === ev.responseId
+              ? { ...a, replies: (a.replies ?? []).filter((r) => r.id !== ev.replyId) }
+              : a
+          )
+        );
+      }
+    );
+    const unsubCreativeReacted = realtimeClient.subscribe<{ entryId: string; reactions: { laugh: number; fire: number; skull: number } }>(
+      'fun_zone:creative_reacted',
+      (ev) => {
+        if (!ev?.entryId || !ev.reactions) return;
+        setExtraReactions((prev) => ({
+          ...prev,
+          [ev.entryId]: { ...ev.reactions, my: prev[ev.entryId]?.my },
+        }));
       }
     );
     return () => {
@@ -935,6 +1026,12 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
       unsubVote();
       unsubRespCreated();
       unsubRespDeleted();
+      unsubRespReacted();
+      unsubReplyCreated();
+      unsubReplyOwned();
+      unsubReplyReacted();
+      unsubReplyDeleted();
+      unsubCreativeReacted();
     };
   }, [hasBackend, qotdId, setQotdAnswers]);
 
@@ -1012,6 +1109,9 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
       }
       return { ...prev, [itemId]: next };
     });
+    if (hasBackend && onReactOpenMic) {
+      onReactOpenMic(itemId, key);
+    }
   };
 
   const createMediaDeps = (useBackend: boolean) => ({
@@ -1174,6 +1274,8 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
   };
 
   const toggleQotdAnswerReaction = (answerId: string, key: QotdQuickReaction) => {
+    const prevSnapshot = qotdAnswers;
+    qotdAnswerUpdatedAtRef.current.set(answerId, Date.now());
     setQotdAnswers((prev) =>
       prev.map((a) => {
         if (a.id !== answerId) return a;
@@ -1192,6 +1294,23 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
         return { ...a, reactions: nextReactions, myReaction: key };
       })
     );
+    if (hasBackend) {
+      void apiClient
+        .reactQotdResponse(answerId, key)
+        .then((res) => {
+          setQotdAnswers((prev) =>
+            prev.map((a) =>
+              a.id === answerId
+                ? { ...a, reactions: res.reactions, myReaction: res.myReaction }
+                : a
+            )
+          );
+        })
+        .catch(() => {
+          setQotdAnswers(prevSnapshot);
+          onNotify('Could not update reaction.');
+        });
+    }
   };
 
   const toggleQotdReplyReaction = (
@@ -1199,6 +1318,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
     replyId: string,
     key: QotdQuickReaction
   ) => {
+    const prevSnapshot = qotdAnswers;
     setQotdAnswers((prev) =>
       prev.map((a) => {
         if (a.id !== answerId) return a;
@@ -1223,6 +1343,30 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
         };
       })
     );
+    if (hasBackend) {
+      void apiClient
+        .reactQotdReply(replyId, key)
+        .then((res) => {
+          setQotdAnswers((prev) =>
+            prev.map((a) =>
+              a.id === answerId
+                ? {
+                    ...a,
+                    replies: (a.replies ?? []).map((r) =>
+                      r.id === replyId
+                        ? { ...r, reactions: res.reactions, myReaction: res.myReaction }
+                        : r
+                    ),
+                  }
+                : a
+            )
+          );
+        })
+        .catch(() => {
+          setQotdAnswers(prevSnapshot);
+          onNotify('Could not update reply reaction.');
+        });
+    }
   };
 
   const handleQotdReplySubmit = (
@@ -1238,6 +1382,56 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
       mentionPrefix && !raw.toLowerCase().startsWith(mentionPrefix.toLowerCase())
         ? `${mentionPrefix} ${raw}`
         : raw;
+
+    if (hasBackend) {
+      void apiClient
+        .createQotdReply(answerId, { text: trimmed, isAnonymous: qotdReplyAnon })
+        .then((res) => {
+          if (res.heldForReview) {
+            onNotify('Reply submitted for moderation review.');
+            setQotdReplyInput('');
+            setQotdReplyTarget(null);
+            return;
+          }
+          const rep = res.reply;
+          if (rep?.id) {
+            setQotdAnswers((prev) =>
+              prev.map((a) => {
+                if (a.id !== answerId) return a;
+                const list = a.replies ?? [];
+                if (list.some((r) => r.id === rep.id)) {
+                  return {
+                    ...a,
+                    replies: list.map((r) => (r.id === rep.id ? { ...r, isOwn: true } : r)),
+                  };
+                }
+                return {
+                  ...a,
+                  replies: [
+                    ...list,
+                    {
+                      ...rep,
+                      isOwn: true,
+                      timestamp: 'Just now',
+                      reactions: rep.reactions ?? { like: 0, fire: 0, laugh: 0 },
+                      myReaction: '',
+                    },
+                  ],
+                };
+              })
+            );
+          }
+          setQotdOpenReplies((prev) => ({ ...prev, [answerId]: true }));
+          setQotdReplyInput('');
+          setQotdReplyTarget(null);
+          onNotify('Reply posted!');
+        })
+        .catch((err) => {
+          onNotify(err instanceof Error ? err.message : 'Unable to post reply.');
+        });
+      return;
+    }
+
     const newReply: QotdReplyItem = {
       id: `qr-${Date.now()}`,
       authorLabel: qotdReplyAnon ? 'Anonymous Student' : user.displayName,
@@ -1272,11 +1466,16 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
     onNotify('Reply posted!');
   };
 
-  const handleReportQotd = (id: string, snippet: string, isAnonymousTarget: boolean) => {
+  const handleReportQotd = (
+    id: string,
+    snippet: string,
+    isAnonymousTarget: boolean,
+    targetType: 'DailyQuestionResponse' | 'DailyQuestionReply' = 'DailyQuestionResponse',
+  ) => {
     setQotdMenuId(null);
     if (onReportQotdContent) {
       onReportQotdContent({
-        targetType: 'Comment',
+        targetType,
         targetId: id,
         targetSnippet: snippet,
         isAnonymousTarget,

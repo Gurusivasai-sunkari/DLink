@@ -1784,6 +1784,24 @@ function SessionApp({ initialNotice, resetView }: {
           .then((res) => setNotes((prev) => mergeSavedNoteFlags(prev, res.notes.map(mapBackendNote))))
           .catch(() => {});
       }),
+      realtimeClient.subscribe<{ id?: string }>('study:note_deleted', (ev) => {
+        if (!isMountedRef.current || !ev?.id) return;
+        setNotes((prev) => prev.filter((n) => n.id !== ev.id));
+      }),
+      realtimeClient.subscribe<{ id?: string }>('study:doubt_deleted', (ev) => {
+        if (!isMountedRef.current || !ev?.id) return;
+        setDoubts((prev) => prev.filter((d) => d.id !== ev.id));
+      }),
+      realtimeClient.subscribe<{ doubtId?: string; answerId?: string }>('study:doubt_answer_deleted', (ev) => {
+        if (!isMountedRef.current || !ev?.answerId) return;
+        setDoubts((prev) =>
+          prev.map((d) =>
+            !ev.doubtId || d.id === ev.doubtId
+              ? { ...d, answers: d.answers.filter((a) => a.id !== ev.answerId) }
+              : d
+          )
+        );
+      }),
     ];
     return () => {
       restoreTimers.dispose();
@@ -3399,27 +3417,58 @@ function SessionApp({ initialNotice, resetView }: {
     showToast('Published');
   };
 
+  const reportSubmitInFlightRef = useRef<Set<string>>(new Set());
+
   const handleSubmitReport = (post: CommunityPost, reason: string) => {
     if (post.reportedBy.includes(user.id)) {
       showToast('You already reported this post.', 'info');
       return;
     }
+    const flightKey = `Post:${post.id}`;
+    if (reportSubmitInFlightRef.current.has(flightKey)) {
+      return;
+    }
+
+    if (hasBackendAuth()) {
+      reportSubmitInFlightRef.current.add(flightKey);
+      apiClient
+        .reportPost(post.id, reason)
+        .then((res) => {
+          setPosts((prev) =>
+            prev.map((p) =>
+              p.id === post.id && !p.reportedBy.includes(user.id)
+                ? { ...p, reportedBy: [...p.reportedBy, user.id] }
+                : p
+            )
+          );
+          const mapped = mapBackendReport(res.report);
+          setReports((prev) => (prev.some((r) => r.id === mapped.id) ? prev : [mapped, ...prev]));
+          showToast('Reported', 'warning');
+        })
+        .catch((err) => {
+          if (err instanceof ApiError && err.status === 409) {
+            setPosts((prev) =>
+              prev.map((p) =>
+                p.id === post.id && !p.reportedBy.includes(user.id)
+                  ? { ...p, reportedBy: [...p.reportedBy, user.id] }
+                  : p
+              )
+            );
+            showToast('You already reported this post.', 'info');
+            return;
+          }
+          showToast(err instanceof Error ? err.message : 'Report failed', 'warning');
+        })
+        .finally(() => {
+          reportSubmitInFlightRef.current.delete(flightKey);
+        });
+      return;
+    }
 
     const updatedReportedBy = [...post.reportedBy, user.id];
-    const shouldHide = updatedReportedBy.length >= 2;
-
     setPosts((prev) =>
-      prev.map((p) =>
-        p.id === post.id
-          ? {
-              ...p,
-              reportedBy: updatedReportedBy,
-              moderationStatus: shouldHide ? 'pending_review' : p.moderationStatus,
-            }
-          : p
-      )
+      prev.map((p) => (p.id === post.id ? { ...p, reportedBy: updatedReportedBy } : p))
     );
-
     setReports((prev) => [
       {
         id: `rep-${Date.now()}`,
@@ -3433,18 +3482,6 @@ function SessionApp({ initialNotice, resetView }: {
       },
       ...prev,
     ]);
-
-    if (hasBackendAuth()) {
-      apiClient
-        .reportPost(post.id, reason)
-        .then((res) => {
-          setReports((prev) => [mapBackendReport(res.report), ...prev]);
-          showToast('Reported', 'warning');
-        })
-        .catch((err) => showToast(err instanceof Error ? err.message : 'Report failed', 'warning'));
-      return;
-    }
-
     showToast('Reported', 'warning');
   };
 
@@ -3708,21 +3745,58 @@ function SessionApp({ initialNotice, resetView }: {
   };
 
   const handleReportCommunityMessage = (message: CommunityMessage) => {
-    if (message.reportedBy.includes(user.id)) return;
+    if (message.reportedBy.includes(user.id)) {
+      showToast('You already reported this message.', 'info');
+      return;
+    }
+    const flightKey = `CommunityMessage:${message.id}`;
+    if (reportSubmitInFlightRef.current.has(flightKey)) {
+      return;
+    }
+
+    if (hasBackendAuth()) {
+      reportSubmitInFlightRef.current.add(flightKey);
+      apiClient
+        .createReport('CommunityMessage', message.id, 'Reported from Community Group Chat')
+        .then((res) => {
+          setCommunityMessages((prev) =>
+            prev.map((m) =>
+              m.id === message.id && !m.reportedBy.includes(user.id)
+                ? { ...m, reportedBy: [...m.reportedBy, user.id] }
+                : m
+            )
+          );
+          const mapped = mapBackendReport({
+            ...res.report,
+            isAnonymousTarget: message.isAnonymous,
+          });
+          setReports((prev) => (prev.some((r) => r.id === mapped.id) ? prev : [mapped, ...prev]));
+          showToast('Message reported to moderators', 'warning');
+        })
+        .catch((err) => {
+          if (err instanceof ApiError && err.status === 409) {
+            setCommunityMessages((prev) =>
+              prev.map((m) =>
+                m.id === message.id && !m.reportedBy.includes(user.id)
+                  ? { ...m, reportedBy: [...m.reportedBy, user.id] }
+                  : m
+              )
+            );
+            showToast('You already reported this message.', 'info');
+            return;
+          }
+          showToast(err instanceof Error ? err.message : 'Report failed', 'warning');
+        })
+        .finally(() => {
+          reportSubmitInFlightRef.current.delete(flightKey);
+        });
+      return;
+    }
+
     const nextReportedBy = [...message.reportedBy, user.id];
-
     setCommunityMessages((prev) =>
-      prev.map((m) =>
-        m.id === message.id
-          ? {
-              ...m,
-              reportedBy: nextReportedBy,
-              moderationStatus: nextReportedBy.length >= 2 ? 'pending_review' : m.moderationStatus,
-            }
-          : m
-      )
+      prev.map((m) => (m.id === message.id ? { ...m, reportedBy: nextReportedBy } : m))
     );
-
     setReports((prev) => [
       {
         id: `rep-msg-${Date.now()}`,
@@ -4733,7 +4807,17 @@ function SessionApp({ initialNotice, resetView }: {
                 .then((res) => {
                   setOpenMic((prev) =>
                     prev.map((e) =>
-                      e.id === entryId ? { ...e, likedByMe: res.liked, likes: res.likes } : e
+                      e.id === entryId
+                        ? {
+                            ...e,
+                            likedByMe: res.liked,
+                            likes: res.likes,
+                            ...(res.reactions ? { reactions: res.reactions } : {}),
+                            ...(res.myReaction !== undefined
+                              ? { myReaction: res.myReaction as '' | 'laugh' | 'fire' | 'skull' }
+                              : {}),
+                          }
+                        : e
                     )
                   );
                 })
@@ -4743,13 +4827,71 @@ function SessionApp({ initialNotice, resetView }: {
                 });
             }
           }}
+          onReactOpenMic={(entryId, key) => {
+            const prevSnapshot = openMic;
+            if (hasBackendAuth()) {
+              apiClient
+                .reactCreativeEntry(entryId, key)
+                .then((res) => {
+                  setOpenMic((prev) =>
+                    prev.map((e) =>
+                      e.id === entryId
+                        ? {
+                            ...e,
+                            reactions: res.reactions,
+                            myReaction: res.myReaction,
+                            likes: res.reactions.laugh,
+                            likedByMe: res.myReaction === 'laugh',
+                          }
+                        : e
+                    )
+                  );
+                })
+                .catch((err) => {
+                  setOpenMic(prevSnapshot);
+                  showToast(err instanceof Error ? err.message : 'Reaction failed', 'warning');
+                });
+            }
+          }}
           onNotify={(m) => showToast(m)}
           onAuthorClick={openStudentProfile}
           onReportQotdContent={(payload) => {
+            const targetType =
+              payload.targetType === 'DailyQuestionReply'
+                ? 'DailyQuestionReply'
+                : 'DailyQuestionResponse';
+            const flightKey = `${targetType}:${payload.targetId}`;
+            if (hasBackendAuth()) {
+              if (reportSubmitInFlightRef.current.has(flightKey)) return;
+              reportSubmitInFlightRef.current.add(flightKey);
+              apiClient
+                .createReport(targetType, payload.targetId, 'Reported Question of the Day response')
+                .then((res) => {
+                  const mapped = mapBackendReport({
+                    ...res.report,
+                    isAnonymousTarget: payload.isAnonymousTarget,
+                  });
+                  setReports((prev) =>
+                    prev.some((r) => r.id === mapped.id) ? prev : [mapped, ...prev]
+                  );
+                  showToast('Response reported to moderation queue', 'warning');
+                })
+                .catch((err) => {
+                  if (err instanceof ApiError && err.status === 409) {
+                    showToast('You already reported this response.', 'info');
+                    return;
+                  }
+                  showToast(err instanceof Error ? err.message : 'Report failed', 'warning');
+                })
+                .finally(() => {
+                  reportSubmitInFlightRef.current.delete(flightKey);
+                });
+              return;
+            }
             setReports((prev) => [
               {
                 id: `rep-qotd-${Date.now()}`,
-                targetType: payload.targetType,
+                targetType,
                 targetId: payload.targetId,
                 targetSnippet: payload.targetSnippet,
                 reason: 'Reported Question of the Day response',

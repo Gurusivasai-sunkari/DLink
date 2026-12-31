@@ -33,6 +33,7 @@ from app.models import (
     CommunityMessage,
     DailyQuestion,
     DailyQuestionResponse,
+    DailyQuestionResponseReply,
     DisplayNameRequest,
     GovernanceSetting,
     Hashtag,
@@ -432,6 +433,16 @@ def _delete_reported_content(
         target_ans = db.query(DoubtAnswer).filter(DoubtAnswer.id == report.targetId).first()
         if target_ans is not None:
             db.delete(target_ans)
+            deleted = True
+    elif report.targetType == "DailyQuestionResponse":
+        target_qresp = db.query(DailyQuestionResponse).filter(DailyQuestionResponse.id == report.targetId).first()
+        if target_qresp is not None:
+            target_qresp.moderationStatus = ModerationStatus.REMOVED
+            deleted = True
+    elif report.targetType == "DailyQuestionReply":
+        target_qrep = db.query(DailyQuestionResponseReply).filter(DailyQuestionResponseReply.id == report.targetId).first()
+        if target_qrep is not None:
+            target_qrep.moderationStatus = ModerationStatus.REMOVED
             deleted = True
     elif report.targetType in {"Resource", "StudyNote"}:
         target_note = db.query(StudyNote).filter(StudyNote.id == report.targetId).first()
@@ -1077,6 +1088,9 @@ def moderate_report_action(
     content_deleted = False
     prev_post_status: ModerationStatus | None = None
     prev_comment_status: ModerationStatus | None = None
+    deleted_doubt_answer_doubt_id: str | None = None
+    deleted_qotd_question_id: str | None = None
+    deleted_qotd_reply_meta: tuple[str, str] | None = None
     issued_slip: PinkSlip | None = None
     slip_notifs: list[Notification] = []
     escalated_to_super_admin = False
@@ -1107,6 +1121,20 @@ def moderate_report_action(
             elif report.targetType == "Comment":
                 _c0 = db.query(Comment).filter(Comment.id == report.targetId).first()
                 prev_comment_status = _c0.moderationStatus if _c0 is not None else None
+            elif report.targetType == "DoubtAnswer":
+                _da0 = db.query(DoubtAnswer.doubtId).filter(DoubtAnswer.id == report.targetId).first()
+                deleted_doubt_answer_doubt_id = _da0[0] if _da0 is not None else None
+            elif report.targetType == "DailyQuestionResponse":
+                _qr0 = db.query(DailyQuestionResponse.questionId).filter(DailyQuestionResponse.id == report.targetId).first()
+                deleted_qotd_question_id = _qr0[0] if _qr0 is not None else None
+            elif report.targetType == "DailyQuestionReply":
+                _qrr0 = (
+                    db.query(DailyQuestionResponseReply.responseId, DailyQuestionResponse.questionId)
+                    .join(DailyQuestionResponse, DailyQuestionResponseReply.responseId == DailyQuestionResponse.id)
+                    .filter(DailyQuestionResponseReply.id == report.targetId)
+                    .first()
+                )
+                deleted_qotd_reply_meta = (_qrr0[0], _qrr0[1]) if _qrr0 is not None else None
             content_deleted, cleanup_ids = _delete_reported_content(db, report)
             db.add(
                 AuditLog(
@@ -1151,6 +1179,12 @@ def moderate_report_action(
                 elif report.targetType == "DoubtAnswer":
                     da = db.query(DoubtAnswer).filter(DoubtAnswer.id == report.targetId).first()
                     target_uid = da.authorId if da else None
+                elif report.targetType == "DailyQuestionResponse":
+                    qr = db.query(DailyQuestionResponse).filter(DailyQuestionResponse.id == report.targetId).first()
+                    target_uid = qr.authorId if qr else None
+                elif report.targetType == "DailyQuestionReply":
+                    qrr = db.query(DailyQuestionResponseReply).filter(DailyQuestionResponseReply.id == report.targetId).first()
+                    target_uid = qrr.authorId if qrr else None
                 elif report.targetType in {"Resource", "StudyNote"}:
                     sn = db.query(StudyNote).filter(StudyNote.id == report.targetId).first()
                     target_uid = sn.uploaderId if sn else None
@@ -1247,6 +1281,29 @@ def moderate_report_action(
                     "study:experience_reply_deleted",
                     {"experienceId": rep_row[0], "replyId": report.targetId},
                 )
+        elif report.targetType in {"Resource", "StudyNote"}:
+            study_del_event = ("study:note_deleted", {"id": report.targetId})
+        elif report.targetType == "StudyDoubt":
+            study_del_event = ("study:doubt_deleted", {"id": report.targetId})
+        elif report.targetType == "DoubtAnswer":
+            study_del_event = (
+                "study:doubt_answer_deleted",
+                {"doubtId": deleted_doubt_answer_doubt_id, "answerId": report.targetId},
+            )
+        elif report.targetType == "DailyQuestionResponse":
+            study_del_event = (
+                "fun_zone:response_deleted",
+                {"id": report.targetId, "questionId": deleted_qotd_question_id},
+            )
+        elif report.targetType == "DailyQuestionReply" and deleted_qotd_reply_meta is not None:
+            study_del_event = (
+                "fun_zone:reply_deleted",
+                {
+                    "responseId": deleted_qotd_reply_meta[0],
+                    "questionId": deleted_qotd_reply_meta[1],
+                    "replyId": report.targetId,
+                },
+            )
     # REVIEW-12A.2C.2B (T01): Materialize all plain event & response payloads before closing
     # the pooled DB connection so Redis pub/sub emits never hold a DB connection.
     pending_notifs: list[Notification] = []
@@ -1734,16 +1791,14 @@ def decide_ml_moderation_log(
         elif log.contentType == "study_exp_reply":
             rep = db.query(StudyExperienceReply).filter(StudyExperienceReply.id == log.contentId).first()
             if rep is not None and rep.moderationStatus == ModerationStatus.PENDING_REVIEW:
-                parent_pub = (
-                    db.query(StudyExperience.id)
-                    .filter(
-                        StudyExperience.id == rep.experienceId,
-                        StudyExperience.moderationStatus == ModerationStatus.PUBLISHED,
-                    )
+                # Lock parent before approving reply so concurrent parent removal serializes cleanly (A04).
+                parent_row = (
+                    db.query(StudyExperience)
+                    .filter(StudyExperience.id == rep.experienceId)
+                    .with_for_update()
                     .first()
-                    is not None
                 )
-                if not parent_pub:
+                if parent_row is None or parent_row.moderationStatus != ModerationStatus.PUBLISHED:
                     db.rollback()
                     raise HTTPException(
                         status_code=status.HTTP_409_CONFLICT,
@@ -1898,35 +1953,26 @@ def decide_ml_moderation_log(
 
     if cleanup_ids:
         execute_media_cleanup(db, list(dict.fromkeys(cleanup_ids)))
+
+    # D01: Materialize all plain event & response payloads BEFORE closing the pooled DB connection
+    # so Redis pub/sub emits never hold a database connection.
+    emits: list[tuple[str, dict[str, Any], list[str]]] = []
     if approved_post is not None:
         from app.api.routes.posts import _serialize_post
         from app.services.media_attachments import load_attachments_map
         att_map = load_attachments_map(db, "post", [approved_post.id])
-        # Never broadcast with the author's viewer ID — otherwise every recipient
-        # would see isOwnPost=True and incorrect viewer-specific flags.
         serialized_approved = _serialize_post(
             approved_post,
             "",
             post_attachments=att_map.get(approved_post.id, []),
         )
         target_rooms = _post_rooms(approved_post)
-        emit_realtime_sync(
-            "post:created",
-            {"post": serialized_approved},
-            rooms=target_rooms,
-        )
-        # Send private ownership marker ONLY to the actual author so anonymous
-        # authors immediately recognize and manage their approved content without
-        # disclosing identity to unrelated viewers.
-        emit_realtime_sync(
-            "post:owned",
-            {"postId": approved_post.id, "isOwnPost": True},
-            rooms=[f"user:{approved_post.authorId}"],
-        )
+        emits.append(("post:created", {"post": serialized_approved}, target_rooms))
+        emits.append(("post:owned", {"postId": approved_post.id, "isOwnPost": True}, [f"user:{approved_post.authorId}"]))
     elif approved_comment is not None:
         parent_post = db.query(Post).filter(Post.id == approved_comment.postId).first()
         if parent_post is not None:
-            emit_realtime_sync(
+            emits.append((
                 "comment:created",
                 {
                     "postId": parent_post.id,
@@ -1940,16 +1986,16 @@ def decide_ml_moderation_log(
                         "createdAt": approved_comment.createdAt.isoformat(),
                     },
                 },
-                rooms=_post_rooms(parent_post),
-            )
+                _post_rooms(parent_post),
+            ))
     elif approved_exp is not None:
         from app.api.routes.study import _serialize_experience
         exp_author = None if approved_exp.isAnonymous else db.query(User).filter(User.id == approved_exp.authorId).first()
         pub_exp = _serialize_experience(
             approved_exp, viewer_id="", like_count=0, liked_by_me=False, reply_count=0, author=exp_author
         )
-        emit_realtime_sync("study:experience_created", {"id": approved_exp.id, "experience": pub_exp}, rooms=["campus:global"])
-        emit_realtime_sync("study:experience_owned", {"id": approved_exp.id, "isOwn": True}, rooms=[f"user:{approved_exp.authorId}"])
+        emits.append(("study:experience_created", {"id": approved_exp.id, "experience": pub_exp}, ["campus:global"]))
+        emits.append(("study:experience_owned", {"id": approved_exp.id, "isOwn": True}, [f"user:{approved_exp.authorId}"]))
     elif approved_exp_reply is not None:
         rep_author = None if approved_exp_reply.isAnonymous else db.query(User).filter(User.id == approved_exp_reply.authorId).first()
         pub_rep = {
@@ -1968,45 +2014,53 @@ def decide_ml_moderation_log(
                 "year": rep_author.year,
             },
         }
-        emit_realtime_sync(
-            "study:experience_reply_created",
-            {"experienceId": approved_exp_reply.experienceId, "reply": pub_rep},
-            rooms=["campus:global"],
-        )
+        emits.append(("study:experience_reply_created", {"experienceId": approved_exp_reply.experienceId, "reply": pub_rep}, ["campus:global"]))
+
     if deleted_post is not None:
-        emit_realtime_sync("post:deleted", {"id": deleted_post.id}, rooms=_post_rooms(deleted_post))
+        emits.append(("post:deleted", {"id": deleted_post.id}, _post_rooms(deleted_post)))
     elif deleted_comment is not None:
         parent_post = db.query(Post).filter(Post.id == deleted_comment.postId).first()
         if parent_post is not None:
-            emit_realtime_sync(
-                "comment:deleted",
-                {"postId": parent_post.id, "commentId": deleted_comment.id},
-                rooms=_post_rooms(parent_post),
-            )
+            emits.append(("comment:deleted", {"postId": parent_post.id, "commentId": deleted_comment.id}, _post_rooms(parent_post)))
     elif deleted_exp is not None and was_published_exp_removed:
-        emit_realtime_sync("study:experience_deleted", {"id": deleted_exp.id}, rooms=["campus:global"])
+        emits.append(("study:experience_deleted", {"id": deleted_exp.id}, ["campus:global"]))
     elif deleted_exp_reply is not None and was_published_exp_reply_removed:
-        emit_realtime_sync(
-            "study:experience_reply_deleted",
-            {"experienceId": deleted_exp_reply.experienceId, "replyId": deleted_exp_reply.id},
-            rooms=["campus:global"],
-        )
+        emits.append(("study:experience_reply_deleted", {"experienceId": deleted_exp_reply.experienceId, "replyId": deleted_exp_reply.id}, ["campus:global"]))
+
+    pending_notifs: list[Notification] = []
     if author_notif is not None:
-        _emit_created_notifications([author_notif])
+        pending_notifs.append(author_notif)
     if slip_notifs:
-        _emit_created_notifications(slip_notifs)
+        pending_notifs.extend(slip_notifs)
+    notif_events = [
+        (
+            f"user:{n.userId}",
+            {
+                "notification": {
+                    "id": n.id,
+                    "category": n.category,
+                    "title": n.title,
+                    "body": n.body,
+                    "targetSection": n.targetSection,
+                    "read": n.read,
+                    "createdAt": n.createdAt.isoformat() if n.createdAt else datetime.now(timezone.utc).isoformat(),
+                }
+            },
+        )
+        for n in pending_notifs
+    ]
     if issued_slip is not None:
-        emit_realtime_sync(
+        emits.append((
             "moderation:enforcement_updated",
             {
                 "userId": issued_slip.userId,
                 "strikeCount": issued_slip.slipNumber,
                 "escalatedToSuperAdmin": escalated_to_super_admin,
             },
-            rooms=["role:super_admin"],
-        )
+            ["role:super_admin"],
+        ))
 
-    return {
+    response_payload = {
         "log": {
             "id": log.id,
             "contentId": log.contentId,
@@ -2032,6 +2086,19 @@ def decide_ml_moderation_log(
         "escalatedToSuperAdmin": escalated_to_super_admin,
         "slipDuplicateSkipped": slip_duplicate_skipped,
     }
+
+    # Release pooled DB connection BEFORE any external Redis/Socket.IO emission (D01).
+    db.close()
+
+    for ev_name, ev_payload, ev_rooms in emits:
+        emit_realtime_sync(ev_name, ev_payload, rooms=ev_rooms)
+    for room, payload in notif_events:
+        try:
+            emit_realtime_sync("notification:created", payload, rooms=[room])
+        except Exception:
+            pass
+
+    return response_payload
 
 
 @router.patch("/moderation/posts/{post_id}")
@@ -3776,7 +3843,7 @@ def moderate_study_experience(
         ModerationLog.adminDecision == "pending",
     ).update(
         {
-            ModerationLog.adminDecision: "approved" if new_status == ModerationStatus.PUBLISHED else "removed_strike",
+            ModerationLog.adminDecision: "approved" if new_status == ModerationStatus.PUBLISHED else "removed_no_strike",
             ModerationLog.finalLabel: 0 if new_status == ModerationStatus.PUBLISHED else 1,
             ModerationLog.reviewedBy: auth.user_id,
             ModerationLog.reviewedAt: now_mod,
@@ -3825,6 +3892,18 @@ def moderate_study_experience_reply(
     auth: AuthPayload = Depends(require_roles(*ADMIN_ROLES)),
     db: Session = Depends(get_db),
 ):
+    reply_ref = db.query(StudyExperienceReply.experienceId).filter(StudyExperienceReply.id == reply_id).first()
+    if reply_ref is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Study experience reply not found.")
+    parent_exp_id = reply_ref[0]
+
+    # A04: Consistent lock order — lock parent StudyExperience before locking the reply row.
+    parent_exp = (
+        db.query(StudyExperience)
+        .filter(StudyExperience.id == parent_exp_id)
+        .with_for_update()
+        .first()
+    )
     reply = db.query(StudyExperienceReply).filter(StudyExperienceReply.id == reply_id).with_for_update().first()
     if reply is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Study experience reply not found.")
@@ -3837,6 +3916,16 @@ def moderate_study_experience_reply(
             "unchanged": True,
         }
 
+    # A04: Validate parent existence & visibility BEFORE modifying reply, ModerationLog, or AuditLog.
+    if new_status == ModerationStatus.PUBLISHED and (
+        parent_exp is None or parent_exp.moderationStatus != ModerationStatus.PUBLISHED
+    ):
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Cannot approve reply because its parent experience is removed or unavailable.",
+        )
+
     reply.moderationStatus = new_status
     # F01: Synchronize corresponding ModerationLog rows atomically with reply transition.
     now_mod_rep = datetime.now(timezone.utc)
@@ -3846,7 +3935,7 @@ def moderate_study_experience_reply(
         ModerationLog.adminDecision == "pending",
     ).update(
         {
-            ModerationLog.adminDecision: "approved" if new_status == ModerationStatus.PUBLISHED else "removed_strike",
+            ModerationLog.adminDecision: "approved" if new_status == ModerationStatus.PUBLISHED else "removed_no_strike",
             ModerationLog.finalLabel: 0 if new_status == ModerationStatus.PUBLISHED else 1,
             ModerationLog.reviewedBy: auth.user_id,
             ModerationLog.reviewedAt: now_mod_rep,
@@ -3862,17 +3951,8 @@ def moderate_study_experience_reply(
         )
     )
     author = None if reply.isAnonymous else db.query(User).filter(User.id == reply.authorId).first()
-    parent_exp_id = reply.experienceId
     reply_id_val = reply.id
-    parent_published = (
-        db.query(StudyExperience.id)
-        .filter(
-            StudyExperience.id == parent_exp_id,
-            StudyExperience.moderationStatus == ModerationStatus.PUBLISHED,
-        )
-        .first()
-        is not None
-    )
+    parent_published = parent_exp is not None and parent_exp.moderationStatus == ModerationStatus.PUBLISHED
     db.commit()
     db.refresh(reply)
     public_payload = {

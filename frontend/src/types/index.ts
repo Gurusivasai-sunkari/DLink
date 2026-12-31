@@ -461,6 +461,8 @@ export interface OpenMicEntry {
   author?: PublicAuthor;
   likes: number;
   likedByMe?: boolean;
+  reactions?: { laugh: number; fire: number; skull: number };
+  myReaction?: '' | 'laugh' | 'fire' | 'skull';
   timestamp: string;
 }
 
@@ -478,7 +480,7 @@ export interface AppNotification {
 
 export interface ModerationReport {
   id: string;
-  targetType: 'Post' | 'Comment' | 'Message' | 'CommunityMessage' | 'Resource' | 'User';
+  targetType: 'Post' | 'Comment' | 'Message' | 'CommunityMessage' | 'Resource' | 'User' | 'StudyExperience' | 'StudyExperienceReply' | 'StudyDoubt' | 'DoubtAnswer' | 'DailyQuestionResponse' | 'DailyQuestionReply';
   targetId: string;
   targetSnippet: string;
   reason: string;

@@ -214,7 +214,8 @@ def test_flagged_post_notifies_admins_and_records_log(db_session: Session):
 
 def test_admin_approve_and_remove_strike_persist_and_track_author_history(db_session: Session):
     student, admin, _super_admin = _seed_users(db_session)
-    admin_auth = AuthPayload(user_id=admin.id, role=UserRole.ADMIN)
+    student_id, admin_id = student.id, admin.id
+    admin_auth = AuthPayload(user_id=admin_id, role=UserRole.ADMIN)
 
     # Prior rejected log for student
     prior_post = Post(
@@ -306,11 +307,11 @@ def test_admin_approve_and_remove_strike_persist_and_track_author_history(db_ses
         db=db_session,
     )
     assert res_approve["contentRemoved"] is False
-    db_session.refresh(ok_log)
-    db_session.refresh(ok_post)
+    ok_log = db_session.query(ModerationLog).filter(ModerationLog.id == "log-ok").one()
+    ok_post = db_session.query(Post).filter(Post.id == "post-ok").one()
     assert ok_log.adminDecision == "approved"
     assert ok_log.finalLabel == 0
-    assert ok_log.reviewedBy == admin.id
+    assert ok_log.reviewedBy == admin_id
     assert ok_log.reviewedAt is not None
     assert ok_post.moderationStatus == ModerationStatus.PUBLISHED
 
@@ -325,16 +326,16 @@ def test_admin_approve_and_remove_strike_persist_and_track_author_history(db_ses
             db=db_session,
         )
     assert res_remove["contentRemoved"] is True
-    db_session.refresh(bad_log)
-    db_session.refresh(bad_post)
+    bad_log = db_session.query(ModerationLog).filter(ModerationLog.id == "log-bad").one()
+    bad_post = db_session.query(Post).filter(Post.id == "post-bad").one()
     assert bad_log.adminDecision == "removed_strike"
     assert bad_log.finalLabel == 1
-    assert bad_log.reviewedBy == admin.id
+    assert bad_log.reviewedBy == admin_id
     assert bad_log.reviewedAt is not None
     assert bad_post.moderationStatus == ModerationStatus.REMOVED
 
     # Author received removal notification with snippet + Pink Slip #1 (finalized policy)
-    author_notifs = db_session.query(Notification).filter(Notification.userId == student.id).all()
+    author_notifs = db_session.query(Notification).filter(Notification.userId == student_id).all()
     assert len(author_notifs) == 2
     assert any("Pink Slip #1" in n.title for n in author_notifs)
     removal_notif = next(n for n in author_notifs if n.category == "moderation_removed")

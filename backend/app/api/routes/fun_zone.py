@@ -20,8 +20,12 @@ from app.models import (
     CampusMemeReaction,
     CreativeEntry,
     CreativeEntryLike,
+    CreativeEntryReaction,
     DailyQuestion,
+    DailyQuestionReplyReaction,
     DailyQuestionResponse,
+    DailyQuestionResponseReaction,
+    DailyQuestionResponseReply,
     ModerationStatus,
     User,
     UserRole,
@@ -62,6 +66,20 @@ def _emit_published_content(kind: str, item: dict, user_id: str) -> None:
 class QotdResponseRequest(BaseModel):
     text: str = Field(min_length=1, max_length=600)
     isAnonymous: bool = False
+
+
+class QotdReactionRequest(BaseModel):
+    type: Literal["like", "fire", "laugh"]
+
+
+class QotdReplyRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=600)
+    isAnonymous: bool = False
+    parentReplyId: str | None = Field(default=None, max_length=64)
+
+
+class ReactCreativeRequest(BaseModel):
+    type: Literal["laugh", "fire", "skull"]
 
 
 class SuggestQotdRequest(BaseModel):
@@ -234,10 +252,15 @@ def get_qotd(
     _auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    from sqlalchemy import case as _case, literal as _literal, union_all as _union_all
+    from sqlalchemy.orm import joinedload
+
     q = _ensure_default_qotd(db)
+    # P04: Use joinedload instead of selectinload to eliminate 2 extra User SELECT round trips,
+    # and combine response + reply reaction aggregations into 1 UNION ALL query (7 SQL -> 4 SQL).
     responses = (
         db.query(DailyQuestionResponse)
-        .options(selectinload(DailyQuestionResponse.author))
+        .options(joinedload(DailyQuestionResponse.author))
         .filter(
             DailyQuestionResponse.questionId == q.id,
             DailyQuestionResponse.moderationStatus == ModerationStatus.PUBLISHED,
@@ -246,6 +269,70 @@ def get_qotd(
         .limit(50)
         .all()
     )
+    resp_ids = [r.id for r in responses]
+    resp_react_counts: dict[str, dict[str, int]] = {}
+    resp_my_reaction: dict[str, str] = {}
+    replies_by_resp: dict[str, list[DailyQuestionResponseReply]] = {}
+    reply_react_counts: dict[str, dict[str, int]] = {}
+    reply_my_reaction: dict[str, str] = {}
+
+    if resp_ids:
+        reply_rows = (
+            db.query(DailyQuestionResponseReply)
+            .options(joinedload(DailyQuestionResponseReply.author))
+            .filter(
+                DailyQuestionResponseReply.responseId.in_(resp_ids),
+                DailyQuestionResponseReply.moderationStatus == ModerationStatus.PUBLISHED,
+            )
+            .order_by(DailyQuestionResponseReply.createdAt.asc())
+            .limit(500)
+            .all()
+        )
+        reply_ids = [rep.id for rep in reply_rows]
+        for rep in reply_rows:
+            replies_by_resp.setdefault(rep.responseId, []).append(rep)
+
+        resp_agg = (
+            db.query(
+                _literal("resp").label("kind"),
+                DailyQuestionResponseReaction.responseId.label("tid"),
+                DailyQuestionResponseReaction.type.label("rtype"),
+                func.count(DailyQuestionResponseReaction.id).label("cnt"),
+                func.max(_case((DailyQuestionResponseReaction.userId == _auth.user_id, 1), else_=0)).label("is_mine"),
+            )
+            .filter(DailyQuestionResponseReaction.responseId.in_(resp_ids))
+            .group_by(DailyQuestionResponseReaction.responseId, DailyQuestionResponseReaction.type)
+        )
+        if reply_ids:
+            reply_agg = (
+                db.query(
+                    _literal("reply").label("kind"),
+                    DailyQuestionReplyReaction.replyId.label("tid"),
+                    DailyQuestionReplyReaction.type.label("rtype"),
+                    func.count(DailyQuestionReplyReaction.id).label("cnt"),
+                    func.max(_case((DailyQuestionReplyReaction.userId == _auth.user_id, 1), else_=0)).label("is_mine"),
+                )
+                .filter(DailyQuestionReplyReaction.replyId.in_(reply_ids))
+                .group_by(DailyQuestionReplyReaction.replyId, DailyQuestionReplyReaction.type)
+            )
+            combined_rows = db.execute(_union_all(resp_agg.statement, reply_agg.statement)).all()
+        else:
+            combined_rows = resp_agg.all()
+
+        for kind, tid, rtype, cnt, is_mine in combined_rows:
+            if kind == "resp":
+                bucket = resp_react_counts.setdefault(tid, {"like": 0, "fire": 0, "laugh": 0})
+                if rtype in bucket:
+                    bucket[rtype] = int(cnt)
+                if is_mine:
+                    resp_my_reaction[tid] = rtype
+            else:
+                bucket = reply_react_counts.setdefault(tid, {"like": 0, "fire": 0, "laugh": 0})
+                if rtype in bucket:
+                    bucket[rtype] = int(cnt)
+                if is_mine:
+                    reply_my_reaction[tid] = rtype
+
     return {
         "question": {
             "id": q.id,
@@ -263,6 +350,26 @@ def get_qotd(
                 if r.isAnonymous
                 else (r.author.displayName if r.author else "Student"),
                 "text": r.text,
+                "reactions": resp_react_counts.get(r.id, {"like": 0, "fire": 0, "laugh": 0}),
+                "myReaction": resp_my_reaction.get(r.id, ""),
+                "replies": [
+                    {
+                        "id": rep.id,
+                        "responseId": rep.responseId,
+                        "parentReplyId": rep.parentReplyId,
+                        "isAnonymous": bool(rep.isAnonymous),
+                        "isOwn": rep.authorId == _auth.user_id,
+                        "authorLabel": "Anonymous Student"
+                        if rep.isAnonymous
+                        else (rep.author.displayName if rep.author else "Student"),
+                        "author": None if rep.isAnonymous else _public_author(rep.author),
+                        "text": rep.text,
+                        "reactions": reply_react_counts.get(rep.id, {"like": 0, "fire": 0, "laugh": 0}),
+                        "myReaction": reply_my_reaction.get(rep.id, ""),
+                        "createdAt": rep.createdAt.isoformat(),
+                    }
+                    for rep in replies_by_resp.get(r.id, [])
+                ],
                 "createdAt": r.createdAt.isoformat(),
             }
             for r in responses
@@ -350,12 +457,310 @@ def delete_qotd_response(
     question_id = resp.questionId
     db.delete(resp)
     db.commit()
+    db.close()
     emit_realtime_sync(
         "fun_zone:response_deleted",
         {"id": response_id, "questionId": question_id},
         rooms=["campus:global", "role:admin"],
     )
     return {"ok": True}
+
+
+def _toggle_qotd_response_reaction_counts(db: Session, response_id: str) -> dict[str, int]:
+    counts = {"like": 0, "fire": 0, "laugh": 0}
+    for rtype, cnt in (
+        db.query(DailyQuestionResponseReaction.type, func.count(DailyQuestionResponseReaction.id))
+        .filter(DailyQuestionResponseReaction.responseId == response_id)
+        .group_by(DailyQuestionResponseReaction.type)
+        .all()
+    ):
+        if rtype in counts:
+            counts[rtype] = int(cnt)
+    return counts
+
+
+@router.post("/qotd/responses/{response_id}/react")
+def react_qotd_response(
+    response_id: str,
+    body: QotdReactionRequest,
+    auth: AuthPayload = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    resp = (
+        db.query(DailyQuestionResponse)
+        .filter(
+            DailyQuestionResponse.id == response_id,
+            DailyQuestionResponse.moderationStatus == ModerationStatus.PUBLISHED,
+        )
+        .first()
+    )
+    if resp is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Response not found.")
+
+    existing = (
+        db.query(DailyQuestionResponseReaction)
+        .filter(
+            DailyQuestionResponseReaction.responseId == resp.id,
+            DailyQuestionResponseReaction.userId == auth.user_id,
+        )
+        .first()
+    )
+    if existing:
+        if existing.type == body.type:
+            db.delete(existing)
+            my_reaction = ""
+        else:
+            existing.type = body.type
+            my_reaction = body.type
+        db.commit()
+    else:
+        db.add(DailyQuestionResponseReaction(responseId=resp.id, userId=auth.user_id, type=body.type))
+        try:
+            db.commit()
+            my_reaction = body.type
+        except IntegrityError:
+            db.rollback()
+            existing_row = (
+                db.query(DailyQuestionResponseReaction)
+                .filter(
+                    DailyQuestionResponseReaction.responseId == resp.id,
+                    DailyQuestionResponseReaction.userId == auth.user_id,
+                )
+                .first()
+            )
+            if existing_row:
+                if existing_row.type == body.type:
+                    db.delete(existing_row)
+                    my_reaction = ""
+                else:
+                    existing_row.type = body.type
+                    my_reaction = body.type
+                db.commit()
+            else:
+                my_reaction = body.type
+
+    counts = _toggle_qotd_response_reaction_counts(db, resp.id)
+    question_id = resp.questionId
+    db.close()
+    try:
+        emit_realtime_sync(
+            "fun_zone:response_reacted",
+            {"questionId": question_id, "responseId": response_id, "reactions": counts},
+            rooms=["campus:global"],
+        )
+    except Exception:
+        logging.getLogger(__name__).warning("QOTD reaction emit unavailable")
+    return {"reactions": counts, "myReaction": my_reaction}
+
+
+@router.post("/qotd/responses/{response_id}/replies", status_code=status.HTTP_201_CREATED, dependencies=[Depends(content_write_rate_limiter)])
+def create_qotd_reply(
+    response_id: str,
+    body: QotdReplyRequest,
+    request: Request,
+    response: Response,
+    auth: AuthPayload = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    parent_resp = (
+        db.query(DailyQuestionResponse)
+        .filter(
+            DailyQuestionResponse.id == response_id,
+            DailyQuestionResponse.moderationStatus == ModerationStatus.PUBLISHED,
+        )
+        .first()
+    )
+    if parent_resp is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Response not found.")
+
+    if body.parentReplyId:
+        parent_rep = (
+            db.query(DailyQuestionResponseReply.id)
+            .filter(
+                DailyQuestionResponseReply.id == body.parentReplyId,
+                DailyQuestionResponseReply.responseId == parent_resp.id,
+                DailyQuestionResponseReply.moderationStatus == ModerationStatus.PUBLISHED,
+            )
+            .first()
+        )
+        if parent_rep is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Parent reply not found.")
+
+    cleaned_text = require_text(body.text, max_length=600)
+    decision = moderation_pipeline.evaluate(db, cleaned_text, "qotd_reply")
+    reply = DailyQuestionResponseReply(
+        responseId=parent_resp.id,
+        parentReplyId=body.parentReplyId,
+        authorId=auth.user_id,
+        isAnonymous=body.isAnonymous,
+        text=cleaned_text,
+        moderationStatus=decision.status,
+        moderationEvidence=decision.evidence,
+    )
+    db.add(reply)
+    db.commit()
+    db.refresh(reply)
+
+    author = None if reply.isAnonymous else (getattr(request.state, "current_user", None) or db.get(User, auth.user_id))
+    author_label = "Anonymous Student" if reply.isAnonymous else (author.displayName if author else "Student")
+    question_id = parent_resp.questionId
+    payload = {
+        "id": reply.id,
+        "responseId": reply.responseId,
+        "parentReplyId": reply.parentReplyId,
+        "isAnonymous": bool(reply.isAnonymous),
+        "authorLabel": author_label,
+        "author": None if reply.isAnonymous else _public_author(author),
+        "text": reply.text,
+        "reactions": {"like": 0, "fire": 0, "laugh": 0},
+        "myReaction": "",
+        "moderationStatus": reply.moderationStatus.value,
+        "createdAt": reply.createdAt.isoformat(),
+    }
+    is_published = reply.moderationStatus == ModerationStatus.PUBLISHED
+    db.close()
+
+    if is_published:
+        try:
+            emit_realtime_sync(
+                "fun_zone:reply_created",
+                {"questionId": question_id, "responseId": response_id, "reply": {**payload, "isOwn": False}},
+                rooms=["campus:global", "role:admin"],
+            )
+            emit_realtime_sync(
+                "fun_zone:reply_owned",
+                {"responseId": response_id, "replyId": payload["id"], "isOwn": True},
+                rooms=[f"user:{auth.user_id}"],
+            )
+        except Exception:
+            logging.getLogger(__name__).warning("QOTD reply emit unavailable")
+    else:
+        response.status_code = status.HTTP_202_ACCEPTED
+        try:
+            emit_realtime_sync(
+                "fun_zone:reply_pending",
+                {"questionId": question_id, "responseId": response_id, "replyId": payload["id"]},
+                rooms=["role:admin"],
+            )
+        except Exception:
+            pass
+
+    return {"reply": {**payload, "isOwn": True}, "heldForReview": decision.flagged}
+
+
+@router.post("/qotd/replies/{reply_id}/react")
+def react_qotd_reply(
+    reply_id: str,
+    body: QotdReactionRequest,
+    auth: AuthPayload = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    reply = (
+        db.query(DailyQuestionResponseReply)
+        .filter(
+            DailyQuestionResponseReply.id == reply_id,
+            DailyQuestionResponseReply.moderationStatus == ModerationStatus.PUBLISHED,
+        )
+        .first()
+    )
+    if reply is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Reply not found.")
+
+    existing = (
+        db.query(DailyQuestionReplyReaction)
+        .filter(
+            DailyQuestionReplyReaction.replyId == reply.id,
+            DailyQuestionReplyReaction.userId == auth.user_id,
+        )
+        .first()
+    )
+    if existing:
+        if existing.type == body.type:
+            db.delete(existing)
+            my_reaction = ""
+        else:
+            existing.type = body.type
+            my_reaction = body.type
+        db.commit()
+    else:
+        db.add(DailyQuestionReplyReaction(replyId=reply.id, userId=auth.user_id, type=body.type))
+        try:
+            db.commit()
+            my_reaction = body.type
+        except IntegrityError:
+            db.rollback()
+            existing_row = (
+                db.query(DailyQuestionReplyReaction)
+                .filter(
+                    DailyQuestionReplyReaction.replyId == reply.id,
+                    DailyQuestionReplyReaction.userId == auth.user_id,
+                )
+                .first()
+            )
+            if existing_row:
+                if existing_row.type == body.type:
+                    db.delete(existing_row)
+                    my_reaction = ""
+                else:
+                    existing_row.type = body.type
+                    my_reaction = body.type
+                db.commit()
+            else:
+                my_reaction = body.type
+
+    counts = {"like": 0, "fire": 0, "laugh": 0}
+    for rtype, cnt in (
+        db.query(DailyQuestionReplyReaction.type, func.count(DailyQuestionReplyReaction.id))
+        .filter(DailyQuestionReplyReaction.replyId == reply.id)
+        .group_by(DailyQuestionReplyReaction.type)
+        .all()
+    ):
+        if rtype in counts:
+            counts[rtype] = int(cnt)
+    response_id = reply.responseId
+    db.close()
+    try:
+        emit_realtime_sync(
+            "fun_zone:reply_reacted",
+            {"responseId": response_id, "replyId": reply_id, "reactions": counts},
+            rooms=["campus:global"],
+        )
+    except Exception:
+        logging.getLogger(__name__).warning("QOTD reply reaction emit unavailable")
+    return {"reactions": counts, "myReaction": my_reaction}
+
+
+@router.delete("/qotd/replies/{reply_id}")
+def delete_qotd_reply(
+    reply_id: str,
+    auth: AuthPayload = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    reply = (
+        db.query(DailyQuestionResponseReply)
+        .filter(DailyQuestionResponseReply.id == reply_id)
+        .first()
+    )
+    if reply is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Reply not found.")
+    is_staff = auth.role in (UserRole.ADMIN, UserRole.SUPER_ADMIN)
+    if reply.authorId != auth.user_id and not is_staff:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You can only delete your own reply.")
+    was_published = reply.moderationStatus == ModerationStatus.PUBLISHED
+    response_id = reply.responseId
+    db.delete(reply)
+    db.commit()
+    db.close()
+    if was_published:
+        try:
+            emit_realtime_sync(
+                "fun_zone:reply_deleted",
+                {"responseId": response_id, "replyId": reply_id},
+                rooms=["campus:global", "role:admin"],
+            )
+        except Exception:
+            pass
+    return {"ok": True, "wasPublished": was_published}
 
 
 @router.post("/qotd/suggest", status_code=status.HTTP_201_CREATED, dependencies=[Depends(content_write_rate_limiter)])
@@ -725,32 +1130,36 @@ def list_creative_entries(
     db: Session = Depends(get_db),
 ):
     from sqlalchemy import case as _case
+    from sqlalchemy.orm import joinedload
 
     rows = (
         db.query(CreativeEntry)
-        .options(selectinload(CreativeEntry.author))
+        .options(joinedload(CreativeEntry.author))
         .filter(CreativeEntry.moderationStatus == ModerationStatus.PUBLISHED)
         .order_by(CreativeEntry.createdAt.desc())
         .limit(50)
         .all()
     )
     entry_ids = [e.id for e in rows]
-    likes_count_map: dict[str, int] = {}
-    liked_by_me_set: set[str] = set()
+    reactions_by_entry: dict[str, dict[str, int]] = {}
+    my_reaction_by_entry: dict[str, str] = {}
     if entry_ids:
-        for eid, cnt, is_mine in (
+        for eid, rtype, cnt, is_mine in (
             db.query(
-                CreativeEntryLike.entryId,
-                func.count(CreativeEntryLike.id),
-                func.max(_case((CreativeEntryLike.userId == auth.user_id, 1), else_=0)),
+                CreativeEntryReaction.entryId,
+                CreativeEntryReaction.type,
+                func.count(CreativeEntryReaction.id),
+                func.max(_case((CreativeEntryReaction.userId == auth.user_id, 1), else_=0)),
             )
-            .filter(CreativeEntryLike.entryId.in_(entry_ids))
-            .group_by(CreativeEntryLike.entryId)
+            .filter(CreativeEntryReaction.entryId.in_(entry_ids))
+            .group_by(CreativeEntryReaction.entryId, CreativeEntryReaction.type)
             .all()
         ):
-            likes_count_map[eid] = int(cnt)
+            bucket = reactions_by_entry.setdefault(eid, {"laugh": 0, "fire": 0, "skull": 0})
+            if rtype in bucket:
+                bucket[rtype] = int(cnt)
             if is_mine:
-                liked_by_me_set.add(eid)
+                my_reaction_by_entry[eid] = rtype
 
     creative_att_map = load_attachments_map(db, "creative_entry", entry_ids)
     items = []
@@ -761,6 +1170,8 @@ def list_creative_entries(
         protected_image_url = protect_fun_zone_image_url(
             e.imageUrl, protected_attachments, e.authorId, bool(e.isAnonymous)
         )
+        reacts = reactions_by_entry.get(e.id, {"laugh": 0, "fire": 0, "skull": 0})
+        my_react = my_reaction_by_entry.get(e.id, "")
         items.append(
             {
                 "id": e.id,
@@ -772,8 +1183,10 @@ def list_creative_entries(
                 "attachments": protected_attachments,
                 "isAnonymous": e.isAnonymous,
                 "author": None if e.isAnonymous else _public_author(e.author),
-                "likes": likes_count_map.get(e.id, 0),
-                "likedByMe": e.id in liked_by_me_set,
+                "likes": reacts.get("laugh", 0),
+                "likedByMe": my_react == "laugh",
+                "reactions": reacts,
+                "myReaction": my_react,
                 "createdAt": e.createdAt.isoformat(),
             }
         )
@@ -848,30 +1261,91 @@ def toggle_creative_like(
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    entry = db.query(CreativeEntry).filter(CreativeEntry.id == entry_id).first()
+    res = react_creative_entry(entry_id, ReactCreativeRequest(type="laugh"), auth, db)
+    return {
+        "liked": res["myReaction"] == "laugh",
+        "likes": res["reactions"]["laugh"],
+    }
+
+
+@router.post("/creative/{entry_id}/react")
+def react_creative_entry(
+    entry_id: str,
+    body: ReactCreativeRequest,
+    auth: AuthPayload = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    entry = (
+        db.query(CreativeEntry)
+        .filter(
+            CreativeEntry.id == entry_id,
+            CreativeEntry.moderationStatus == ModerationStatus.PUBLISHED,
+        )
+        .first()
+    )
     if entry is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Creative entry not found.")
 
     existing = (
+        db.query(CreativeEntryReaction)
+        .filter(CreativeEntryReaction.entryId == entry.id, CreativeEntryReaction.userId == auth.user_id)
+        .first()
+    )
+    if existing:
+        if existing.type == body.type:
+            db.delete(existing)
+            my_reaction = ""
+        else:
+            existing.type = body.type
+            my_reaction = body.type
+    else:
+        db.add(CreativeEntryReaction(entryId=entry.id, userId=auth.user_id, type=body.type))
+        my_reaction = body.type
+
+    # Keep legacy CreativeEntryLike synchronized with the 'laugh' category (C03).
+    existing_like = (
         db.query(CreativeEntryLike)
         .filter(CreativeEntryLike.entryId == entry.id, CreativeEntryLike.userId == auth.user_id)
         .first()
     )
-    if existing:
-        db.delete(existing)
-        db.commit()
-        liked = False
-    else:
+    if my_reaction == "laugh" and existing_like is None:
         db.add(CreativeEntryLike(entryId=entry.id, userId=auth.user_id))
-        try:
-            db.commit()
-            liked = True
-        except IntegrityError:
-            db.rollback()
-            liked = True
+    elif my_reaction != "laugh" and existing_like is not None:
+        db.delete(existing_like)
 
-    total = db.query(CreativeEntryLike).filter(CreativeEntryLike.entryId == entry.id).count()
-    return {"liked": liked, "likes": total}
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        existing_row = (
+            db.query(CreativeEntryReaction)
+            .filter(CreativeEntryReaction.entryId == entry.id, CreativeEntryReaction.userId == auth.user_id)
+            .first()
+        )
+        if existing_row:
+            my_reaction = existing_row.type
+        else:
+            my_reaction = ""
+
+    counts = {"laugh": 0, "fire": 0, "skull": 0}
+    for rtype, cnt in (
+        db.query(CreativeEntryReaction.type, func.count(CreativeEntryReaction.id))
+        .filter(CreativeEntryReaction.entryId == entry.id)
+        .group_by(CreativeEntryReaction.type)
+        .all()
+    ):
+        if rtype in counts:
+            counts[rtype] = int(cnt)
+    db.close()
+    try:
+        emit_realtime_sync(
+            "fun_zone:creative_reacted",
+            {"entryId": entry_id, "reactions": counts},
+            rooms=["campus:global"],
+        )
+    except Exception:
+        logging.getLogger(__name__).warning("Creative reaction emit unavailable")
+    return {"reactions": counts, "myReaction": my_reaction}
 
 
 @router.get("/{kind}/{item_id}/media/{media_id}/access")

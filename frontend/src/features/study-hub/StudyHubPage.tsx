@@ -7,8 +7,10 @@ import { createMutationLocks, clearSubmittedDraft } from '../../services/mutatio
 import {
   applyExperienceReplyDelta,
   captureLikeRollbackTarget,
+  createExperienceLikeSequencer,
   mergeExperienceReply,
-  reconcileExperiencesWithVisibility,
+  mergeExperienceReplyList,
+  reconcileVisibleExperiencesScoped,
 } from '../../services/studyReconciliation';
 import React, { startTransition, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, LayoutGroup, motion, useReducedMotion } from 'framer-motion';
@@ -306,14 +308,19 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
   const [expRepliesTotal, setExpRepliesTotal] = useState(0);
   const [expReplyInput, setExpReplyInput] = useState('');
   const [expReplyAnon, setExpReplyAnon] = useState(user.defaultAnonymous);
-  const [expReplyPosting, setExpReplyPosting] = useState(false);
+  // B01: Track posting ownership per Experience ID so switching A->B never locks B's composer.
+  const [expReplyPostingById, setExpReplyPostingById] = useState<Record<string, boolean>>({});
+  const expReplyPosting = Boolean(selectedExp && expReplyPostingById[selectedExp.id]);
   const [expReplyNotice, setExpReplyNotice] = useState<string | null>(null);
   const [expandedReplyContent, setExpandedReplyContent] = useState<Record<string, boolean>>({});
   const expReqSeqRef = useRef(0);
   const expLoadMoreLockRef = useRef(false);
-  const expLikeSeqRef = useRef<Map<string, number>>(new Map());
+  // B04: Monotonic non-reusable like sequencer + per-experience serialization chain.
+  const expLikeSequencerRef = useRef(createExperienceLikeSequencer());
+  const expLikeChainRef = useRef<Map<string, Promise<void>>>(new Map());
   const expOwnedIdsRef = useRef<Set<string>>(new Set());
   const expScrollPosRef = useRef<number>(0);
+  const expRefreshSeqRef = useRef(0);
   // F03/F07: Track detail selection ownership and seen/deleted reply IDs to avoid
   // double-counting and stale cross-experience updates.
   const selectedExpRef = useRef<StudyExperience | null>(null);
@@ -416,7 +423,9 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
     if (viewerIdRef.current !== user.id) {
       viewerIdRef.current = user.id;
       expOwnedIdsRef.current.clear();
-      expLikeSeqRef.current.clear();
+      expLikeSequencerRef.current.clearAll();
+      expLikeChainRef.current.clear();
+      setExpReplyPostingById({});
       setServerExperiences(hasRealBackend ? null : []);
       setSelectedExp(null);
       setExpReplies([]);
@@ -449,13 +458,13 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
           const merged = incoming.map((item) => {
             const cur = prev.find((p) => p.id === item.id);
             if (!cur) return item;
-            const pendingLikeSeq = expLikeSeqRef.current.get(item.id) ?? 0;
+            const pendingLike = expLikeSequencerRef.current.hasPending(item.id);
             return {
               ...item,
               isOwn: Boolean(item.isOwn || cur.isOwn),
               authorId: item.isOwn || cur.isOwn ? user.id : undefined,
-              likes: pendingLikeSeq > 0 ? cur.likes : item.likes,
-              likedByMe: pendingLikeSeq > 0 ? cur.likedByMe : item.likedByMe,
+              likes: pendingLike ? cur.likes : item.likes,
+              likedByMe: pendingLike ? cur.likedByMe : item.likedByMe,
             };
           });
           // Only preserve local items that match current filter/search when initial head fetch.
@@ -488,35 +497,77 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
     const onRefresh = (ev: Event) => {
       const data = (ev as CustomEvent<any>).detail;
       if (!Array.isArray(data?.experiences)) return;
+      const myRefreshSeq = ++expRefreshSeqRef.current;
+      const myFilterKey = `${expFilter}:${debouncedExpSearch}:${user.id}`;
       const incoming = data.experiences.map(mapServerExperience);
       const currentSnap = serverExperiencesRef.current ?? [];
       const headIds = new Set(incoming.map((x: StudyExperience) => x.id));
       const deepIds = currentSnap.filter((x) => !headIds.has(x.id)).map((x) => x.id);
+      const openIdAtStart = selectedExpRef.current?.id;
+      const idsToCheck =
+        openIdAtStart && !headIds.has(openIdAtStart) && !deepIds.includes(openIdAtStart)
+          ? [...deepIds, openIdAtStart]
+          : deepIds;
 
-      const applyMerge = (visibleDeepIds: Set<string> | null, replyCounts?: Record<string, number>) => {
-        setServerExperiences((prev) =>
-          reconcileExperiencesWithVisibility(prev ?? [], incoming, visibleDeepIds, replyCounts, user.id),
-        );
+      const applyMerge = (
+        checkedIds: Set<string>,
+        confirmedRemovedIds: Set<string>,
+        replyCounts?: Record<string, number>,
+      ) => {
+        if (myRefreshSeq !== expRefreshSeqRef.current) return;
+        if (myFilterKey !== `${expFilter}:${debouncedExpSearch}:${user.id}`) return;
+        setServerExperiences((prev) => {
+          const base = prev ?? [];
+          const byId = new Map(base.map((x) => [x.id, x]));
+          const mergedHead = incoming.map((item: StudyExperience) => {
+            const cur = byId.get(item.id);
+            if (!cur) return item;
+            const isOwn = Boolean(item.isOwn || cur.isOwn);
+            return {
+              ...item,
+              isOwn,
+              authorId: isOwn ? user.id : undefined,
+              replyCount:
+                replyCounts && typeof replyCounts[item.id] === 'number'
+                  ? Math.max(0, replyCounts[item.id])
+                  : item.replyCount,
+            };
+          });
+          // B02: Only remove IDs explicitly checked AND confirmed removed. Never drop unchecked new arrivals or failed-batch IDs.
+          const mergedHeadIds = new Set(mergedHead.map((x: StudyExperience) => x.id));
+          const retainedDeep = reconcileVisibleExperiencesScoped(
+            base.filter((x) => !mergedHeadIds.has(x.id)),
+            checkedIds,
+            confirmedRemovedIds,
+            replyCounts,
+          );
+          return [...mergedHead, ...retainedDeep];
+        });
         const openId = selectedExpRef.current?.id;
-        if (openId && !headIds.has(openId) && visibleDeepIds !== null && !visibleDeepIds.has(openId)) {
+        if (openId && checkedIds.has(openId) && confirmedRemovedIds.has(openId)) {
           setSelectedExp(null);
           setExpReplies([]);
           setExpNotice('This experience is no longer available.');
         }
       };
 
-      if (deepIds.length === 0) {
-        applyMerge(new Set(), undefined);
+      if (idsToCheck.length === 0) {
+        applyMerge(new Set(), new Set(), undefined);
         return;
       }
-      // Batched authoritative visibility check for previously loaded deep pages (F02).
+      // Batched authoritative visibility check for previously loaded deep pages (F02 / B02).
       apiClient
-        .checkExperienceVisibility(deepIds)
+        .checkExperienceVisibility(idsToCheck)
         .then((vis) => {
-          applyMerge(new Set(vis.visibleIds || []), vis.replyCounts);
+          applyMerge(
+            new Set(vis.checkedIds || []),
+            new Set(vis.removedIds || []),
+            vis.replyCounts,
+          );
         })
         .catch(() => {
-          applyMerge(null, undefined);
+          // Failed check must never be treated as deletion.
+          applyMerge(new Set(), new Set(), undefined);
         });
     };
     window.addEventListener('dlink:study-experiences-refresh', onRefresh);
@@ -585,7 +636,8 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
             setExpRepliesTotal((t) => t + 1);
           }
         }
-        // F04: Merge ownership into existing reply without losing isOwn=true.
+        // F04 / B03: Ignore already-deleted replies so delayed creates cannot resurrect them.
+        if (deletedReplyIdsRef.current.has(mapped.id)) return;
         if (selectedExpRef.current?.id === ev.experienceId) {
           setExpReplies((prev) => mergeExperienceReply(prev, mapped).replies);
         }
@@ -715,10 +767,11 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
         if (ac.signal.aborted || seq !== detailReqSeqRef.current || selectedExpRef.current?.id !== targetId) return;
         const mapped = (res.replies || []).map(mapServerReply);
         for (const r of mapped) recordBounded(seenReplyIdsRef.current, r.id);
-        setExpReplies(mapped);
+        // B05: Merge with any newer realtime replies already received while the GET was in flight.
+        setExpReplies((prev) => mergeExperienceReplyList(prev, mapped, deletedReplyIdsRef.current));
         setExpRepliesHasMore(Boolean(res.hasMore));
         setExpRepliesCursor(res.nextCursor ?? null);
-        setExpRepliesTotal(Number(res.totalCount ?? mapped.length));
+        setExpRepliesTotal((prevTotal) => Math.max(Number(res.totalCount ?? mapped.length), prevTotal));
       })
       .catch(() => {
         if (ac.signal.aborted || seq !== detailReqSeqRef.current || selectedExpRef.current?.id !== targetId) return;
@@ -770,10 +823,11 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
 
   const handleSubmitExpReply = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedExp || !expReplyInput.trim() || expReplyPosting) return;
+    if (!selectedExp || !expReplyInput.trim()) return;
+    const targetId = selectedExp.id;
+    if (expReplyPostingById[targetId]) return;
     const seq = detailReqSeqRef.current;
     const text = expReplyInput.trim();
-    const targetId = selectedExp.id;
     if (!hasRealBackend) {
       const localReply: StudyExperienceReply = {
         id: crypto.randomUUID(),
@@ -788,7 +842,7 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
       setExpReplyInput('');
       return;
     }
-    setExpReplyPosting(true);
+    setExpReplyPostingById((prev) => ({ ...prev, [targetId]: true }));
     setExpReplyNotice(null);
     try {
       const res = await apiClient.createExperienceReply(targetId, {
@@ -805,20 +859,21 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
       }
       if (res.reply) {
         const mapped = mapServerReply({ ...res.reply, isOwn: true });
-        // F03: Increment replyCount only if Socket.IO event hasn't already counted this reply ID.
-        if (!seenReplyIdsRef.current.has(mapped.id)) {
-          recordBounded(seenReplyIdsRef.current, mapped.id);
-          setServerExperiences((prev) => applyExperienceReplyDelta(prev, targetId, 1));
-          if (stillSameDetail) setExpRepliesTotal((t) => t + 1);
-          setSelectedExp((cur) =>
-            cur && cur.id === targetId
-              ? { ...cur, replyCount: Math.max(0, (cur.replyCount ?? 0) + 1) }
-              : cur,
-          );
-        }
-        if (stillSameDetail) {
-          // F04: Always merge authoritative isOwn=true even if Socket event arrived first.
-          setExpReplies((prev) => mergeExperienceReply(prev, mapped).replies);
+        // B03: Never resurrect a reply that was deleted before the delayed HTTP response arrived.
+        if (!deletedReplyIdsRef.current.has(mapped.id)) {
+          if (!seenReplyIdsRef.current.has(mapped.id)) {
+            recordBounded(seenReplyIdsRef.current, mapped.id);
+            setServerExperiences((prev) => applyExperienceReplyDelta(prev, targetId, 1));
+            if (stillSameDetail) setExpRepliesTotal((t) => t + 1);
+            setSelectedExp((cur) =>
+              cur && cur.id === targetId
+                ? { ...cur, replyCount: Math.max(0, (cur.replyCount ?? 0) + 1) }
+                : cur,
+            );
+          }
+          if (stillSameDetail) {
+            setExpReplies((prev) => mergeExperienceReply(prev, mapped).replies);
+          }
         }
       }
       if (stillSameDetail) setExpReplyInput((cur) => (cur.trim() === text ? '' : cur));
@@ -827,7 +882,13 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
         setExpReplyNotice(err?.message || 'Unable to post reply right now.');
       }
     } finally {
-      if (seq === detailReqSeqRef.current) setExpReplyPosting(false);
+      // B01: Always clear posting state ONLY for this specific experience ID.
+      setExpReplyPostingById((prev) => {
+        if (!prev[targetId]) return prev;
+        const next = { ...prev };
+        delete next[targetId];
+        return next;
+      });
     }
   };
 
@@ -840,13 +901,22 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
       return;
     }
     try {
-      await apiClient.deleteExperienceReply(targetId, replyId);
+      const delRes = await apiClient.deleteExperienceReply(targetId, replyId);
+      const wasPublished = delRes?.wasPublished !== false;
       if (!deletedReplyIdsRef.current.has(replyId)) {
         recordBounded(deletedReplyIdsRef.current, replyId);
         seenReplyIdsRef.current.delete(replyId);
-        setServerExperiences((prev) => applyExperienceReplyDelta(prev, targetId, -1));
-        if (seq === detailReqSeqRef.current && selectedExpRef.current?.id === targetId) {
-          setExpRepliesTotal((t) => Math.max(0, t - 1));
+        if (wasPublished) {
+          setServerExperiences((prev) => applyExperienceReplyDelta(prev, targetId, -1));
+          // B03: Keep selectedExp.replyCount synchronized on HTTP-first deletion.
+          setSelectedExp((cur) =>
+            cur && cur.id === targetId
+              ? { ...cur, replyCount: Math.max(0, (cur.replyCount ?? 0) - 1) }
+              : cur,
+          );
+          if (seq === detailReqSeqRef.current && selectedExpRef.current?.id === targetId) {
+            setExpRepliesTotal((t) => Math.max(0, t - 1));
+          }
         }
       }
       if (seq === detailReqSeqRef.current && selectedExpRef.current?.id === targetId) {
@@ -1033,25 +1103,26 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
 
   const handleToggleExpLike = (expId: string) => {
     if (hasRealBackend) {
-      // F08: Capture prior authoritative state BEFORE calling setState (works for deep links outside list).
+      // F08 / B04: Capture prior authoritative state BEFORE optimistic update, assign a monotonic
+      // non-reusable token, and serialize per-experience toggles so rapid taps hit the DB in order.
       const prior = captureLikeRollbackTarget(expId, serverExperiencesRef.current, selectedExpRef.current);
       if (!prior) return;
       const prevItemLikes = prior.likes;
       const prevItemLiked = prior.likedByMe;
-      const prevSeq = expLikeSeqRef.current.get(expId) ?? 0;
-      const mySeq = prevSeq + 1;
-      expLikeSeqRef.current.set(expId, mySeq);
+      const myToken = expLikeSequencerRef.current.next(expId);
       const nextLiked = !prevItemLiked;
       const nextLikes = prevItemLiked ? Math.max(0, prevItemLikes - 1) : prevItemLikes + 1;
       setServerExperiences((prev) =>
         prev ? prev.map((e) => (e.id === expId ? { ...e, likedByMe: nextLiked, likes: nextLikes } : e)) : prev,
       );
       setSelectedExp((cur) => (cur && cur.id === expId ? { ...cur, likedByMe: nextLiked, likes: nextLikes } : cur));
-      apiClient
-        .toggleExperienceLike(expId)
+
+      const prevChain = expLikeChainRef.current.get(expId) ?? Promise.resolve();
+      const nextChain = prevChain
+        .then(() => apiClient.toggleExperienceLike(expId))
         .then((res) => {
-          if (expLikeSeqRef.current.get(expId) !== mySeq) return;
-          expLikeSeqRef.current.delete(expId);
+          expLikeSequencerRef.current.settle(expId);
+          if (!expLikeSequencerRef.current.isLatest(expId, myToken)) return;
           const safeLikes = Math.max(0, Number(res.likes || 0));
           setServerExperiences((prev) =>
             prev ? prev.map((e) => (e.id === expId ? { ...e, likedByMe: res.liked, likes: safeLikes } : e)) : prev,
@@ -1059,8 +1130,8 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
           setSelectedExp((cur) => (cur && cur.id === expId ? { ...cur, likedByMe: res.liked, likes: safeLikes } : cur));
         })
         .catch(() => {
-          if (expLikeSeqRef.current.get(expId) !== mySeq) return;
-          expLikeSeqRef.current.delete(expId);
+          expLikeSequencerRef.current.settle(expId);
+          if (!expLikeSequencerRef.current.isLatest(expId, myToken)) return;
           setServerExperiences((prev) =>
             prev ? prev.map((e) => (e.id === expId ? { ...e, likedByMe: prevItemLiked, likes: prevItemLikes } : e)) : prev,
           );
@@ -1068,6 +1139,7 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
             cur && cur.id === expId ? { ...cur, likedByMe: prevItemLiked, likes: prevItemLikes } : cur,
           );
         });
+      expLikeChainRef.current.set(expId, nextChain.catch(() => {}));
       return;
     }
     setExperiences((prev) =>

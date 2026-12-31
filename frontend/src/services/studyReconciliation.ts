@@ -94,3 +94,107 @@ export function captureLikeRollbackTarget(
   }
   return null;
 }
+
+/**
+ * B02: Split deduplicated visibility IDs into bounded 250-ID chunks.
+ */
+export function chunkVisibilityIds(ids: string[], batchSize = 250): string[][] {
+  const unique = Array.from(new Set(ids.map((x) => x.trim()).filter(Boolean)));
+  const out: string[][] = [];
+  for (let i = 0; i < unique.length; i += batchSize) {
+    out.push(unique.slice(i, i + batchSize));
+  }
+  return out;
+}
+
+/**
+ * B02: Remove ONLY IDs that were explicitly checked AND confirmed unavailable.
+ * Unchecked items (new realtime arrivals, deep-page items, or items in a failed batch)
+ * and the currently selected item if outside the checked set are ALWAYS preserved.
+ */
+export function reconcileVisibleExperiencesScoped(
+  current: StudyExperience[],
+  checkedIds: Set<string>,
+  confirmedRemovedIds: Set<string>,
+  replyCounts?: Record<string, number>,
+): StudyExperience[] {
+  return current
+    .filter((item) => {
+      if (!checkedIds.has(item.id)) return true;
+      return !confirmedRemovedIds.has(item.id);
+    })
+    .map((item) => {
+      if (replyCounts && typeof replyCounts[item.id] === 'number') {
+        const nextCount = Math.max(0, replyCounts[item.id]);
+        if (nextCount !== item.replyCount) {
+          return { ...item, replyCount: nextCount };
+        }
+      }
+      return item;
+    });
+}
+
+/**
+ * B04: Monotonic non-reusable per-experience request token tracker.
+ * Deleting finished entries never resets the global counter, preventing sequence reuse.
+ */
+export function createExperienceLikeSequencer() {
+  let globalCounter = 0;
+  const latestTokenByExp = new Map<string, number>();
+  const pendingCountByExp = new Map<string, number>();
+  return {
+    next(expId: string): number {
+      globalCounter += 1;
+      latestTokenByExp.set(expId, globalCounter);
+      pendingCountByExp.set(expId, (pendingCountByExp.get(expId) ?? 0) + 1);
+      return globalCounter;
+    },
+    settle(expId: string): void {
+      const nextCount = (pendingCountByExp.get(expId) ?? 1) - 1;
+      if (nextCount <= 0) pendingCountByExp.delete(expId);
+      else pendingCountByExp.set(expId, nextCount);
+    },
+    hasPending(expId: string): boolean {
+      return (pendingCountByExp.get(expId) ?? 0) > 0;
+    },
+    isLatest(expId: string, token: number): boolean {
+      return latestTokenByExp.get(expId) === token;
+    },
+    clearAll(): void {
+      latestTokenByExp.clear();
+      pendingCountByExp.clear();
+    },
+  };
+}
+
+/**
+ * B05: Merge a delayed reply GET payload with newer realtime replies already in state,
+ * preserving authoritative ownership and never resurrecting deleted replies.
+ */
+export function mergeExperienceReplyList(
+  current: StudyExperienceReply[],
+  incoming: StudyExperienceReply[],
+  deletedIds: Set<string>,
+): StudyExperienceReply[] {
+  const byId = new Map<string, StudyExperienceReply>();
+  const ordered: StudyExperienceReply[] = [];
+  for (const r of incoming) {
+    if (deletedIds.has(r.id)) continue;
+    const existing = current.find((x) => x.id === r.id);
+    const merged = existing
+      ? {
+          ...existing,
+          ...r,
+          isOwn: Boolean(existing.isOwn || r.isOwn),
+          author: r.isAnonymous ? undefined : (r.author ?? existing.author),
+        }
+      : r;
+    byId.set(r.id, merged);
+    ordered.push(merged);
+  }
+  for (const cur of current) {
+    if (deletedIds.has(cur.id) || byId.has(cur.id)) continue;
+    ordered.push(cur);
+  }
+  return ordered;
+}

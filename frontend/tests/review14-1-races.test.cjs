@@ -19,10 +19,19 @@ function loadRealModule(relPath) {
     fileName: fullPath,
   }).outputText;
   const mod = { exports: {} };
+  const dir = path.dirname(fullPath);
   const fn = vm.runInNewContext(`(function(exports, require, module) {\n${transpiled}\n})`, {
     console, Date, Math, Number, String, Boolean, Array, Object, Map, Set, JSON, Error, RegExp,
   });
-  fn(mod.exports, () => { throw new Error('Unexpected require'); }, mod);
+  fn(mod.exports, (spec) => {
+    if (spec.startsWith('.')) {
+      const candidate = path.resolve(dir, spec + (spec.endsWith('.ts') ? '' : '.ts'));
+      if (fs.existsSync(candidate)) {
+        return loadRealModule(path.relative(ROOT, candidate));
+      }
+    }
+    throw new Error('Unexpected require: ' + spec);
+  }, mod);
   return mod.exports;
 }
 

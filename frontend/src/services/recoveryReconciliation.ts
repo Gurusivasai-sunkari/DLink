@@ -1,7 +1,8 @@
 /**
- * Shared production reconciliation helpers for Fun Zone Battles & Admin Report Queue (REVIEW-15.1 V03).
+ * Shared production reconciliation helpers for Fun Zone Battles, QOTD & Admin Report Queue (REVIEW-15.1 / REVIEW-16).
  * Both production components and permanent regression tests import and execute these exact functions.
  */
+import { isActiveReportFilter, isTerminalReportStatus } from './reportQueue';
 
 export interface ReconcilableBattle {
   id: string;
@@ -60,19 +61,84 @@ export function reconcileAdminReportsList<T extends ReconcilableReport>(
   statusFilter: string | undefined,
 ): T[] {
   const filterUpper = String(statusFilter || '').toUpperCase();
+  const isActiveView = isActiveReportFilter(filterUpper);
   return incoming
     .filter((r) => {
       const known = resolvedMap.get(r.id);
-      if (known && known !== 'Pending' && r.status === 'Pending' && filterUpper === 'PENDING') {
+      if (known && isTerminalReportStatus(known) && !isTerminalReportStatus(r.status) && isActiveView) {
         return false;
       }
       return true;
     })
     .map((r) => {
       const known = resolvedMap.get(r.id);
-      if (known && known !== 'Pending' && r.status === 'Pending') {
+      if (known && isTerminalReportStatus(known) && !isTerminalReportStatus(r.status)) {
         return { ...r, status: known };
       }
       return r;
     });
+}
+
+export interface ReconcilableQotdAnswer {
+  id: string;
+  authorLabel: string;
+  isAnonymous: boolean;
+  isOwn?: boolean;
+  text: string;
+  timestamp: string;
+  reactions: { like: number; fire: number; laugh: number };
+  myReaction?: '' | 'like' | 'fire' | 'laugh';
+  replies?: Array<{ id: string; [key: string]: any }>;
+}
+
+export function reconcileQotdRecovery<T extends ReconcilableQotdAnswer>(
+  prev: T[],
+  incomingRaw: any[],
+  sameQuestion: boolean,
+  requestedAt: number,
+  answerUpdatedAtMap: Map<string, number>,
+  deletedAnswerAtMap: Map<string, number>,
+): T[] {
+  const prevById = new Map(prev.map((x) => [x.id, x]));
+  const incoming: T[] = [];
+  for (const r of incomingRaw) {
+    const delAt = deletedAnswerAtMap.get(r.id);
+    // C02: Never resurrect an answer deleted after this recovery request started.
+    if (delAt !== undefined && requestedAt <= delAt) {
+      continue;
+    }
+    const existing = sameQuestion ? prevById.get(r.id) : undefined;
+    const localUpdatedAt = answerUpdatedAtMap.get(r.id) ?? 0;
+    if (existing && requestedAt < localUpdatedAt) {
+      incoming.push(existing);
+      continue;
+    }
+    incoming.push({
+      ...(existing ?? {}),
+      id: r.id,
+      authorLabel: r.authorLabel,
+      isAnonymous: Boolean(r.isAnonymous),
+      isOwn: Boolean(r.isOwn || existing?.isOwn),
+      text: r.text,
+      timestamp: existing?.timestamp || 'Today',
+      reactions: r.reactions ?? existing?.reactions ?? { like: 0, fire: 0, laugh: 0 },
+      myReaction: (r.myReaction ?? existing?.myReaction ?? '') as '' | 'like' | 'fire' | 'laugh',
+      replies: Array.isArray(r.replies) ? r.replies : (existing?.replies ?? []),
+    } as T);
+  }
+  if (sameQuestion) {
+    const seen = new Set(incoming.map((x) => x.id));
+    for (const item of prev) {
+      if (seen.has(item.id)) continue;
+      // C02: Only retain missing local items created/updated AFTER this GET started.
+      // Historical items missing from an authoritative response were deleted offline.
+      const localUpdatedAt = answerUpdatedAtMap.get(item.id) ?? 0;
+      const delAt = deletedAnswerAtMap.get(item.id);
+      if (delAt !== undefined && delAt >= localUpdatedAt) continue;
+      if (localUpdatedAt > requestedAt) {
+        incoming.unshift(item);
+      }
+    }
+  }
+  return incoming;
 }

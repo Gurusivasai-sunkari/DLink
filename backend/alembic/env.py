@@ -1,3 +1,4 @@
+import os
 from logging.config import fileConfig
 
 from alembic import context
@@ -5,6 +6,7 @@ from sqlalchemy import engine_from_config, pool, text
 
 from app.core.config import get_settings
 from app.database.session import Base, build_postgres_connect_args, normalize_postgres_url
+from app.database.target_guard import validate_local_target
 import app.models  # noqa: F401 - register all SQLAlchemy models
 
 config = context.config
@@ -16,6 +18,13 @@ target_metadata = Base.metadata
 
 def get_migration_url() -> str:
     settings = get_settings()
+    if os.environ.get("DLINK_REQUIRE_LOCAL_DB", "").strip() == "1":
+        expected_db = os.environ.get("DLINK_EXPECTED_LOCAL_DB", "").strip()
+        validate_local_target(
+            database_url=settings.database_url,
+            direct_url=settings.direct_url,
+            expected_database=expected_db,
+        )
     url = settings.direct_url.strip() or settings.database_url.strip()
     if not url:
         raise RuntimeError("DIRECT_URL or DATABASE_URL must be set to run Alembic migrations.")

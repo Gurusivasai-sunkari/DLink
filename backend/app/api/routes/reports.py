@@ -10,7 +10,11 @@ from app.middleware.rate_limit import report_rate_limiter
 from app.models import (
     AuditLog,
     Comment,
+    Community,
+    CommunityMember,
     CommunityMessage,
+    DailyQuestionResponse,
+    DailyQuestionResponseReply,
     DoubtAnswer,
     ModerationStatus,
     Post,
@@ -20,6 +24,7 @@ from app.models import (
     StudyExperienceReply,
     StudyNote,
     User,
+    UserRole,
 )
 from app.security.jwt import AuthPayload
 from app.security.rbac import get_current_user
@@ -40,6 +45,8 @@ class CreateUnifiedReportRequest(BaseModel):
         "StudyExperienceReply",
         "StudyDoubt",
         "DoubtAnswer",
+        "DailyQuestionResponse",
+        "DailyQuestionReply",
     ]
     targetId: str = Field(min_length=1, max_length=64)
     reason: str = Field(min_length=3, max_length=600)
@@ -72,8 +79,21 @@ def create_report(
         reported_user_id = target.authorId
     elif body.targetType == "CommunityMessage":
         target = db.query(CommunityMessage).filter(CommunityMessage.id == body.targetId).first()
-        if target is None:
+        if target is None or target.moderationStatus == ModerationStatus.REMOVED:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Message not found.")
+        comm = db.query(Community.visibility).filter(Community.id == target.communityId).first()
+        if comm is not None and str(comm[0]).upper() == "PRIVATE" and auth.role not in (UserRole.ADMIN, UserRole.SUPER_ADMIN):
+            member = (
+                db.query(CommunityMember.id)
+                .filter(
+                    CommunityMember.communityId == target.communityId,
+                    CommunityMember.userId == auth.user_id,
+                    CommunityMember.status == "JOINED",
+                )
+                .first()
+            )
+            if member is None:
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not a member of this community.")
         snippet = clean_text(target.text or "", max_length=160)
         community_id = target.communityId
         reported_user_id = target.authorId
@@ -128,6 +148,34 @@ def create_report(
         if target is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Doubt answer not found.")
         snippet = clean_text(target.content or "", max_length=160)
+        reported_user_id = target.authorId
+    elif body.targetType == "DailyQuestionResponse":
+        target = (
+            db.query(DailyQuestionResponse)
+            .filter(
+                DailyQuestionResponse.id == body.targetId,
+                DailyQuestionResponse.moderationStatus == ModerationStatus.PUBLISHED,
+            )
+            .first()
+        )
+        if target is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Daily Pulse response not found.")
+        snippet = clean_text(target.text or "", max_length=160)
+        reported_user_id = target.authorId
+    elif body.targetType == "DailyQuestionReply":
+        target = (
+            db.query(DailyQuestionResponseReply)
+            .join(DailyQuestionResponse, DailyQuestionResponseReply.responseId == DailyQuestionResponse.id)
+            .filter(
+                DailyQuestionResponseReply.id == body.targetId,
+                DailyQuestionResponseReply.moderationStatus == ModerationStatus.PUBLISHED,
+                DailyQuestionResponse.moderationStatus == ModerationStatus.PUBLISHED,
+            )
+            .first()
+        )
+        if target is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Daily Pulse reply not found.")
+        snippet = clean_text(target.text or "", max_length=160)
         reported_user_id = target.authorId
 
     if reported_user_id == auth.user_id:
@@ -198,6 +246,8 @@ def create_report(
         "id": report.id,
         "targetType": report.targetType,
         "targetId": report.targetId,
+        "targetSnippet": report.snippet,
+        "reason": report.reason,
         "status": report.status.value,
         "severity": report.severity,
         "createdAt": report.createdAt.isoformat(),
