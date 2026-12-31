@@ -19,6 +19,7 @@ export interface ReconnectRecoveryPlan {
   activeChat: boolean;
   funZone: boolean;
   studyHub: boolean;
+  studyExperiences: boolean;
   saved: boolean;
   savedNotes: boolean;
   adminReports: boolean;
@@ -56,6 +57,7 @@ export function planReconnectRecovery(input: ReconnectRecoveryInput): ReconnectR
       activeChat: false,
       funZone: false,
       studyHub: false,
+      studyExperiences: false,
       saved: false,
       savedNotes: false,
       adminReports: false,
@@ -75,6 +77,7 @@ export function planReconnectRecovery(input: ReconnectRecoveryInput): ReconnectR
       activeChat: false,
       funZone: false,
       studyHub: false,
+      studyExperiences: false,
       saved: false,
       savedNotes: false,
       adminReports: true,
@@ -91,6 +94,7 @@ export function planReconnectRecovery(input: ReconnectRecoveryInput): ReconnectR
       activeChat: false,
       funZone: false,
       studyHub: false,
+      studyExperiences: false,
       saved: false,
       savedNotes: false,
       adminReports: true,
@@ -106,6 +110,7 @@ export function planReconnectRecovery(input: ReconnectRecoveryInput): ReconnectR
       activeChat: false,
       funZone: false,
       studyHub: false,
+      studyExperiences: false,
       saved: false,
       savedNotes: false,
       adminReports: false,
@@ -121,6 +126,7 @@ export function planReconnectRecovery(input: ReconnectRecoveryInput): ReconnectR
       activeChat: Boolean(input.activeChatId),
       funZone: false,
       studyHub: false,
+      studyExperiences: false,
       saved: false,
       savedNotes: false,
       adminReports: false,
@@ -130,15 +136,18 @@ export function planReconnectRecovery(input: ReconnectRecoveryInput): ReconnectR
 
   if (section === 'study-hub') {
     const sub = input.studySubTab?.toLowerCase();
+    const isExp = sub === 'experiences';
+    const isDoubts = sub === 'doubts';
     return {
       notifications: true,
       communities: false,
       feedHead: false,
       activeChat: false,
       funZone: false,
-      studyHub: sub === 'experiences' ? false : input.studyHubLoaded,
+      studyHub: isExp ? false : input.studyHubLoaded,
+      studyExperiences: isDoubts ? false : true,
       saved: false,
-      savedNotes: sub === 'doubts' || sub === 'experiences' ? false : Boolean(input.notesLoaded),
+      savedNotes: isDoubts || isExp ? false : Boolean(input.notesLoaded),
       adminReports: false,
       deferred: false,
     };
@@ -153,6 +162,7 @@ export function planReconnectRecovery(input: ReconnectRecoveryInput): ReconnectR
       activeChat: false,
       funZone: false,
       studyHub: false,
+      studyExperiences: false,
       saved: sub !== 'notes',
       savedNotes: sub === 'posts' ? false : Boolean(input.notesLoaded),
       adminReports: false,
@@ -168,6 +178,7 @@ export function planReconnectRecovery(input: ReconnectRecoveryInput): ReconnectR
       activeChat: false,
       funZone: input.funZoneLoaded,
       studyHub: false,
+      studyExperiences: false,
       saved: false,
       savedNotes: false,
       adminReports: false,
@@ -183,6 +194,7 @@ export function planReconnectRecovery(input: ReconnectRecoveryInput): ReconnectR
       activeChat: false,
       funZone: false,
       studyHub: false,
+      studyExperiences: false,
       saved: true,
       savedNotes: false,
       adminReports: false,
@@ -199,6 +211,7 @@ export function planReconnectRecovery(input: ReconnectRecoveryInput): ReconnectR
     activeChat: false,
     funZone: false,
     studyHub: false,
+    studyExperiences: false,
     saved: false,
     savedNotes: false,
     adminReports: false,

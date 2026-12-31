@@ -340,6 +340,16 @@ export type StudyExperienceCategory =
   | 'Placements'
   | 'Certifications';
 
+export interface StudyExperienceReply {
+  id: string;
+  experienceId: string;
+  content: string;
+  isAnonymous: boolean;
+  isOwn?: boolean;
+  createdAt: string;
+  author?: PublicAuthor;
+}
+
 export interface StudyExperience {
   id: string;
   category: StudyExperienceCategory;
@@ -347,11 +357,15 @@ export interface StudyExperience {
   content: string;
   courseOrTopic?: string;
   isAnonymous: boolean;
+  isOwn?: boolean;
   authorId?: string;
   author?: PublicAuthor;
   timestamp: string;
+  createdAt?: string;
   likes: number;
   likedByMe?: boolean;
+  replyCount?: number;
+  moderationStatus?: string;
 }
 
 export interface StudyDoubt {

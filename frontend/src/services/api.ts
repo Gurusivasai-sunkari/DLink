@@ -697,9 +697,10 @@ export const apiClient = {
   listDoubts() {
     return request<{ doubts: StudyDoubt[] }>('/api/study/doubts');
   },
-  listExperiences(params: { category?: string; limit?: number; beforeCreatedAt?: string; beforeId?: string } = {}) {
+  listExperiences(params: { category?: string; q?: string; limit?: number; beforeCreatedAt?: string; beforeId?: string } = {}) {
     const q = new URLSearchParams();
     if (params.category && params.category !== 'All') q.set('category', params.category);
+    if (params.q && params.q.trim()) q.set('q', params.q.trim());
     if (params.limit) q.set('limit', String(params.limit));
     if (params.beforeCreatedAt) q.set('beforeCreatedAt', params.beforeCreatedAt);
     if (params.beforeId) q.set('beforeId', params.beforeId);
@@ -725,8 +726,11 @@ export const apiClient = {
       nextCursor: { beforeCreatedAt: string; beforeId: string } | null;
     }>(`/api/study/experiences${qs ? `?${qs}` : ''}`);
   },
+  getExperience(id: string) {
+    return request<{ experience: any }>(`/api/study/experiences/${encodeURIComponent(id)}`);
+  },
   createExperience(payload: { category: string; title: string; topic?: string; content: string; isAnonymous?: boolean }) {
-    return request<{ experience: any }>('/api/study/experiences', {
+    return request<{ experience: any; pendingReview?: boolean; status?: string; message?: string }>('/api/study/experiences', {
       method: 'POST',
       body: JSON.stringify(payload),
     });
@@ -741,11 +745,21 @@ export const apiClient = {
       method: 'POST',
     });
   },
-  listExperienceReplies(id: string) {
-    return request<{ replies: Array<any> }>(`/api/study/experiences/${encodeURIComponent(id)}/replies`);
+  listExperienceReplies(id: string, params: { limit?: number; afterCreatedAt?: string; afterId?: string } = {}) {
+    const q = new URLSearchParams();
+    if (params.limit) q.set('limit', String(params.limit));
+    if (params.afterCreatedAt) q.set('afterCreatedAt', params.afterCreatedAt);
+    if (params.afterId) q.set('afterId', params.afterId);
+    const qs = q.toString();
+    return request<{
+      replies: Array<any>;
+      hasMore?: boolean;
+      nextCursor?: { afterCreatedAt: string; afterId: string } | null;
+      totalCount?: number;
+    }>(`/api/study/experiences/${encodeURIComponent(id)}/replies${qs ? `?${qs}` : ''}`);
   },
   createExperienceReply(id: string, payload: { content: string; isAnonymous?: boolean }) {
-    return request<{ reply: any }>(`/api/study/experiences/${encodeURIComponent(id)}/replies`, {
+    return request<{ reply: any; pendingReview?: boolean; status?: string; message?: string }>(`/api/study/experiences/${encodeURIComponent(id)}/replies`, {
       method: 'POST',
       body: JSON.stringify(payload),
     });
@@ -1025,7 +1039,7 @@ export const apiClient = {
     });
   },
   createReport(
-    targetType: 'Post' | 'Comment' | 'CommunityMessage' | 'User',
+    targetType: 'Post' | 'Comment' | 'CommunityMessage' | 'User' | 'Resource' | 'StudyExperience' | 'StudyExperienceReply' | 'StudyDoubt' | 'DoubtAnswer',
     targetId: string,
     reason: string,
     severity: 'LOW' | 'MEDIUM' | 'HIGH' = 'MEDIUM'

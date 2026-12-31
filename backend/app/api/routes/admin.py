@@ -46,6 +46,10 @@ from app.models import (
     PostHashtag,
     Report,
     ReportStatus,
+    StudyDoubt,
+    StudyExperience,
+    StudyExperienceReply,
+    DoubtAnswer,
     User,
     UserRole,
 )
@@ -407,6 +411,26 @@ def _delete_reported_content(
         target_msg = db.query(CommunityMessage).filter(CommunityMessage.id == report.targetId).first()
         if target_msg is not None:
             target_msg.moderationStatus = ModerationStatus.REMOVED
+            deleted = True
+    elif report.targetType == "StudyExperience":
+        target_exp = db.query(StudyExperience).filter(StudyExperience.id == report.targetId).first()
+        if target_exp is not None:
+            target_exp.moderationStatus = ModerationStatus.REMOVED
+            deleted = True
+    elif report.targetType == "StudyExperienceReply":
+        target_rep = db.query(StudyExperienceReply).filter(StudyExperienceReply.id == report.targetId).first()
+        if target_rep is not None:
+            target_rep.moderationStatus = ModerationStatus.REMOVED
+            deleted = True
+    elif report.targetType == "StudyDoubt":
+        target_doubt = db.query(StudyDoubt).filter(StudyDoubt.id == report.targetId).first()
+        if target_doubt is not None:
+            db.delete(target_doubt)
+            deleted = True
+    elif report.targetType == "DoubtAnswer":
+        target_ans = db.query(DoubtAnswer).filter(DoubtAnswer.id == report.targetId).first()
+        if target_ans is not None:
+            db.delete(target_ans)
             deleted = True
     return deleted, cleanup_ids
 
@@ -1096,6 +1120,18 @@ def moderate_report_action(
                 elif report.targetType == "CommunityMessage":
                     m = db.query(CommunityMessage).filter(CommunityMessage.id == report.targetId).first()
                     target_uid = m.authorId if m else None
+                elif report.targetType == "StudyExperience":
+                    se = db.query(StudyExperience).filter(StudyExperience.id == report.targetId).first()
+                    target_uid = se.authorId if se else None
+                elif report.targetType == "StudyExperienceReply":
+                    ser = db.query(StudyExperienceReply).filter(StudyExperienceReply.id == report.targetId).first()
+                    target_uid = ser.authorId if ser else None
+                elif report.targetType == "StudyDoubt":
+                    sd = db.query(StudyDoubt).filter(StudyDoubt.id == report.targetId).first()
+                    target_uid = sd.authorId if sd else None
+                elif report.targetType == "DoubtAnswer":
+                    da = db.query(DoubtAnswer).filter(DoubtAnswer.id == report.targetId).first()
+                    target_uid = da.authorId if da else None
                 elif report.targetType == "User":
                     target_uid = report.targetId
 
@@ -1149,6 +1185,7 @@ def moderate_report_action(
         raise
     execute_media_cleanup(db, cleanup_ids)
     msg_del_event: tuple[str, dict] | None = None
+    study_del_event: tuple[str, dict] | None = None
     if content_deleted:
         if report.targetType == "Post":
             target_post = db.query(Post).filter(Post.id == report.targetId).first()
@@ -1178,6 +1215,15 @@ def moderate_report_action(
                 msg_del_event = (
                     f"community:{target_msg.communityId}",
                     {"communityId": target_msg.communityId, "messageId": target_msg.id},
+                )
+        elif report.targetType == "StudyExperience":
+            study_del_event = ("study:experience_deleted", {"id": report.targetId})
+        elif report.targetType == "StudyExperienceReply":
+            rep_row = db.query(StudyExperienceReply.experienceId).filter(StudyExperienceReply.id == report.targetId).first()
+            if rep_row is not None:
+                study_del_event = (
+                    "study:experience_reply_deleted",
+                    {"experienceId": rep_row[0], "replyId": report.targetId},
                 )
     # REVIEW-12A.2C.2B (T01): Materialize all plain event & response payloads before closing
     # the pooled DB connection so Redis pub/sub emits never hold a DB connection.
@@ -1236,6 +1282,8 @@ def moderate_report_action(
 
     if msg_del_event is not None:
         emit_realtime_sync("community:message:deleted", msg_del_event[1], rooms=[msg_del_event[0]])
+    if study_del_event is not None:
+        emit_realtime_sync(study_del_event[0], study_del_event[1], rooms=["campus:global"])
     for room, payload in notif_events:
         try:
             emit_realtime_sync("notification:created", payload, rooms=[room])
@@ -3531,3 +3579,184 @@ def get_runtime_metrics(
         "redis": check_redis_readiness(),
         "localSocketConnections": local_sockets,
     }
+
+
+@router.get("/study-experiences/pending")
+def list_pending_study_experiences(
+    db: Session = Depends(get_db),
+):
+    rows = (
+        db.query(StudyExperience)
+        .filter(StudyExperience.moderationStatus == ModerationStatus.PENDING_REVIEW)
+        .order_by(StudyExperience.createdAt.desc(), StudyExperience.id.desc())
+        .limit(100)
+        .all()
+    )
+    replies = (
+        db.query(StudyExperienceReply)
+        .filter(StudyExperienceReply.moderationStatus == ModerationStatus.PENDING_REVIEW)
+        .order_by(StudyExperienceReply.createdAt.desc(), StudyExperienceReply.id.desc())
+        .limit(100)
+        .all()
+    )
+    return {
+        "experiences": [
+            {
+                "id": e.id,
+                "category": e.category,
+                "title": e.title,
+                "topic": e.topic,
+                "content": e.content,
+                "isAnonymous": bool(e.isAnonymous),
+                "moderationStatus": e.moderationStatus.value,
+                "createdAt": e.createdAt.isoformat(),
+            }
+            for e in rows
+        ],
+        "replies": [
+            {
+                "id": r.id,
+                "experienceId": r.experienceId,
+                "content": r.content,
+                "isAnonymous": bool(r.isAnonymous),
+                "moderationStatus": r.moderationStatus.value,
+                "createdAt": r.createdAt.isoformat(),
+            }
+            for r in replies
+        ],
+    }
+
+
+@router.patch("/study-experiences/{experience_id}/moderate")
+def moderate_study_experience(
+    experience_id: str,
+    body: ModeratePostRequest,
+    auth: AuthPayload = Depends(require_roles(*ADMIN_ROLES)),
+    db: Session = Depends(get_db),
+):
+    from app.api.routes.study import _serialize_experience
+
+    exp = db.query(StudyExperience).filter(StudyExperience.id == experience_id).with_for_update().first()
+    if exp is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Study experience not found.")
+
+    prev_status = exp.moderationStatus
+    new_status = ModerationStatus(body.status)
+    if prev_status == new_status:
+        return {
+            "experience": {"id": exp.id, "moderationStatus": exp.moderationStatus.value},
+            "unchanged": True,
+        }
+
+    exp.moderationStatus = new_status
+    db.add(
+        AuditLog(
+            adminId=auth.user_id,
+            action=f"STUDY_EXPERIENCE_{new_status.value}",
+            targetId=exp.id,
+            details=clean_text(body.reason or f"Moderated study experience to {new_status.value}", max_length=400),
+        )
+    )
+    author = None if exp.isAnonymous else db.query(User).filter(User.id == exp.authorId).first()
+    exp_id = exp.id
+    author_id = exp.authorId
+    db.commit()
+    db.refresh(exp)
+    public_payload = _serialize_experience(
+        exp, viewer_id="", like_count=0, liked_by_me=False, reply_count=0, author=author
+    )
+    db.close()
+
+    if new_status == ModerationStatus.PUBLISHED and prev_status != ModerationStatus.PUBLISHED:
+        emit_realtime_sync(
+            "study:experience_created",
+            {"id": exp_id, "experience": public_payload},
+            rooms=["campus:global"],
+        )
+        emit_realtime_sync(
+            "study:experience_owned",
+            {"id": exp_id, "isOwn": True},
+            rooms=[f"user:{author_id}"],
+        )
+    elif new_status == ModerationStatus.REMOVED and prev_status == ModerationStatus.PUBLISHED:
+        emit_realtime_sync("study:experience_deleted", {"id": exp_id}, rooms=["campus:global"])
+
+    return {"experience": public_payload, "unchanged": False}
+
+
+@router.patch("/study-experience-replies/{reply_id}/moderate")
+def moderate_study_experience_reply(
+    reply_id: str,
+    body: ModeratePostRequest,
+    auth: AuthPayload = Depends(require_roles(*ADMIN_ROLES)),
+    db: Session = Depends(get_db),
+):
+    reply = db.query(StudyExperienceReply).filter(StudyExperienceReply.id == reply_id).with_for_update().first()
+    if reply is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Study experience reply not found.")
+
+    prev_status = reply.moderationStatus
+    new_status = ModerationStatus(body.status)
+    if prev_status == new_status:
+        return {
+            "reply": {"id": reply.id, "experienceId": reply.experienceId, "moderationStatus": reply.moderationStatus.value},
+            "unchanged": True,
+        }
+
+    reply.moderationStatus = new_status
+    db.add(
+        AuditLog(
+            adminId=auth.user_id,
+            action=f"STUDY_EXPERIENCE_REPLY_{new_status.value}",
+            targetId=reply.id,
+            details=clean_text(body.reason or f"Moderated study experience reply to {new_status.value}", max_length=400),
+        )
+    )
+    author = None if reply.isAnonymous else db.query(User).filter(User.id == reply.authorId).first()
+    parent_exp_id = reply.experienceId
+    reply_id_val = reply.id
+    parent_published = (
+        db.query(StudyExperience.id)
+        .filter(
+            StudyExperience.id == parent_exp_id,
+            StudyExperience.moderationStatus == ModerationStatus.PUBLISHED,
+        )
+        .first()
+        is not None
+    )
+    db.commit()
+    db.refresh(reply)
+    public_payload = {
+        "id": reply.id,
+        "experienceId": reply.experienceId,
+        "content": reply.content,
+        "isAnonymous": bool(reply.isAnonymous),
+        "isOwn": False,
+        "moderationStatus": reply.moderationStatus.value,
+        "createdAt": reply.createdAt.isoformat(),
+        "author": None
+        if (reply.isAnonymous or author is None)
+        else {
+            "id": author.id,
+            "displayName": author.displayName,
+            "avatarId": author.avatarId,
+            "department": author.department,
+            "year": author.year,
+        },
+    }
+    db.close()
+
+    if new_status == ModerationStatus.PUBLISHED and prev_status != ModerationStatus.PUBLISHED and parent_published:
+        emit_realtime_sync(
+            "study:experience_reply_created",
+            {"experienceId": parent_exp_id, "reply": public_payload},
+            rooms=["campus:global"],
+        )
+    elif new_status == ModerationStatus.REMOVED and prev_status == ModerationStatus.PUBLISHED:
+        emit_realtime_sync(
+            "study:experience_reply_deleted",
+            {"experienceId": parent_exp_id, "replyId": reply_id_val},
+            rooms=["campus:global"],
+        )
+
+    return {"reply": public_payload, "unchanged": False}

@@ -142,12 +142,35 @@ export class RealtimeService {
     let authRejected = false;
     let idleDisconnected = false;
 
+    const MAX_EXHAUSTED_RETRY_CYCLES = 3;
+    let exhaustedRetryAttempt = 0;
+    let retryBudgetExhausted = false;
+    let internalExhausted = false;
+    const clearRetryTimer = () => {
+      if (this.retryTimer !== undefined) {
+        clearTimeout(this.retryTimer);
+        this.retryTimer = undefined;
+      }
+    };
+    const isOnline = () => typeof navigator === 'undefined' || navigator.onLine !== false;
+    const isVisible = () => typeof document === 'undefined' || document.visibilityState === 'visible';
+    const triggerRecoveryConnect = () => {
+      if (!isCurrent() || authRejected || sock.connected) return;
+      // socket.io-client v4 keeps sock.active === true even after Manager emits reconnect_failed;
+      // tracking internalExhausted explicitly ensures online/visibility recovery actually reconnects.
+      if (!sock.active || internalExhausted) {
+        internalExhausted = false;
+        exhaustedRetryAttempt = 0;
+        retryBudgetExhausted = false;
+        clearRetryTimer();
+        sock.connect();
+      }
+    };
+
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
       const handleOnline = () => {
         if (!isCurrent() || authRejected) return;
-        if (!sock.connected && !sock.active) {
-          sock.connect();
-        }
+        triggerRecoveryConnect();
       };
       window.addEventListener('online', handleOnline);
       this.stopOnlineListener = () => window.removeEventListener('online', handleOnline);
@@ -157,8 +180,8 @@ export class RealtimeService {
       const handleVisibility = () => {
         if (!isCurrent() || authRejected) return;
         if (document.visibilityState === 'visible') {
-          if (!sock.connected && !sock.active) {
-            sock.connect();
+          if (!sock.connected && (!sock.active || internalExhausted)) {
+            triggerRecoveryConnect();
           } else if (sock.connected) {
             sock.emit('presence:heartbeat');
           }
@@ -171,17 +194,6 @@ export class RealtimeService {
       this.stopVisibilityListener = () => document.removeEventListener('visibilitychange', handleVisibility);
     }
 
-    const MAX_EXHAUSTED_RETRY_CYCLES = 3;
-    let exhaustedRetryAttempt = 0;
-    let retryBudgetExhausted = false;
-    const clearRetryTimer = () => {
-      if (this.retryTimer !== undefined) {
-        clearTimeout(this.retryTimer);
-        this.retryTimer = undefined;
-      }
-    };
-    const isOnline = () => typeof navigator === 'undefined' || navigator.onLine !== false;
-    const isVisible = () => typeof document === 'undefined' || document.visibilityState === 'visible';
     const scheduleBoundedRetry = () => {
       if (!isCurrent() || authRejected || sock.connected || retryBudgetExhausted) return;
       if (!isOnline() || !isVisible()) return;
@@ -204,6 +216,7 @@ export class RealtimeService {
     sock.on('connect', () => {
       if (!isCurrent()) return;
       idleDisconnected = false;
+      internalExhausted = false;
       exhaustedRetryAttempt = 0;
       retryBudgetExhausted = false;
       clearRetryTimer();
@@ -254,6 +267,7 @@ export class RealtimeService {
 
     sock.io.on('reconnect_failed', () => {
       if (!isCurrent() || authRejected) return;
+      internalExhausted = true;
       handlers.onConnectChange?.(false);
       handlers.onError?.('Live chat connection is temporarily unavailable.', { isAuthError: false });
       scheduleBoundedRetry();

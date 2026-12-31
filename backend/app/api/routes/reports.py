@@ -11,8 +11,14 @@ from app.models import (
     AuditLog,
     Comment,
     CommunityMessage,
+    DoubtAnswer,
+    ModerationStatus,
     Post,
     Report,
+    StudyDoubt,
+    StudyExperience,
+    StudyExperienceReply,
+    StudyNote,
     User,
 )
 from app.security.jwt import AuthPayload
@@ -24,7 +30,17 @@ router = APIRouter(prefix="/api/reports", tags=["Reports"])
 
 
 class CreateUnifiedReportRequest(BaseModel):
-    targetType: Literal["Post", "Comment", "CommunityMessage", "User"]
+    targetType: Literal[
+        "Post",
+        "Comment",
+        "CommunityMessage",
+        "User",
+        "Resource",
+        "StudyExperience",
+        "StudyExperienceReply",
+        "StudyDoubt",
+        "DoubtAnswer",
+    ]
     targetId: str = Field(min_length=1, max_length=64)
     reason: str = Field(min_length=3, max_length=600)
     severity: Literal["LOW", "MEDIUM", "HIGH"] = "MEDIUM"
@@ -67,11 +83,72 @@ def create_report(
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found.")
         snippet = f"User: {target.displayName} ({target.handle})"
         reported_user_id = target.id
+    elif body.targetType == "Resource":
+        target = db.query(StudyNote).filter(StudyNote.id == body.targetId).first()
+        if target is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resource not found.")
+        snippet = clean_text(f"{target.title} ({target.subject})", max_length=160)
+        reported_user_id = target.uploaderId
+    elif body.targetType == "StudyExperience":
+        target = (
+            db.query(StudyExperience)
+            .filter(
+                StudyExperience.id == body.targetId,
+                StudyExperience.moderationStatus == ModerationStatus.PUBLISHED,
+            )
+            .first()
+        )
+        if target is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Study experience not found.")
+        snippet = clean_text(f"{target.title} ({target.category})", max_length=160)
+        reported_user_id = target.authorId
+    elif body.targetType == "StudyExperienceReply":
+        target = (
+            db.query(StudyExperienceReply)
+            .join(StudyExperience, StudyExperienceReply.experienceId == StudyExperience.id)
+            .filter(
+                StudyExperienceReply.id == body.targetId,
+                StudyExperienceReply.moderationStatus == ModerationStatus.PUBLISHED,
+                StudyExperience.moderationStatus == ModerationStatus.PUBLISHED,
+            )
+            .first()
+        )
+        if target is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Study experience reply not found.")
+        snippet = clean_text(target.content or "", max_length=160)
+        reported_user_id = target.authorId
+    elif body.targetType == "StudyDoubt":
+        target = db.query(StudyDoubt).filter(StudyDoubt.id == body.targetId).first()
+        if target is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Study doubt not found.")
+        snippet = clean_text(target.title or "", max_length=160)
+        reported_user_id = target.authorId
+    elif body.targetType == "DoubtAnswer":
+        target = db.query(DoubtAnswer).filter(DoubtAnswer.id == body.targetId).first()
+        if target is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Doubt answer not found.")
+        snippet = clean_text(target.content or "", max_length=160)
+        reported_user_id = target.authorId
 
     if reported_user_id == auth.user_id:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="You cannot report your own content.",
+        )
+
+    existing = (
+        db.query(Report.id)
+        .filter(
+            Report.reporterId == auth.user_id,
+            Report.targetType == body.targetType,
+            Report.targetId == body.targetId,
+        )
+        .first()
+    )
+    if existing is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="You have already reported this item.",
         )
 
     report = Report(
@@ -105,14 +182,27 @@ def create_report(
     )
     db.commit()
     db.refresh(report)
-    emit_report_notifications_sync(report, recipient_ids)
-    return {
-        "report": {
-            "id": report.id,
-            "targetType": report.targetType,
-            "targetId": report.targetId,
-            "status": report.status.value,
-            "severity": report.severity,
-            "createdAt": report.createdAt.isoformat(),
-        }
+    # Materialize attributes before releasing the DB connection so async emit never hits a detached load.
+    _ = (
+        report.id,
+        report.targetType,
+        report.targetId,
+        report.snippet,
+        report.reason,
+        report.severity,
+        report.communityId,
+        report.status,
+        report.createdAt,
+    )
+    report_payload = {
+        "id": report.id,
+        "targetType": report.targetType,
+        "targetId": report.targetId,
+        "status": report.status.value,
+        "severity": report.severity,
+        "createdAt": report.createdAt.isoformat(),
     }
+    db.expunge(report)
+    db.close()
+    emit_report_notifications_sync(report, recipient_ids)
+    return {"report": report_payload}

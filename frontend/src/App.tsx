@@ -839,8 +839,8 @@ function SessionApp({ initialNotice, resetView }: {
   );
 
   const roomAccess = useRef(currentRoomAccess());
-  const collectionsRef = useRef({ posts, communityMessages, communities, notifications, doubts, openMic });
-  collectionsRef.current = { posts, communityMessages, communities, notifications, doubts, openMic };
+  const collectionsRef = useRef({ posts, communityMessages, communities, notifications, doubts, openMic, reports });
+  collectionsRef.current = { posts, communityMessages, communities, notifications, doubts, openMic, reports };
 
   const invalidatePost = useCallback((id: string, detail?: CommunityPost, deleted = false) => {
     if (deleted) markPostDeleted(id);
@@ -1872,17 +1872,19 @@ function SessionApp({ initialNotice, resetView }: {
       }
       if (plan.funZone) {
         reads.push(loadFunZoneContent(boundary));
+        const qotdRequestStartedAt = Date.now();
         reads.push(
           apiClient.getQotd().then((res) => {
             if (ownsSocket() && isMountedRef.current) {
-              window.dispatchEvent(new CustomEvent('dlink:funzone-qotd', { detail: res }));
+              window.dispatchEvent(new CustomEvent('dlink:funzone-qotd', { detail: { ...res, __requestedAt: qotdRequestStartedAt } }));
             }
           }),
         );
+        const battlesRequestStartedAt = Date.now();
         reads.push(
           apiClient.listBattles().then((res) => {
             if (ownsSocket() && isMountedRef.current) {
-              window.dispatchEvent(new CustomEvent('dlink:funzone-battles', { detail: res }));
+              window.dispatchEvent(new CustomEvent('dlink:funzone-battles', { detail: { ...res, __requestedAt: battlesRequestStartedAt } }));
             }
           }),
         );
@@ -1898,6 +1900,8 @@ function SessionApp({ initialNotice, resetView }: {
             }
           }),
         );
+      }
+      if (plan.studyExperiences) {
         reads.push(
           apiClient.listExperiences({ limit: 30 }).then((res) => {
             if (ownsSocket() && isMountedRef.current) {
@@ -1922,28 +1926,30 @@ function SessionApp({ initialNotice, resetView }: {
         if (savedRead) reads.push(savedRead);
       }
       if (plan.adminReports && isAdminRole(roleRef.current)) {
-        const resolvedAtStart = new Set<string>();
-        const baselineReportIds = new Set<string>();
-        setReports((snapshot) => {
-          for (const r of snapshot) {
-            baselineReportIds.add(r.id);
-            if (r.status !== 'Pending') resolvedAtStart.add(r.id);
-          }
-          return snapshot;
-        });
+        // A11: Capture baseline BEFORE the async GET starts (no side-effects inside setReports).
+        const reportsAtStart = collectionsRef.current.reports;
+        const baselineReportIds = new Set(reportsAtStart.map((r) => r.id));
+        const resolvedAtStart = new Map<string, ModerationReport>();
+        for (const r of reportsAtStart) {
+          if (r.status !== 'Pending') resolvedAtStart.set(r.id, r);
+        }
         reads.push(
           apiClient.listReports().then((res) => {
             if (ownsSocket() && isMountedRef.current) {
               const incoming = res.reports.map(mapBackendReport);
               setReports((current) => {
                 if (!ownsSocket()) return current;
-                // F04: Preserve any report resolved/dismissed locally or via realtime while
-                // this recovery GET was in flight so older responses never resurrect resolved rows.
                 const currentById = new Map(current.map((r) => [r.id, r]));
                 const merged = incoming.map((r) => {
                   const cur = currentById.get(r.id);
-                  if (cur && cur.status !== 'Pending' && r.status === 'Pending' && !resolvedAtStart.has(r.id)) {
+                  // Never allow a stale Pending response to overwrite any report that is already
+                  // resolved/dismissed/reviewed either before OR during this recovery GET.
+                  if (cur && cur.status !== 'Pending' && r.status === 'Pending') {
                     return cur;
+                  }
+                  const priorResolved = resolvedAtStart.get(r.id);
+                  if (priorResolved && r.status === 'Pending') {
+                    return priorResolved;
                   }
                   return r;
                 });
@@ -4601,10 +4607,33 @@ function SessionApp({ initialNotice, resetView }: {
             showToast('Resource reported to moderation queue', 'warning');
           }}
           onReportContent={(payload) => {
+            if (hasBackendAuth()) {
+              apiClient
+                .createReport(
+                  payload.targetType,
+                  payload.targetId,
+                  `Reported Study Hub content: ${payload.targetSnippet.slice(0, 140)}`,
+                  'MEDIUM',
+                )
+                .then(() => {
+                  showToast('Content reported to moderation queue', 'warning');
+                })
+                .catch((err) => {
+                  const status = err && typeof err === 'object' ? (err as { status?: number }).status : undefined;
+                  if (status === 409) {
+                    showToast('You have already reported this item.', 'warning');
+                  } else if (status === 403) {
+                    showToast('You cannot report your own content.', 'warning');
+                  } else {
+                    showToast(err instanceof Error ? err.message : 'Unable to submit report right now.', 'warning');
+                  }
+                });
+              return;
+            }
             setReports((prev) => [
               {
                 id: `rep-study-${Date.now()}`,
-                targetType: payload.targetType,
+                targetType: payload.targetType as ModerationReport['targetType'],
                 targetId: payload.targetId,
                 targetSnippet: payload.targetSnippet,
                 reason: 'Reported Study Hub content',

@@ -11,7 +11,7 @@ depends_on = None
 
 def upgrade() -> None:
     mod_status_enum = postgresql.ENUM(
-        "PUBLISHED", "PENDING", "REMOVED", "FLAGGED",
+        "PUBLISHED", "PENDING_REVIEW", "REMOVED",
         name="ModerationStatus",
         create_type=False,
     )

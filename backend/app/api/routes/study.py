@@ -191,9 +191,14 @@ def create_doubt(
         "author": author_obj,
         "answers": [],
     }
+    doubt_id_val = doubt.id
+    doubt_title_val = doubt.title
+    doubt_solved_val = doubt.solved
+    # Release pooled DB connection before campus-wide realtime broadcast (A12).
+    db.close()
     emit_realtime_sync(
         "study:doubt_created",
-        {"id": doubt.id, "title": doubt.title, "solved": doubt.solved, "doubt": doubt_payload},
+        {"id": doubt_id_val, "title": doubt_title_val, "solved": doubt_solved_val, "doubt": doubt_payload},
         rooms=["campus:global"],
     )
     return {
@@ -258,12 +263,15 @@ def add_doubt_answer(
         "createdAt": ans.createdAt.isoformat(),
         "author": author_obj,
     }
+    ans_id_val = ans.id
+    # Release pooled DB connection before campus-wide realtime broadcast (A12).
+    db.close()
     emit_realtime_sync(
         "study:doubt_updated",
         {
             "action": "answer_created",
             "doubtId": doubt_id,
-            "answerId": ans.id,
+            "answerId": ans_id_val,
             "answer": answer_payload,
         },
         rooms=["campus:global"],
@@ -355,19 +363,22 @@ def accept_doubt_answer(
 
     ans.isAccepted = True
     doubt.solved = True
+    ans_id_val = ans.id
+    ans_accepted_val = ans.isAccepted
     db.commit()
+    db.close()
     emit_realtime_sync(
         "study:doubt_updated",
         {
             "action": "answer_accepted",
             "doubtId": doubt_id,
-            "answerId": ans.id,
+            "answerId": ans_id_val,
             "isAccepted": True,
             "solved": True,
         },
         rooms=["campus:global"],
     )
-    return {"answer": {"id": ans.id, "isAccepted": ans.isAccepted}, "solved": True}
+    return {"answer": {"id": ans_id_val, "isAccepted": ans_accepted_val}, "solved": True}
 
 
 @router.patch("/doubts/{doubt_id}/solved")
@@ -390,13 +401,16 @@ def toggle_doubt_solved(
         )
 
     doubt.solved = not doubt.solved
+    doubt_id_val = doubt.id
+    doubt_solved_val = doubt.solved
     db.commit()
+    db.close()
     emit_realtime_sync(
         "study:doubt_updated",
-        {"action": "solved_toggled", "doubtId": doubt.id, "solved": doubt.solved},
+        {"action": "solved_toggled", "doubtId": doubt_id_val, "solved": doubt_solved_val},
         rooms=["campus:global"],
     )
-    return {"id": doubt.id, "solved": doubt.solved}
+    return {"id": doubt_id_val, "solved": doubt_solved_val}
 
 
 @router.delete("/doubts/{doubt_id}")
@@ -417,6 +431,7 @@ def delete_doubt(
     db.delete(doubt)
     db.commit()
     invalidate_global_highlights()
+    db.close()
     emit_realtime_sync(
         "study:doubt_updated",
         {"action": "doubt_deleted", "doubtId": doubt_id},
@@ -448,6 +463,7 @@ def delete_doubt_answer(
     db.delete(ans)
     db.commit()
     invalidate_global_highlights()
+    db.close()
     emit_realtime_sync(
         "study:doubt_updated",
         {"action": "answer_deleted", "doubtId": doubt_id, "answerId": answer_id},
@@ -599,18 +615,63 @@ def report_note(
 
 
 # ---------------------------------------------------------------------------
-# REVIEW-13 F01 — Backend-backed Study Experiences (shared, privacy-safe)
+# REVIEW-13 F01 / REVIEW-14 A02, A05, A07, A08, A09, A12 — Study Experiences
 # ---------------------------------------------------------------------------
 
-_ALLOWED_EXPERIENCE_CATEGORIES = frozenset({
-    "Exam Tips",
+_CANONICAL_EXPERIENCE_CATEGORIES = (
+    "Exam Prep",
+    "Lab Viva",
+    "Placements",
+    "Certifications",
     "Course Review",
-    "Placement",
     "Project",
     "Internship",
     "Campus Life",
     "General",
-})
+)
+
+# Explicit backward-compatible mappings from legacy category labels.
+_LEGACY_EXPERIENCE_CATEGORY_MAP: dict[str, str] = {
+    "Exam Tips": "Exam Prep",
+    "Placement": "Placements",
+}
+
+_ALLOWED_EXPERIENCE_CATEGORIES = frozenset(_CANONICAL_EXPERIENCE_CATEGORIES) | frozenset(
+    _LEGACY_EXPERIENCE_CATEGORY_MAP.keys()
+)
+
+
+def _normalize_experience_category(raw: str) -> str:
+    cleaned = raw.strip()
+    if not cleaned:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Category cannot be blank.",
+        )
+    if cleaned in _LEGACY_EXPERIENCE_CATEGORY_MAP:
+        return _LEGACY_EXPERIENCE_CATEGORY_MAP[cleaned]
+    if cleaned in _ALLOWED_EXPERIENCE_CATEGORIES:
+        return cleaned
+    raise HTTPException(
+        status_code=status.HTTP_400_BAD_REQUEST,
+        detail=(
+            f"Unsupported category '{cleaned}'. Allowed categories: "
+            + ", ".join(_CANONICAL_EXPERIENCE_CATEGORIES)
+        ),
+    )
+
+
+def _category_filter_values(raw: str) -> list[str]:
+    canonical = _normalize_experience_category(raw)
+    values = [canonical]
+    for legacy, target in _LEGACY_EXPERIENCE_CATEGORY_MAP.items():
+        if target == canonical:
+            values.append(legacy)
+    return values
+
+
+def _escape_like_term(term: str) -> str:
+    return term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 class CreateExperienceRequest(BaseModel):
@@ -637,15 +698,15 @@ def _serialize_experience(
 ) -> dict:
     return {
         "id": exp.id,
-        "category": exp.category,
+        "category": _LEGACY_EXPERIENCE_CATEGORY_MAP.get(exp.category, exp.category),
         "title": exp.title,
         "topic": exp.topic,
         "content": exp.content,
         "isAnonymous": bool(exp.isAnonymous),
-        "isOwn": exp.authorId == viewer_id,
-        "likes": int(like_count),
+        "isOwn": bool(viewer_id) and exp.authorId == viewer_id,
+        "likes": max(0, int(like_count)),
         "liked": bool(liked_by_me),
-        "replyCount": int(reply_count),
+        "replyCount": max(0, int(reply_count)),
         "moderationStatus": exp.moderationStatus.value,
         "createdAt": exp.createdAt.isoformat(),
         "updatedAt": exp.updatedAt.isoformat(),
@@ -664,6 +725,7 @@ def _serialize_experience(
 @router.get("/experiences")
 def list_experiences(
     category: str | None = None,
+    q: str | None = None,
     limit: int = 20,
     beforeCreatedAt: str | None = None,
     beforeId: str | None = None,
@@ -674,26 +736,40 @@ def list_experiences(
     from sqlalchemy import and_, func, or_
 
     eff_limit = max(1, min(limit, 50))
-    q = (
+    query = (
         db.query(StudyExperience)
         .options(joinedload(StudyExperience.author))
         .filter(StudyExperience.moderationStatus == ModerationStatus.PUBLISHED)
     )
-    if category and category != "All":
-        q = q.filter(StudyExperience.category == category)
+    if category and category.strip() and category.strip() != "All":
+        query = query.filter(StudyExperience.category.in_(_category_filter_values(category)))
+    search_term = (q or "").strip()
+    if search_term:
+        like = f"%{_escape_like_term(search_term[:120])}%"
+        query = query.filter(
+            or_(
+                StudyExperience.title.ilike(like, escape="\\"),
+                StudyExperience.topic.ilike(like, escape="\\"),
+                StudyExperience.content.ilike(like, escape="\\"),
+                StudyExperience.category.ilike(like, escape="\\"),
+            )
+        )
     if beforeCreatedAt and beforeId:
         try:
             anchor_dt = _dt.fromisoformat(beforeCreatedAt.replace("Z", "+00:00"))
         except ValueError:
             raise HTTPException(status_code=400, detail="Invalid pagination cursor.")
-        q = q.filter(
+        query = query.filter(
             or_(
                 StudyExperience.createdAt < anchor_dt,
                 and_(StudyExperience.createdAt == anchor_dt, StudyExperience.id < beforeId),
             )
         )
+    elif beforeCreatedAt or beforeId:
+        raise HTTPException(status_code=400, detail="Incomplete pagination cursor.")
+
     rows = (
-        q.order_by(StudyExperience.createdAt.desc(), StudyExperience.id.desc())
+        query.order_by(StudyExperience.createdAt.desc(), StudyExperience.id.desc())
         .limit(eff_limit + 1)
         .all()
     )
@@ -755,21 +831,20 @@ def create_experience(
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    from fastapi.responses import JSONResponse
+    from app.models import ModerationLog
+
     title = body.title.strip()
     content = body.content.strip()
-    category = body.category.strip()
+    category = _normalize_experience_category(body.category)
     topic = body.topic.strip()
     if len(title) < 3 or len(content) < 3:
         raise HTTPException(status_code=400, detail="Title and content cannot be blank.")
-    if category not in _ALLOWED_EXPERIENCE_CATEGORIES:
-        category = "General"
 
-    decision = moderation_pipeline.evaluate(db, f"{title}\n{content}", "post")
-    if decision.flagged:
-        raise HTTPException(
-            status_code=status.HTTP_202_ACCEPTED,
-            detail="Experience matched restricted keywords and requires moderation review.",
-        )
+    text_to_check = f"{title}\n{topic}\n{content}" if topic else f"{title}\n{content}"
+    decision = moderation_pipeline.evaluate(db, text_to_check, "post")
+    is_flagged = bool(decision.flagged)
+    initial_status = ModerationStatus.PENDING_REVIEW if is_flagged else ModerationStatus.PUBLISHED
 
     exp = StudyExperience(
         authorId=auth.user_id,
@@ -778,9 +853,24 @@ def create_experience(
         topic=topic,
         content=content,
         isAnonymous=body.isAnonymous,
-        moderationStatus=ModerationStatus.PUBLISHED,
+        moderationStatus=initial_status,
     )
     db.add(exp)
+    db.flush()
+    if is_flagged:
+        matched_words = getattr(decision, "matched_words", None) or getattr(decision, "matches", None) or []
+        db.add(
+            ModerationLog(
+                contentId=exp.id,
+                contentType="study_experience",
+                authorId=auth.user_id,
+                rawText=text_to_check[:4000],
+                mlScore=float(getattr(decision, "ml_score", 0.0) or 0.0),
+                source=str(getattr(decision, "source", "trie") or "trie"),
+                matchedTerms=[str(w) for w in matched_words][:50],
+                adminDecision="pending",
+            )
+        )
     db.commit()
     db.refresh(exp)
     author = None if exp.isAnonymous else db.query(User).filter(User.id == auth.user_id).first()
@@ -789,12 +879,33 @@ def create_experience(
     public_payload = _serialize_experience(
         exp, viewer_id="", like_count=0, liked_by_me=False, reply_count=0, author=author
     )
+    exp_id_val = exp.id
+    own_payload = {**public_payload, "isOwn": True}
+    # Release pooled DB connection before Redis/Socket.IO emits (A12).
+    db.close()
+
+    if is_flagged:
+        emit_realtime_sync(
+            "moderation:study_experience_pending",
+            {"id": exp_id_val, "category": category, "title": title},
+            rooms=["role:admin"],
+        )
+        return JSONResponse(
+            status_code=status.HTTP_202_ACCEPTED,
+            content={
+                "experience": own_payload,
+                "pendingReview": True,
+                "status": "PENDING_REVIEW",
+                "message": "Your experience was submitted for moderation review and will appear publicly once approved.",
+            },
+        )
+
     emit_realtime_sync(
         "study:experience_created",
-        {"id": exp.id, "experience": public_payload},
+        {"id": exp_id_val, "experience": public_payload},
         rooms=["campus:global"],
     )
-    return {"experience": {**public_payload, "isOwn": True}}
+    return {"experience": own_payload, "pendingReview": False, "status": "PUBLISHED"}
 
 
 @router.get("/experiences/{experience_id}")
@@ -866,6 +977,8 @@ def delete_experience(
         raise HTTPException(status_code=403, detail="Not authorized to delete this experience.")
     db.delete(exp)
     db.commit()
+    # Release pooled DB connection before broadcast (A12).
+    db.close()
     emit_realtime_sync("study:experience_deleted", {"id": experience_id}, rooms=["campus:global"])
     return {"deleted": True, "id": experience_id}
 
@@ -905,16 +1018,37 @@ def toggle_experience_like(
         liked = True
     try:
         db.commit()
-    except IntegrityError:
+    except IntegrityError as exc:
         db.rollback()
-        liked = True
+        err_msg = str(exc).lower()
+        if "studyexperiencelike_exp_user_key" in err_msg or "unique" in err_msg:
+            # Verify whether this user now actually has a like row (concurrent insert).
+            still_liked = (
+                db.query(StudyExperienceLike.id)
+                .filter(
+                    StudyExperienceLike.experienceId == experience_id,
+                    StudyExperienceLike.userId == auth.user_id,
+                )
+                .first()
+                is not None
+            )
+            liked = still_liked
+        elif "foreign key" in err_msg:
+            raise HTTPException(status_code=404, detail="Experience not found.")
+        else:
+            raise HTTPException(status_code=409, detail="Could not update like right now.")
 
-    total = int(
-        db.query(func.count(StudyExperienceLike.id))
-        .filter(StudyExperienceLike.experienceId == experience_id)
-        .scalar()
-        or 0
+    total = max(
+        0,
+        int(
+            db.query(func.count(StudyExperienceLike.id))
+            .filter(StudyExperienceLike.experienceId == experience_id)
+            .scalar()
+            or 0
+        ),
     )
+    # Release pooled DB connection before broadcast (A12).
+    db.close()
     emit_realtime_sync(
         "study:experience_like_updated",
         {"id": experience_id, "likes": total},
@@ -926,19 +1060,67 @@ def toggle_experience_like(
 @router.get("/experiences/{experience_id}/replies")
 def list_experience_replies(
     experience_id: str,
+    limit: int = 30,
+    afterCreatedAt: str | None = None,
+    afterId: str | None = None,
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    rows = (
-        db.query(StudyExperienceReply)
-        .options(joinedload(StudyExperienceReply.author))
+    from datetime import datetime as _dt
+    from sqlalchemy import and_, func, or_
+
+    parent = (
+        db.query(StudyExperience.id)
+        .filter(
+            StudyExperience.id == experience_id,
+            StudyExperience.moderationStatus == ModerationStatus.PUBLISHED,
+        )
+        .first()
+    )
+    if parent is None:
+        raise HTTPException(status_code=404, detail="Experience not found.")
+
+    eff_limit = max(1, min(limit, 100))
+    base_q = db.query(StudyExperienceReply).filter(
+        StudyExperienceReply.experienceId == experience_id,
+        StudyExperienceReply.moderationStatus == ModerationStatus.PUBLISHED,
+    )
+    total_count = int(
+        db.query(func.count(StudyExperienceReply.id))
         .filter(
             StudyExperienceReply.experienceId == experience_id,
             StudyExperienceReply.moderationStatus == ModerationStatus.PUBLISHED,
         )
-        .order_by(StudyExperienceReply.createdAt.asc(), StudyExperienceReply.id.asc())
-        .limit(100)
+        .scalar()
+        or 0
+    )
+
+    q = base_q.options(joinedload(StudyExperienceReply.author))
+    if afterCreatedAt and afterId:
+        try:
+            anchor_dt = _dt.fromisoformat(afterCreatedAt.replace("Z", "+00:00"))
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid reply pagination cursor.")
+        q = q.filter(
+            or_(
+                StudyExperienceReply.createdAt > anchor_dt,
+                and_(StudyExperienceReply.createdAt == anchor_dt, StudyExperienceReply.id > afterId),
+            )
+        )
+    elif afterCreatedAt or afterId:
+        raise HTTPException(status_code=400, detail="Incomplete reply pagination cursor.")
+
+    rows = (
+        q.order_by(StudyExperienceReply.createdAt.asc(), StudyExperienceReply.id.asc())
+        .limit(eff_limit + 1)
         .all()
+    )
+    has_more = len(rows) > eff_limit
+    page_rows = rows[:eff_limit]
+    next_cursor = (
+        {"afterCreatedAt": page_rows[-1].createdAt.isoformat(), "afterId": page_rows[-1].id}
+        if has_more and page_rows
+        else None
     )
     return {
         "replies": [
@@ -959,8 +1141,11 @@ def list_experience_replies(
                     "year": r.author.year,
                 },
             }
-            for r in rows
-        ]
+            for r in page_rows
+        ],
+        "hasMore": has_more,
+        "nextCursor": next_cursor,
+        "totalCount": total_count,
     }
 
 
@@ -971,6 +1156,9 @@ def create_experience_reply(
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    from fastapi.responses import JSONResponse
+    from app.models import ModerationLog
+
     content = body.content.strip()
     if not content:
         raise HTTPException(status_code=400, detail="Reply cannot be blank.")
@@ -985,20 +1173,32 @@ def create_experience_reply(
     if exp is None:
         raise HTTPException(status_code=404, detail="Experience not found.")
     decision = moderation_pipeline.evaluate(db, content, "comment")
-    if decision.flagged:
-        raise HTTPException(
-            status_code=status.HTTP_202_ACCEPTED,
-            detail="Reply matched restricted keywords and requires moderation review.",
-        )
+    is_flagged = bool(decision.flagged)
+    initial_status = ModerationStatus.PENDING_REVIEW if is_flagged else ModerationStatus.PUBLISHED
 
     reply = StudyExperienceReply(
         experienceId=experience_id,
         authorId=auth.user_id,
         content=content,
         isAnonymous=body.isAnonymous,
-        moderationStatus=ModerationStatus.PUBLISHED,
+        moderationStatus=initial_status,
     )
     db.add(reply)
+    db.flush()
+    if is_flagged:
+        matched_words = getattr(decision, "matched_words", None) or getattr(decision, "matches", None) or []
+        db.add(
+            ModerationLog(
+                contentId=reply.id,
+                contentType="study_exp_reply",
+                authorId=auth.user_id,
+                rawText=content[:1500],
+                mlScore=float(getattr(decision, "ml_score", 0.0) or 0.0),
+                source=str(getattr(decision, "source", "trie") or "trie"),
+                matchedTerms=[str(w) for w in matched_words][:50],
+                adminDecision="pending",
+            )
+        )
     db.commit()
     db.refresh(reply)
     author = None if reply.isAnonymous else db.query(User).filter(User.id == auth.user_id).first()
@@ -1008,6 +1208,7 @@ def create_experience_reply(
         "content": reply.content,
         "isAnonymous": bool(reply.isAnonymous),
         "isOwn": False,
+        "moderationStatus": reply.moderationStatus.value,
         "createdAt": reply.createdAt.isoformat(),
         "author": None
         if (reply.isAnonymous or author is None)
@@ -1019,12 +1220,33 @@ def create_experience_reply(
             "year": author.year,
         },
     }
+    reply_id_val = reply.id
+    own_payload = {**public_payload, "isOwn": True}
+    # Release pooled DB connection before broadcast (A12).
+    db.close()
+
+    if is_flagged:
+        emit_realtime_sync(
+            "moderation:study_experience_reply_pending",
+            {"id": reply_id_val, "experienceId": experience_id},
+            rooms=["role:admin"],
+        )
+        return JSONResponse(
+            status_code=status.HTTP_202_ACCEPTED,
+            content={
+                "reply": own_payload,
+                "pendingReview": True,
+                "status": "PENDING_REVIEW",
+                "message": "Your reply was submitted for moderation review and will appear once approved.",
+            },
+        )
+
     emit_realtime_sync(
         "study:experience_reply_created",
         {"experienceId": experience_id, "reply": public_payload},
         rooms=["campus:global"],
     )
-    return {"reply": {**public_payload, "isOwn": True}}
+    return {"reply": own_payload, "pendingReview": False, "status": "PUBLISHED"}
 
 
 @router.delete("/experiences/{experience_id}/replies/{reply_id}")
@@ -1049,6 +1271,8 @@ def delete_experience_reply(
         raise HTTPException(status_code=403, detail="Not authorized to delete this reply.")
     db.delete(reply)
     db.commit()
+    # Release pooled DB connection before broadcast (A12).
+    db.close()
     emit_realtime_sync(
         "study:experience_reply_deleted",
         {"experienceId": experience_id, "replyId": reply_id},

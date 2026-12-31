@@ -734,13 +734,20 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
     };
   }, [hasBackend]);
 
-  // REVIEW-13 F02/F03: Apply schedule-updated and reconnect-recovery QOTD/battle responses
-  // dispatched by App.tsx directly to rendered Fun Zone state (zero discarded responses).
+  // REVIEW-13 F02/F03 / REVIEW-14 A10: Apply schedule-updated and reconnect-recovery
+  // QOTD/battle responses while preserving newer realtime answers and battle votes.
+  const qotdUpdatedAtRef = useRef<number>(0);
+  const battlesUpdatedAtRef = useRef<Map<string, number>>(new Map());
+  const deletedBattleIdsRef = useRef<Map<string, number>>(new Map());
   useEffect(() => {
     if (!hasBackend) return;
+    const battleTotal = (b: any) =>
+      Number(b?.totalVotes ?? (Number(b?.left?.votes || 0) + Number(b?.right?.votes || 0)));
     const onQotd = (ev: Event) => {
       const data = (ev as CustomEvent<any>).detail;
       if (!data?.question) return;
+      const requestedAt = typeof data.__requestedAt === 'number' ? data.__requestedAt : Date.now();
+      if (requestedAt < qotdUpdatedAtRef.current) return;
       const questionId = data.question.id ?? null;
       const sameQuestion = activeQotd.current === questionId;
       activeQotd.current = questionId;
@@ -749,33 +756,76 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
       const maybeSuggester = (data.question as { suggestedBy?: string }).suggestedBy;
       setQotdSuggestedBy(maybeSuggester || 'Campus Member');
       if (Array.isArray(data.responses)) {
-        setQotdAnswers((prev) =>
-          activeQotd.current !== questionId
-            ? prev
-            : mergeRecoveryRecords(
-                sameQuestion ? prev : [],
-                data.responses.map((r: any) => ({
-                  id: r.id,
-                  authorLabel: r.authorLabel,
-                  isAnonymous: r.isAnonymous,
-                  isOwn: Boolean(r.isOwn),
-                  text: r.text,
-                  timestamp: 'Today',
-                  reactions: { like: 0, fire: 0, laugh: 0 },
-                  myReaction: '' as const,
-                  replies: [],
-                })),
-                sameQuestion ? new Map(prev.map((x) => [x.id, x])) : new Map()
-              )
-        );
+        setQotdAnswers((prev) => {
+          if (activeQotd.current !== questionId) return prev;
+          const prevById = new Map(prev.map((x) => [x.id, x]));
+          const incoming = data.responses.map((r: any) => {
+            const existing = sameQuestion ? prevById.get(r.id) : undefined;
+            return {
+              id: r.id,
+              authorLabel: r.authorLabel,
+              isAnonymous: r.isAnonymous,
+              isOwn: Boolean(r.isOwn || (existing as { isOwn?: boolean } | undefined)?.isOwn),
+              text: r.text,
+              timestamp: existing?.timestamp || 'Today',
+              reactions: existing?.reactions ?? { like: 0, fire: 0, laugh: 0 },
+              myReaction: existing?.myReaction ?? ('' as const),
+              replies: existing?.replies ?? [],
+            };
+          });
+          // Preserve answers received locally/realtime after the recovery request started.
+          const seen = new Set(incoming.map((x: any) => x.id));
+          if (sameQuestion) {
+            for (const item of prev) {
+              if (!seen.has(item.id)) incoming.unshift(item);
+            }
+          }
+          return incoming;
+        });
       }
+      qotdUpdatedAtRef.current = Math.max(qotdUpdatedAtRef.current, requestedAt);
     };
     const onBattles = (ev: Event) => {
       const data = (ev as CustomEvent<any>).detail;
       if (!Array.isArray(data?.battles)) return;
-      setBattles((prev) =>
-        mergeRecoveryRecords(prev, data.battles, new Map(prev.map((x) => [x.id, x])))
-      );
+      const requestedAt = typeof data.__requestedAt === 'number' ? data.__requestedAt : Date.now();
+      setBattles((prev) => {
+        const prevById = new Map(prev.map((x) => [x.id, x]));
+        // Never resurrect battles deleted after this recovery request began.
+        const filtered = data.battles.filter((b: any) => {
+          const delAt = deletedBattleIdsRef.current.get(b.id);
+          return delAt === undefined || requestedAt > delAt;
+        });
+        const incoming = filtered.map((b: any) => {
+          const cur = prevById.get(b.id);
+          if (!cur) return b;
+          const localUpdatedAt = battlesUpdatedAtRef.current.get(b.id) ?? 0;
+          if (requestedAt < localUpdatedAt) {
+            // Preserve the entire newer authoritative battle record (never corrupt left/right with independent Math.max).
+            return cur;
+          }
+          const curTotal = battleTotal(cur);
+          const incTotal = battleTotal(b);
+          if (incTotal < curTotal && requestedAt <= localUpdatedAt) {
+            return cur;
+          }
+          return {
+            ...cur,
+            ...b,
+            voted: b.voted || cur.voted,
+          };
+        });
+        const seen = new Set(incoming.map((x: any) => x.id));
+        for (const cur of prev) {
+          if (!seen.has(cur.id)) {
+            const localUpdatedAt = battlesUpdatedAtRef.current.get(cur.id) ?? 0;
+            if (requestedAt < localUpdatedAt || requestedAt <= localUpdatedAt) {
+              incoming.unshift(cur);
+            }
+          }
+        }
+        return incoming;
+      });
     };
     window.addEventListener('dlink:funzone-qotd', onQotd);
     window.addEventListener('dlink:funzone-battles', onBattles);
@@ -832,6 +882,8 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
         }).catch(() => {});
       } else if (ev.kind === 'battle' && ev.action === 'activated' && ev.item) {
         const b = ev.item;
+        battlesUpdatedAtRef.current.set(b.id, Date.now());
+        deletedBattleIdsRef.current.delete(b.id);
         setBattles((prev) => {
           const exists = prev.some((x) => x.id === b.id);
           if (exists) return prev;
@@ -848,6 +900,8 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
           ];
         });
       } else if (ev.kind === 'battle' && ev.action === 'deleted') {
+        deletedBattleIdsRef.current.set(ev.id, Date.now());
+        battlesUpdatedAtRef.current.set(ev.id, Date.now());
         setBattles((prev) => prev.filter((x) => x.id !== ev.id));
       }
     });
@@ -857,6 +911,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
       right: { label: string; votes: number };
     }>('fun_zone:battle_voted', (ev) => {
       if (!ev?.id) return;
+      battlesUpdatedAtRef.current.set(ev.id, Date.now());
       setBattles((prev) =>
         prev.map((b) =>
           b.id === ev.id

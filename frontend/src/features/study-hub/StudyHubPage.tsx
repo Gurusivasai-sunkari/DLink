@@ -11,11 +11,15 @@ import {
   Award,
   BookOpen,
   CheckCircle2,
+  ChevronLeft,
   Flag,
   Heart,
   HelpCircle,
+  Loader2,
+  MessageSquare,
   MoreHorizontal,
   Plus,
+  Send,
   Share2,
   Trash2,
 } from 'lucide-react';
@@ -24,6 +28,7 @@ import type {
   StudyDoubt,
   StudyExperience,
   StudyExperienceCategory,
+  StudyExperienceReply,
   StudyNote,
   UserProfile,
 } from '../../types';
@@ -149,7 +154,14 @@ interface StudyHubPageProps {
   onDownloadNote?: (noteId: string) => void;
   onReportNote?: (note: StudyNote) => void;
   onReportContent?: (payload: {
-    targetType: 'Post' | 'Comment' | 'Resource';
+    targetType:
+      | 'Post'
+      | 'Comment'
+      | 'Resource'
+      | 'StudyExperience'
+      | 'StudyExperienceReply'
+      | 'StudyDoubt'
+      | 'DoubtAnswer';
     targetId: string;
     targetSnippet: string;
     isAnonymousTarget: boolean;
@@ -273,11 +285,42 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
     []
   );
   const [serverExperiences, setServerExperiences] = useState<StudyExperience[] | null>(null);
+  const [expLoading, setExpLoading] = useState(false);
+  const [expLoadingMore, setExpLoadingMore] = useState(false);
+  const [expHasMore, setExpHasMore] = useState(false);
+  const [expNextCursor, setExpNextCursor] = useState<{ beforeCreatedAt: string; beforeId: string } | null>(null);
   const [postingExp, setPostingExp] = useState(false);
+  const [expNotice, setExpNotice] = useState<string | null>(null);
+  const [expandedExpContent, setExpandedExpContent] = useState<Record<string, boolean>>({});
+  const [selectedExp, setSelectedExp] = useState<StudyExperience | null>(null);
+  const [expReplies, setExpReplies] = useState<StudyExperienceReply[]>([]);
+  const [expRepliesLoading, setExpRepliesLoading] = useState(false);
+  const [expRepliesHasMore, setExpRepliesHasMore] = useState(false);
+  const [expRepliesCursor, setExpRepliesCursor] = useState<{ afterCreatedAt: string; afterId: string } | null>(null);
+  const [expRepliesTotal, setExpRepliesTotal] = useState(0);
+  const [expReplyInput, setExpReplyInput] = useState('');
+  const [expReplyAnon, setExpReplyAnon] = useState(user.defaultAnonymous);
+  const [expReplyPosting, setExpReplyPosting] = useState(false);
+  const [expReplyNotice, setExpReplyNotice] = useState<string | null>(null);
+  const [expandedReplyContent, setExpandedReplyContent] = useState<Record<string, boolean>>({});
+  const expReqSeqRef = useRef(0);
+  const expLoadMoreLockRef = useRef(false);
+  const expLikeSeqRef = useRef<Map<string, number>>(new Map());
+  const expOwnedIdsRef = useRef<Set<string>>(new Set());
+  const expScrollPosRef = useRef<number>(0);
 
-  const mapServerExperience = (raw: any): StudyExperience => {
-    const isAnon = Boolean(raw.isAnonymous);
-    const name = raw.author?.displayName || 'Student';
+  const [expFilter, setExpFilter] = useViewState<'All' | StudyExperienceCategory>('study-hub:experience-filter', 'All');
+  const [expModalOpen, setExpModalOpen] = useState(false);
+  const [expCategory, setExpCategory] = useState<StudyExperienceCategory>('Exam Prep');
+  const [experienceError, setExperienceError] = useState<string | null>(null);
+  const [expTitle, setExpTitle] = useState('');
+  const [expCourse, setExpCourse] = useState('');
+  const [expContent, setExpContent] = useState('');
+  const [expAnon, setExpAnon] = useState(user.defaultAnonymous);
+
+  const mapServerAuthor = (rawAuthor: any) => {
+    if (!rawAuthor) return undefined;
+    const name = rawAuthor.displayName || 'Student';
     const initials = name
       .split(/\s+/)
       .filter(Boolean)
@@ -285,51 +328,168 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
       .map((p: string) => p[0]?.toUpperCase() || '')
       .join('') || 'S';
     return {
+      id: rawAuthor.id,
+      name,
+      handle: rawAuthor.handle || `@${String(rawAuthor.id || 'student').slice(0, 8)}`,
+      avatarColor: '#6366f1',
+      avatarId: rawAuthor.avatarId ?? null,
+      initials,
+      department: rawAuthor.department || '',
+      year: rawAuthor.year || '',
+      verified: Boolean(rawAuthor.verified),
+    };
+  };
+
+  const mapServerExperience = (raw: any): StudyExperience => {
+    const isAnon = Boolean(raw.isAnonymous);
+    const isOwn = Boolean(raw.isOwn || expOwnedIdsRef.current.has(raw.id));
+    if (isOwn && raw.id) expOwnedIdsRef.current.add(raw.id);
+    const author = isAnon || !raw.author ? undefined : mapServerAuthor(raw.author);
+    return {
       id: raw.id,
       category: (raw.category || 'Exam Prep') as StudyExperienceCategory,
       title: raw.title,
       courseOrTopic: raw.topic || undefined,
       content: raw.content,
       isAnonymous: isAnon,
-      authorId: raw.isOwn ? user.id : undefined,
-      ...(isAnon || !raw.author
-        ? {}
-        : {
-            author: {
-              id: raw.author.id,
-              name,
-              handle: raw.author.id,
-              avatarColor: '#6366f1',
-              initials,
-              department: raw.author.department || '',
-              year: raw.author.year || '',
-              verified: true,
-            },
-          }),
+      isOwn,
+      authorId: isOwn ? user.id : undefined,
+      ...(author ? { author } : {}),
       timestamp: raw.createdAt ? new Date(raw.createdAt).toLocaleDateString() : 'Today',
-      likes: Number(raw.likes || 0),
+      createdAt: raw.createdAt || undefined,
+      likes: Math.max(0, Number(raw.likes || 0)),
       likedByMe: Boolean(raw.liked),
+      replyCount: Math.max(0, Number(raw.replyCount || 0)),
+      moderationStatus: raw.moderationStatus || 'PUBLISHED',
     };
   };
 
+  const mapServerReply = (raw: any): StudyExperienceReply => {
+    const isAnon = Boolean(raw.isAnonymous);
+    const isOwn = Boolean(raw.isOwn);
+    const author = isAnon || !raw.author ? undefined : mapServerAuthor(raw.author);
+    return {
+      id: raw.id,
+      experienceId: raw.experienceId,
+      content: raw.content,
+      isAnonymous: isAnon,
+      isOwn,
+      createdAt: raw.createdAt || new Date().toISOString(),
+      ...(author ? { author } : {}),
+    };
+  };
+
+  // Debounced server-side search & category query for Study Experiences (A07)
+  const normalizedSearch = searchQuery.trim().toLowerCase();
+  const [debouncedExpSearch, setDebouncedExpSearch] = useState(searchQuery.trim());
+  useEffect(() => {
+    const t = window.setTimeout(() => setDebouncedExpSearch(searchQuery.trim()), 250);
+    return () => window.clearTimeout(t);
+  }, [searchQuery]);
+
+  // Reset account-scoped state when viewer changes (A01, A06, A09)
+  const viewerIdRef = useRef(user.id);
+  useEffect(() => {
+    if (viewerIdRef.current !== user.id) {
+      viewerIdRef.current = user.id;
+      expOwnedIdsRef.current.clear();
+      expLikeSeqRef.current.clear();
+      setServerExperiences(hasRealBackend ? null : []);
+      setSelectedExp(null);
+      setExpReplies([]);
+      setExpHasMore(false);
+      setExpNextCursor(null);
+      setExperienceError(null);
+      setExpNotice(null);
+    }
+  }, [user.id, hasRealBackend]);
+
   useEffect(() => {
     if (!hasRealBackend) return;
+    const seq = ++expReqSeqRef.current;
     let cancelled = false;
+    setExpLoading(true);
+    setExperienceError(null);
     apiClient
-      .listExperiences({ limit: 30 })
+      .listExperiences({
+        category: expFilter !== 'All' ? expFilter : undefined,
+        q: debouncedExpSearch || undefined,
+        limit: 30,
+      })
       .then((res) => {
-        if (cancelled) return;
-        setServerExperiences((res.experiences || []).map(mapServerExperience));
+        if (cancelled || seq !== expReqSeqRef.current) return;
+        const incoming = (res.experiences || []).map(mapServerExperience);
+        setServerExperiences((prev) => {
+          // Preserve any newer realtime creation received while this initial GET was in flight.
+          if (!prev || prev.length === 0) return incoming;
+          const byId = new Map(incoming.map((x) => [x.id, x]));
+          const merged = incoming.map((item) => {
+            const cur = prev.find((p) => p.id === item.id);
+            if (!cur) return item;
+            const pendingLikeSeq = expLikeSeqRef.current.get(item.id) ?? 0;
+            return {
+              ...item,
+              isOwn: Boolean(item.isOwn || cur.isOwn),
+              authorId: item.isOwn || cur.isOwn ? user.id : undefined,
+              likes: pendingLikeSeq > 0 ? cur.likes : item.likes,
+              likedByMe: pendingLikeSeq > 0 ? cur.likedByMe : item.likedByMe,
+            };
+          });
+          // Only preserve local items that match current filter/search when initial head fetch.
+          if (expFilter === 'All' && !debouncedExpSearch) {
+            for (const cur of prev) {
+              if (!byId.has(cur.id)) merged.unshift(cur);
+            }
+          }
+          return merged;
+        });
+        setExpHasMore(Boolean(res.hasMore));
+        setExpNextCursor(res.nextCursor ?? null);
       })
       .catch(() => {
-        if (!cancelled) setExperienceError('Unable to load campus experiences right now.');
+        if (!cancelled && seq === expReqSeqRef.current) {
+          setExperienceError('Unable to load campus experiences right now.');
+        }
+      })
+      .finally(() => {
+        if (!cancelled && seq === expReqSeqRef.current) setExpLoading(false);
       });
+    return () => {
+      cancelled = true;
+    };
+  }, [hasRealBackend, expFilter, debouncedExpSearch, user.id]);
 
+  // Realtime subscriptions + reconnect head merge (never discards deep pages, A03/A06/A09)
+  useEffect(() => {
+    if (!hasRealBackend) return;
     const onRefresh = (ev: Event) => {
       const data = (ev as CustomEvent<any>).detail;
-      if (Array.isArray(data?.experiences)) {
-        setServerExperiences(data.experiences.map(mapServerExperience));
-      }
+      if (!Array.isArray(data?.experiences)) return;
+      const incoming = data.experiences.map(mapServerExperience);
+      setServerExperiences((prev) => {
+        const current = prev ?? [];
+        const currentById = new Map(current.map((x) => [x.id, x]));
+        const mergedHead = incoming.map((item: StudyExperience) => {
+          const cur = currentById.get(item.id);
+          if (!cur) return item;
+          const pendingLikeSeq = expLikeSeqRef.current.get(item.id) ?? 0;
+          return {
+            ...item,
+            isOwn: Boolean(item.isOwn || cur.isOwn),
+            authorId: item.isOwn || cur.isOwn ? user.id : undefined,
+            likes: pendingLikeSeq > 0 ? cur.likes : item.likes,
+            likedByMe: pendingLikeSeq > 0 ? cur.likedByMe : item.likedByMe,
+          };
+        });
+        const headIds = new Set(mergedHead.map((x: StudyExperience) => x.id));
+        // Preserve already-loaded deeper pages beyond the head recovery window.
+        for (const cur of current) {
+          if (!headIds.has(cur.id)) {
+            mergedHead.push(cur);
+          }
+        }
+        return mergedHead;
+      });
     };
     window.addEventListener('dlink:study-experiences-refresh', onRefresh);
     const unsubCreated = realtimeClient.subscribe<{ id?: string; experience?: any }>(
@@ -339,45 +499,287 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
         const mapped = mapServerExperience(ev.experience);
         setServerExperiences((prev) => {
           const list = prev ?? [];
-          return list.some((x) => x.id === mapped.id) ? list : [mapped, ...list];
+          const existing = list.find((x) => x.id === mapped.id);
+          if (existing) {
+            return list.map((x) =>
+              x.id === mapped.id
+                ? { ...mapped, isOwn: Boolean(x.isOwn || mapped.isOwn), authorId: x.isOwn || mapped.isOwn ? user.id : undefined }
+                : x
+            );
+          }
+          return [mapped, ...list];
         });
+      }
+    );
+    const unsubOwned = realtimeClient.subscribe<{ id?: string; isOwn?: boolean }>(
+      'study:experience_owned',
+      (ev) => {
+        if (!ev?.id) return;
+        expOwnedIdsRef.current.add(ev.id);
+        setServerExperiences((prev) =>
+          prev ? prev.map((x) => (x.id === ev.id ? { ...x, isOwn: true, authorId: user.id } : x)) : prev
+        );
       }
     );
     const unsubDeleted = realtimeClient.subscribe<{ id?: string }>('study:experience_deleted', (ev) => {
       if (!ev?.id) return;
       setServerExperiences((prev) => (prev ? prev.filter((x) => x.id !== ev.id) : prev));
+      setSelectedExp((cur) => (cur?.id === ev.id ? null : cur));
     });
     const unsubLike = realtimeClient.subscribe<{ id?: string; likes?: number }>(
       'study:experience_like_updated',
       (ev) => {
         if (!ev?.id || typeof ev.likes !== 'number') return;
+        const safeLikes = Math.max(0, ev.likes);
         setServerExperiences((prev) =>
-          prev ? prev.map((x) => (x.id === ev.id ? { ...x, likes: ev.likes! } : x)) : prev
+          prev ? prev.map((x) => (x.id === ev.id ? { ...x, likes: safeLikes } : x)) : prev
         );
+        setSelectedExp((cur) => (cur && cur.id === ev.id ? { ...cur, likes: safeLikes } : cur));
+      }
+    );
+    const unsubReplyCreated = realtimeClient.subscribe<{ experienceId?: string; reply?: any }>(
+      'study:experience_reply_created',
+      (ev) => {
+        if (!ev?.experienceId || !ev?.reply?.id) return;
+        const mapped = mapServerReply(ev.reply);
+        setServerExperiences((prev) =>
+          prev
+            ? prev.map((x) =>
+                x.id === ev.experienceId ? { ...x, replyCount: Math.max(0, (x.replyCount ?? 0) + 1) } : x
+              )
+            : prev
+        );
+        setSelectedExp((cur) =>
+          cur && cur.id === ev.experienceId
+            ? { ...cur, replyCount: Math.max(0, (cur.replyCount ?? 0) + 1) }
+            : cur
+        );
+        setExpReplies((prev) => {
+          if (selectedExp?.id !== ev.experienceId && !prev.some((r) => r.experienceId === ev.experienceId)) {
+            return prev;
+          }
+          if (prev.some((r) => r.id === mapped.id)) return prev;
+          return [...prev, mapped];
+        });
+      }
+    );
+    const unsubReplyDeleted = realtimeClient.subscribe<{ experienceId?: string; replyId?: string }>(
+      'study:experience_reply_deleted',
+      (ev) => {
+        if (!ev?.experienceId || !ev?.replyId) return;
+        setServerExperiences((prev) =>
+          prev
+            ? prev.map((x) =>
+                x.id === ev.experienceId ? { ...x, replyCount: Math.max(0, (x.replyCount ?? 0) - 1) } : x
+              )
+            : prev
+        );
+        setExpReplies((prev) => prev.filter((r) => r.id !== ev.replyId));
       }
     );
     return () => {
-      cancelled = true;
       window.removeEventListener('dlink:study-experiences-refresh', onRefresh);
       unsubCreated();
+      unsubOwned();
       unsubDeleted();
       unsubLike();
+      unsubReplyCreated();
+      unsubReplyDeleted();
     };
+  }, [hasRealBackend, user.id, selectedExp?.id]);
+
+  // Direct link support: /study-hub?exp=<id> (A08)
+  useEffect(() => {
+    if (!hasRealBackend) return;
+    try {
+      const sp = new URLSearchParams(window.location.search);
+      const deepExpId = sp.get('exp');
+      if (!deepExpId) return;
+      apiClient
+        .getExperience(deepExpId)
+        .then((res) => {
+          if (res?.experience) {
+            const mapped = mapServerExperience(res.experience);
+            setActiveTab('experiences');
+            openExperienceDetail(mapped);
+          }
+        })
+        .catch(() => {
+          setExperienceError('That study experience is unavailable or has been removed.');
+        });
+    } catch {
+      // Ignore malformed URLs
+    }
   }, [hasRealBackend]);
+
+  const handleLoadMoreExperiences = () => {
+    if (!hasRealBackend || !expHasMore || !expNextCursor || expLoadMoreLockRef.current) return;
+    const seq = expReqSeqRef.current;
+    const cursorSnapshot = expNextCursor;
+    expLoadMoreLockRef.current = true;
+    setExpLoadingMore(true);
+    apiClient
+      .listExperiences({
+        category: expFilter !== 'All' ? expFilter : undefined,
+        q: debouncedExpSearch || undefined,
+        limit: 30,
+        beforeCreatedAt: cursorSnapshot.beforeCreatedAt,
+        beforeId: cursorSnapshot.beforeId,
+      })
+      .then((res) => {
+        if (seq !== expReqSeqRef.current) return;
+        const incoming = (res.experiences || []).map(mapServerExperience);
+        // Guard against cursor loop
+        const nextCur = res.nextCursor ?? null;
+        const sameCursor =
+          nextCur &&
+          nextCur.beforeCreatedAt === cursorSnapshot.beforeCreatedAt &&
+          nextCur.beforeId === cursorSnapshot.beforeId;
+        setServerExperiences((prev) => {
+          const list = prev ?? [];
+          const seen = new Set(list.map((x) => x.id));
+          const appended = incoming.filter((x) => !seen.has(x.id));
+          return appended.length > 0 ? [...list, ...appended] : list;
+        });
+        setExpHasMore(Boolean(res.hasMore && nextCur && !sameCursor && incoming.length > 0));
+        setExpNextCursor(sameCursor ? null : nextCur);
+      })
+      .catch(() => {
+        if (seq === expReqSeqRef.current) {
+          setExperienceError('Unable to load more experiences right now.');
+        }
+      })
+      .finally(() => {
+        expLoadMoreLockRef.current = false;
+        setExpLoadingMore(false);
+      });
+  };
+
+  const openExperienceDetail = (exp: StudyExperience) => {
+    expScrollPosRef.current = window.scrollY;
+    setSelectedExp(exp);
+    setExpReplies([]);
+    setExpRepliesHasMore(false);
+    setExpRepliesCursor(null);
+    setExpRepliesTotal(exp.replyCount ?? 0);
+    setExpReplyInput('');
+    setExpReplyNotice(null);
+    if (!hasRealBackend) return;
+    setExpRepliesLoading(true);
+    apiClient
+      .listExperienceReplies(exp.id, { limit: 30 })
+      .then((res) => {
+        setExpReplies((res.replies || []).map(mapServerReply));
+        setExpRepliesHasMore(Boolean(res.hasMore));
+        setExpRepliesCursor(res.nextCursor ?? null);
+        setExpRepliesTotal(Number(res.totalCount ?? (res.replies || []).length));
+      })
+      .catch(() => {
+        setExpReplyNotice('Unable to load replies right now.');
+      })
+      .finally(() => setExpRepliesLoading(false));
+  };
+
+  const closeExperienceDetail = () => {
+    setSelectedExp(null);
+    setExpReplies([]);
+    setExpReplyNotice(null);
+    window.requestAnimationFrame(() => window.scrollTo(0, expScrollPosRef.current));
+  };
+
+  const handleLoadMoreReplies = () => {
+    if (!selectedExp || !expRepliesHasMore || !expRepliesCursor || expRepliesLoading) return;
+    const targetId = selectedExp.id;
+    setExpRepliesLoading(true);
+    apiClient
+      .listExperienceReplies(targetId, {
+        limit: 30,
+        afterCreatedAt: expRepliesCursor.afterCreatedAt,
+        afterId: expRepliesCursor.afterId,
+      })
+      .then((res) => {
+        const incoming = (res.replies || []).map(mapServerReply);
+        setExpReplies((prev) => {
+          const seen = new Set(prev.map((r) => r.id));
+          return [...prev, ...incoming.filter((r) => !seen.has(r.id))];
+        });
+        setExpRepliesHasMore(Boolean(res.hasMore));
+        setExpRepliesCursor(res.nextCursor ?? null);
+      })
+      .finally(() => setExpRepliesLoading(false));
+  };
+
+  const handleSubmitExpReply = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedExp || !expReplyInput.trim() || expReplyPosting) return;
+    const text = expReplyInput.trim();
+    const targetId = selectedExp.id;
+    if (!hasRealBackend) {
+      const localReply: StudyExperienceReply = {
+        id: crypto.randomUUID(),
+        experienceId: targetId,
+        content: text,
+        isAnonymous: expReplyAnon,
+        isOwn: true,
+        createdAt: new Date().toISOString(),
+        ...(expReplyAnon ? {} : { author: { id: user.id, name: user.displayName, handle: user.handle, avatarColor: user.avatarColor, initials: user.initials, department: user.department, year: user.year, verified: false } }),
+      };
+      setExpReplies((prev) => [...prev, localReply]);
+      setExpReplyInput('');
+      return;
+    }
+    setExpReplyPosting(true);
+    setExpReplyNotice(null);
+    try {
+      const res = await apiClient.createExperienceReply(targetId, {
+        content: text,
+        isAnonymous: expReplyAnon,
+      });
+      if (res.pendingReview || res.status === 'PENDING_REVIEW') {
+        setExpReplyNotice(res.message || 'Your reply was submitted for moderation review.');
+        setExpReplyInput('');
+        return;
+      }
+      if (res.reply) {
+        const mapped = mapServerReply(res.reply);
+        setExpReplies((prev) => (prev.some((r) => r.id === mapped.id) ? prev : [...prev, mapped]));
+        setExpRepliesTotal((t) => t + 1);
+        setServerExperiences((prev) =>
+          prev ? prev.map((x) => (x.id === targetId ? { ...x, replyCount: (x.replyCount ?? 0) + 1 } : x)) : prev
+        );
+      }
+      setExpReplyInput('');
+    } catch (err: any) {
+      setExpReplyNotice(err?.message || 'Unable to post reply right now.');
+    } finally {
+      setExpReplyPosting(false);
+    }
+  };
+
+  const handleDeleteExpReply = async (replyId: string) => {
+    if (!selectedExp) return;
+    const targetId = selectedExp.id;
+    if (!hasRealBackend) {
+      setExpReplies((prev) => prev.filter((r) => r.id !== replyId));
+      return;
+    }
+    try {
+      await apiClient.deleteExperienceReply(targetId, replyId);
+      setExpReplies((prev) => prev.filter((r) => r.id !== replyId));
+      setExpRepliesTotal((t) => Math.max(0, t - 1));
+      setServerExperiences((prev) =>
+        prev ? prev.map((x) => (x.id === targetId ? { ...x, replyCount: Math.max(0, (x.replyCount ?? 0) - 1) } : x)) : prev
+      );
+    } catch {
+      setExpReplyNotice('Unable to delete reply right now.');
+    }
+  };
 
   const visibleExperiences = hasRealBackend
     ? (serverExperiences ?? [])
     : experiences.length > 0
       ? experiences
       : INITIAL_EXPERIENCES;
-  const [expFilter, setExpFilter] = useViewState<'All' | StudyExperienceCategory>('study-hub:experience-filter', 'All');
-  const [expModalOpen, setExpModalOpen] = useState(false);
-  const [expCategory, setExpCategory] = useState<StudyExperienceCategory>('Exam Prep');
-  const [experienceError, setExperienceError] = useState<string | null>(null);
-  const [expTitle, setExpTitle] = useState('');
-  const [expCourse, setExpCourse] = useState('');
-  const [expContent, setExpContent] = useState('');
-  const [expAnon, setExpAnon] = useState(user.defaultAnonymous);
 
   // 2. Doubt Hub state (status filter chips: All | Unanswered | Solved)
   const [doubtStatus, setDoubtStatus] = useViewState<DoubtStatusFilter>('study-hub:doubt-filter', 'All');
@@ -405,7 +807,14 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
   };
 
   const handleReportItem = (
-    targetType: 'Post' | 'Comment' | 'Resource',
+    targetType:
+      | 'Post'
+      | 'Comment'
+      | 'Resource'
+      | 'StudyExperience'
+      | 'StudyExperienceReply'
+      | 'StudyDoubt'
+      | 'DoubtAnswer',
     targetId: string,
     targetSnippet: string,
     isAnonymousTarget: boolean
@@ -416,8 +825,7 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
     }
   };
 
-  const normalizedSearch = searchQuery.trim().toLowerCase();
-
+  // A01: Memoize against visibleExperiences (authenticated server collection or local demo).
   const filteredExperiences = useMemo(() => {
     return visibleExperiences.filter((e) => {
       if (expFilter !== 'All' && e.category !== expFilter) return false;
@@ -427,7 +835,7 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
       }
       return true;
     });
-  }, [experiences, expFilter, normalizedSearch]);
+  }, [visibleExperiences, expFilter, normalizedSearch]);
 
   const filteredDoubts = useMemo(() => {
     return doubts.filter((d) => {
@@ -451,6 +859,7 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
     if (!expTitle.trim() || !expContent.trim() || postingExp) return;
     if (hasRealBackend) {
       setPostingExp(true);
+      setExpNotice(null);
       try {
         const res = await apiClient.createExperience({
           category: expCategory,
@@ -459,11 +868,30 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
           content: expContent.trim(),
           isAnonymous: expAnon,
         });
-        const mapped = mapServerExperience(res.experience);
-        setServerExperiences((prev) => {
-          const list = prev ?? [];
-          return list.some((x) => x.id === mapped.id) ? list : [mapped, ...list];
-        });
+        // A05: Pending moderation returns 202 — never inject into public feed or crash on undefined.
+        if (res.pendingReview || res.status === 'PENDING_REVIEW') {
+          setExperienceError(null);
+          setExpNotice(
+            res.message ||
+              'Your experience was submitted for moderation review and will appear publicly once approved.'
+          );
+          setExpTitle('');
+          setExpCourse('');
+          setExpContent('');
+          setExpModalOpen(false);
+          return;
+        }
+        if (res.experience) {
+          if (res.experience.id) expOwnedIdsRef.current.add(res.experience.id);
+          const mapped = mapServerExperience({ ...res.experience, isOwn: true });
+          setServerExperiences((prev) => {
+            const list = prev ?? [];
+            const exists = list.some((x) => x.id === mapped.id);
+            return exists
+              ? list.map((x) => (x.id === mapped.id ? { ...x, ...mapped, isOwn: true, authorId: user.id } : x))
+              : [mapped, ...list];
+          });
+        }
         setExperienceError(null);
         setExpTitle('');
         setExpCourse('');
@@ -521,29 +949,55 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
 
   const handleToggleExpLike = (expId: string) => {
     if (hasRealBackend) {
-      const prevSnapshot = serverExperiences;
+      // A09: Per-experience optimistic rollback only (never clobber unrelated items).
+      const prevSeq = expLikeSeqRef.current.get(expId) ?? 0;
+      const mySeq = prevSeq + 1;
+      expLikeSeqRef.current.set(expId, mySeq);
+      let prevItemLikes = 0;
+      let prevItemLiked = false;
       setServerExperiences((prev) =>
         prev
-          ? prev.map((e) =>
-              e.id === expId
-                ? {
-                    ...e,
-                    likedByMe: !e.likedByMe,
-                    likes: e.likedByMe ? Math.max(0, e.likes - 1) : e.likes + 1,
-                  }
-                : e
-            )
+          ? prev.map((e) => {
+              if (e.id !== expId) return e;
+              prevItemLikes = e.likes;
+              prevItemLiked = Boolean(e.likedByMe);
+              return {
+                ...e,
+                likedByMe: !prevItemLiked,
+                likes: prevItemLiked ? Math.max(0, prevItemLikes - 1) : prevItemLikes + 1,
+              };
+            })
           : prev
       );
+      setSelectedExp((cur) => {
+        if (!cur || cur.id !== expId) return cur;
+        const wasLiked = Boolean(cur.likedByMe);
+        return {
+          ...cur,
+          likedByMe: !wasLiked,
+          likes: wasLiked ? Math.max(0, cur.likes - 1) : cur.likes + 1,
+        };
+      });
       apiClient
         .toggleExperienceLike(expId)
         .then((res) => {
+          if (expLikeSeqRef.current.get(expId) !== mySeq) return;
+          expLikeSeqRef.current.delete(expId);
+          const safeLikes = Math.max(0, Number(res.likes || 0));
           setServerExperiences((prev) =>
-            prev ? prev.map((e) => (e.id === expId ? { ...e, likedByMe: res.liked, likes: res.likes } : e)) : prev
+            prev ? prev.map((e) => (e.id === expId ? { ...e, likedByMe: res.liked, likes: safeLikes } : e)) : prev
           );
+          setSelectedExp((cur) => (cur && cur.id === expId ? { ...cur, likedByMe: res.liked, likes: safeLikes } : cur));
         })
         .catch(() => {
-          setServerExperiences(prevSnapshot);
+          if (expLikeSeqRef.current.get(expId) !== mySeq) return;
+          expLikeSeqRef.current.delete(expId);
+          setServerExperiences((prev) =>
+            prev ? prev.map((e) => (e.id === expId ? { ...e, likedByMe: prevItemLiked, likes: prevItemLikes } : e)) : prev
+          );
+          setSelectedExp((cur) =>
+            cur && cur.id === expId ? { ...cur, likedByMe: prevItemLiked, likes: prevItemLikes } : cur
+          );
         });
       return;
     }
@@ -697,6 +1151,25 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
             />
           </div>
 
+          {expNotice && (
+            <div role="status" className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-medium text-amber-800 flex items-center justify-between gap-2">
+              <span>{expNotice}</span>
+              <button
+                type="button"
+                onClick={() => setExpNotice(null)}
+                className="text-amber-700 hover:text-amber-900 font-semibold shrink-0 cursor-pointer"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
+
+          {experienceError && (
+            <div role="alert" className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-medium text-rose-700">
+              {experienceError}
+            </div>
+          )}
+
           <AnimatePresence mode="wait" initial={false}>
           <motion.div
             key={expFilter}
@@ -706,10 +1179,15 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
             transition={{ duration: prefersReducedMotion ? 0 : 0.18, ease: [0.22, 1, 0.36, 1] }}
             className="will-change-[transform,opacity] motion-reduce:transition-none"
           >
-          {filteredExperiences.length === 0 ? (
+          {expLoading && filteredExperiences.length === 0 ? (
+            <div className="rounded-2xl border border-[#E7E3DC] bg-white p-8 text-center space-y-2">
+              <Loader2 className="h-5 w-5 animate-spin text-[#526457] mx-auto" />
+              <p className="text-xs font-medium text-[#77766F]">Loading campus experiences...</p>
+            </div>
+          ) : filteredExperiences.length === 0 ? (
             <div className="rounded-2xl border border-[#E7E3DC] bg-white p-8 text-center space-y-2">
               <p className="text-sm font-semibold text-[#20211F]">
-                No study experiences in this category yet.
+                {experienceError ? 'Unable to load study experiences.' : 'No study experiences in this category yet.'}
               </p>
               <p className="text-xs text-[#77766F]">
                 Share your exam prep strategy, viva tips, or placement notes!
@@ -719,11 +1197,19 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
             <div className="space-y-3">
               {filteredExperiences.map((exp) => {
                 const menuKey = `exp-${exp.id}`;
+                const isOwnExp = Boolean(
+                  exp.isOwn ||
+                    (exp.authorId && exp.authorId === user.id) ||
+                    (!exp.isAnonymous && exp.author?.id === user.id)
+                );
+                const isLong = exp.content.length > 260 || exp.content.split('\n').length > 4;
+                const isExpanded = Boolean(expandedExpContent[exp.id]);
                 return (
                   <article
                     key={exp.id}
                     data-scroll-anchor={'experience:' + exp.id}
-                    className="rounded-2xl border border-[#E7E3DC] bg-white p-4 sm:p-5 space-y-3"
+                    onClick={() => openExperienceDetail(exp)}
+                    className="rounded-2xl border border-[#E7E3DC] bg-white p-4 sm:p-5 space-y-3 cursor-pointer hover:border-[#D5CFC4] transition-colors"
                   >
                     <div className="flex items-start justify-between gap-2">
                       <AuthorIdentity
@@ -732,15 +1218,16 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
                         timestamp={exp.timestamp}
                         compact
                       />
-                      <div className="flex items-center gap-1.5 shrink-0 relative">
+                      <div className="flex items-center gap-1.5 shrink-0 relative" onClick={(e) => e.stopPropagation()}>
                         <span className="rounded-full bg-[#EDF1EE] px-2.5 py-0.5 text-[10px] font-bold text-[#526457]">
                           {exp.category}
                         </span>
                         <button
                           type="button"
-                          onClick={() =>
-                            setOpenMenuId((prev) => (prev === menuKey ? null : menuKey))
-                          }
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setOpenMenuId((prev) => (prev === menuKey ? null : menuKey));
+                          }}
                           className="rounded-lg p-1 text-[#77766F] hover:bg-[#F5F2EC] hover:text-[#20211F]"
                           aria-label="More options"
                         >
@@ -748,15 +1235,19 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
                         </button>
                         {openMenuId === menuKey && (
                           <div className="absolute right-0 top-full mt-1 w-36 rounded-xl border border-[#E7E3DC] bg-white p-1 shadow-lg z-20">
-                            {exp.author?.id === user.id ? (
+                            {isOwnExp ? (
                               <button
                                 type="button"
-                                onClick={() => {
+                                onClick={(e) => {
+                                  e.stopPropagation();
                                   setOpenMenuId(null);
                                   if (hasRealBackend) {
                                     apiClient
                                       .deleteExperience(exp.id)
-                                      .then(() => setServerExperiences((prev) => (prev ? prev.filter((item) => item.id !== exp.id) : prev)))
+                                      .then(() => {
+                                        setServerExperiences((prev) => (prev ? prev.filter((item) => item.id !== exp.id) : prev));
+                                        setSelectedExp((cur) => (cur?.id === exp.id ? null : cur));
+                                      })
                                       .catch(() => setExperienceError('Unable to delete experience.'));
                                   } else {
                                     setExperiences((prev) => prev.filter((item) => item.id !== exp.id));
@@ -770,14 +1261,15 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
                             ) : (
                               <button
                                 type="button"
-                                onClick={() =>
+                                onClick={(e) => {
+                                  e.stopPropagation();
                                   handleReportItem(
-                                    'Post',
+                                    'StudyExperience',
                                     exp.id,
                                     `${exp.title} (${exp.category})`,
                                     exp.isAnonymous
-                                  )
-                                }
+                                  );
+                                }}
                                 className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-rose-600 hover:bg-rose-50 cursor-pointer"
                               >
                                 <Flag className="h-3.5 w-3.5" />
@@ -798,38 +1290,72 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
                       <h3 className="font-display text-sm sm:text-base font-bold text-[#20211F]">
                         {exp.title}
                       </h3>
-                      <p className="mt-1 text-xs sm:text-sm text-[#55544E] leading-relaxed whitespace-pre-line">
+                      <p className={cn(
+                        'mt-1 text-xs sm:text-sm text-[#55544E] leading-relaxed whitespace-pre-line',
+                        isLong && !isExpanded && 'line-clamp-4'
+                      )}>
                         {exp.content}
                       </p>
+                      {isLong && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setExpandedExpContent((prev) => ({ ...prev, [exp.id]: !isExpanded }));
+                          }}
+                          className="mt-1 text-xs font-semibold text-[#526457] hover:underline cursor-pointer"
+                        >
+                          {isExpanded ? 'Show less' : 'Show more'}
+                        </button>
+                      )}
                     </div>
 
-                    <div className="flex items-center justify-between border-t border-slate-100 pt-2.5">
-                      <button
-                        type="button"
-                        onClick={() => handleToggleExpLike(exp.id)}
-                        className={cn(
-                          'inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition active:scale-95',
-                          exp.likedByMe
-                            ? 'border-rose-200 bg-rose-50 text-rose-600'
-                            : 'border-[#E7E3DC] bg-[#F5F2EC] text-[#55544E]'
-                        )}
-                      >
-                        <Heart
-                          className={cn('h-3.5 w-3.5', exp.likedByMe && 'fill-rose-500')}
-                        />
-                        <span>{exp.likes}</span>
-                      </button>
+                    <div className="flex items-center justify-between border-t border-slate-100 pt-2.5" onClick={(e) => e.stopPropagation()}>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleToggleExpLike(exp.id);
+                          }}
+                          className={cn(
+                            'inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition active:scale-95 cursor-pointer',
+                            exp.likedByMe
+                              ? 'border-rose-200 bg-rose-50 text-rose-600'
+                              : 'border-[#E7E3DC] bg-[#F5F2EC] text-[#55544E]'
+                          )}
+                        >
+                          <Heart
+                            className={cn('h-3.5 w-3.5', exp.likedByMe && 'fill-rose-500')}
+                          />
+                          <span>{exp.likes}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openExperienceDetail(exp);
+                          }}
+                          className="inline-flex items-center gap-1 rounded-full border border-[#E7E3DC] bg-[#F5F2EC] px-3 py-1 text-xs font-semibold text-[#55544E] hover:text-[#20211F] cursor-pointer"
+                          aria-label={`View replies (${exp.replyCount ?? 0})`}
+                        >
+                          <MessageSquare className="h-3.5 w-3.5" />
+                          <span>{exp.replyCount ?? 0}</span>
+                        </button>
+                      </div>
 
                       <button
                         type="button"
-                        onClick={() =>
+                        onClick={(e) => {
+                          e.stopPropagation();
                           handleTriggerShare({
                             title: `${exp.category}: ${exp.title}`,
                             text: exp.content.slice(0, 140),
                             url: `${window.location.origin}/study-hub?exp=${encodeURIComponent(exp.id)}`,
-                          })
-                        }
-                        className="inline-flex items-center gap-1 text-xs font-medium text-[#77766F] hover:text-[#20211F]"
+                          });
+                        }}
+                        className="inline-flex items-center gap-1 text-xs font-medium text-[#77766F] hover:text-[#20211F] cursor-pointer"
                       >
                         <Share2 className="h-3.5 w-3.5" />
                         <span>Share</span>
@@ -838,6 +1364,20 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
                   </article>
                 );
               })}
+
+              {hasRealBackend && expHasMore && (
+                <div className="pt-2 flex justify-center">
+                  <button
+                    type="button"
+                    disabled={expLoadingMore}
+                    onClick={handleLoadMoreExperiences}
+                    className="inline-flex items-center gap-2 rounded-full border border-[#E7E3DC] bg-white px-5 py-2 text-xs font-semibold text-[#20211F] hover:bg-[#F5F2EC] disabled:opacity-60 cursor-pointer"
+                  >
+                    {expLoadingMore && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                    {expLoadingMore ? 'Loading more...' : 'Load more experiences'}
+                  </button>
+                </div>
+              )}
             </div>
           )}
           </motion.div>
@@ -991,7 +1531,7 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
                               type="button"
                               onClick={() =>
                                 handleReportItem(
-                                  'Post',
+                                  'StudyDoubt',
                                   doubt.id,
                                   doubt.title,
                                   doubt.isAnonymous
@@ -1175,7 +1715,7 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
                                         type="button"
                                         onClick={() =>
                                           handleReportItem(
-                                            'Comment',
+                                            'DoubtAnswer',
                                             ans.id,
                                             ans.content.slice(0, 100),
                                             ans.isAnonymous
@@ -1368,6 +1908,267 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
           </div>
         </form>
       </GlassComposerPopover>
+
+      {/* Study Experience Detail Overlay with Text-Only Replies (A08) */}
+      <AnimatePresence>
+        {selectedExp && (
+          <motion.div
+            key="exp-detail-overlay"
+            initial={prefersReducedMotion ? { opacity: 1 } : { opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: prefersReducedMotion ? 0 : 0.16 }}
+            className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+            onClick={closeExperienceDetail}
+          >
+            <motion.div
+              initial={prefersReducedMotion ? { opacity: 1 } : { opacity: 0, y: 24 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: 20 }}
+              transition={{ duration: prefersReducedMotion ? 0 : 0.2, ease: [0.22, 1, 0.36, 1] }}
+              onClick={(e) => e.stopPropagation()}
+              role="dialog"
+              aria-modal="true"
+              aria-label={selectedExp.title}
+              className="w-full max-w-2xl max-h-[90dvh] rounded-t-3xl sm:rounded-3xl bg-[#FAF8F4] border border-[#E7E3DC] shadow-2xl flex flex-col overflow-hidden"
+            >
+              <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-[#E7E3DC] bg-white shrink-0">
+                <button
+                  type="button"
+                  onClick={closeExperienceDetail}
+                  className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-semibold text-[#20211F] hover:bg-[#F5F2EC] cursor-pointer"
+                >
+                  <ChevronLeft className="h-4 w-4" />
+                  Back
+                </button>
+                <span className="rounded-full bg-[#EDF1EE] px-2.5 py-0.5 text-[10px] font-bold text-[#526457]">
+                  {selectedExp.category}
+                </span>
+                <div className="flex items-center gap-1">
+                  {Boolean(selectedExp.isOwn || selectedExp.authorId === user.id || (!selectedExp.isAnonymous && selectedExp.author?.id === user.id)) ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (hasRealBackend) {
+                          apiClient
+                            .deleteExperience(selectedExp.id)
+                            .then(() => {
+                              setServerExperiences((prev) => (prev ? prev.filter((item) => item.id !== selectedExp.id) : prev));
+                              closeExperienceDetail();
+                            })
+                            .catch(() => setExpReplyNotice('Unable to delete experience.'));
+                        } else {
+                          setExperiences((prev) => prev.filter((item) => item.id !== selectedExp.id));
+                          closeExperienceDetail();
+                        }
+                      }}
+                      className="rounded-lg p-1.5 text-rose-600 hover:bg-rose-50 cursor-pointer"
+                      aria-label="Delete experience"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleReportItem(
+                          'StudyExperience',
+                          selectedExp.id,
+                          `${selectedExp.title} (${selectedExp.category})`,
+                          selectedExp.isAnonymous
+                        )
+                      }
+                      className="rounded-lg p-1.5 text-rose-600 hover:bg-rose-50 cursor-pointer"
+                      aria-label="Report experience"
+                    >
+                      <Flag className="h-4 w-4" />
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
+                <div className="rounded-2xl border border-[#E7E3DC] bg-white p-4 space-y-3">
+                  <AuthorIdentity
+                    isAnonymous={selectedExp.isAnonymous}
+                    author={selectedExp.isAnonymous ? undefined : selectedExp.author}
+                    timestamp={selectedExp.timestamp}
+                    compact
+                  />
+                  {selectedExp.courseOrTopic && (
+                    <p className="text-[11px] font-semibold text-[#526457]">
+                      {selectedExp.courseOrTopic}
+                    </p>
+                  )}
+                  <h2 className="font-display text-base sm:text-lg font-bold text-[#20211F]">
+                    {selectedExp.title}
+                  </h2>
+                  <p className="text-xs sm:text-sm text-[#55544E] leading-relaxed whitespace-pre-line">
+                    {selectedExp.content}
+                  </p>
+                  <div className="flex items-center justify-between border-t border-slate-100 pt-2.5">
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handleToggleExpLike(selectedExp.id)}
+                        className={cn(
+                          'inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition active:scale-95 cursor-pointer',
+                          selectedExp.likedByMe
+                            ? 'border-rose-200 bg-rose-50 text-rose-600'
+                            : 'border-[#E7E3DC] bg-[#F5F2EC] text-[#55544E]'
+                        )}
+                      >
+                        <Heart className={cn('h-3.5 w-3.5', selectedExp.likedByMe && 'fill-rose-500')} />
+                        <span>{selectedExp.likes}</span>
+                      </button>
+                      <span className="inline-flex items-center gap-1 text-xs font-medium text-[#77766F]">
+                        <MessageSquare className="h-3.5 w-3.5" />
+                        {expRepliesTotal} {expRepliesTotal === 1 ? 'reply' : 'replies'}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleTriggerShare({
+                          title: `${selectedExp.category}: ${selectedExp.title}`,
+                          text: selectedExp.content.slice(0, 140),
+                          url: `${window.location.origin}/study-hub?exp=${encodeURIComponent(selectedExp.id)}`,
+                        })
+                      }
+                      className="inline-flex items-center gap-1 text-xs font-medium text-[#77766F] hover:text-[#20211F] cursor-pointer"
+                    >
+                      <Share2 className="h-3.5 w-3.5" />
+                      Share
+                    </button>
+                  </div>
+                </div>
+
+                {expReplyNotice && (
+                  <div role="status" className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800">
+                    {expReplyNotice}
+                  </div>
+                )}
+
+                <div className="space-y-2.5">
+                  <h3 className="text-xs font-bold uppercase tracking-wide text-[#77766F]">
+                    Replies ({expRepliesTotal})
+                  </h3>
+                  {expRepliesLoading && expReplies.length === 0 ? (
+                    <div className="py-6 text-center">
+                      <Loader2 className="h-4 w-4 animate-spin text-[#526457] mx-auto" />
+                    </div>
+                  ) : expReplies.length === 0 ? (
+                    <p className="text-xs text-[#77766F] py-3">No replies yet. Be the first to share a tip.</p>
+                  ) : (
+                    expReplies.map((reply) => {
+                      const isOwnReply = Boolean(reply.isOwn || (!reply.isAnonymous && reply.author?.id === user.id));
+                      const isLongReply = reply.content.length > 220;
+                      const isReplyExpanded = Boolean(expandedReplyContent[reply.id]);
+                      return (
+                        <div key={reply.id} className="rounded-xl border border-[#E7E3DC] bg-white p-3 space-y-2">
+                          <div className="flex items-start justify-between gap-2">
+                            <AuthorIdentity
+                              isAnonymous={reply.isAnonymous}
+                              author={reply.isAnonymous ? undefined : reply.author}
+                              timestamp={new Date(reply.createdAt).toLocaleDateString()}
+                              compact
+                            />
+                            {isOwnReply ? (
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteExpReply(reply.id)}
+                                className="rounded-lg p-1 text-rose-600 hover:bg-rose-50 cursor-pointer"
+                                aria-label="Delete reply"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleReportItem(
+                                    'StudyExperienceReply',
+                                    reply.id,
+                                    reply.content.slice(0, 100),
+                                    reply.isAnonymous
+                                  )
+                                }
+                                className="rounded-lg p-1 text-[#77766F] hover:bg-rose-50 hover:text-rose-600 cursor-pointer"
+                                aria-label="Report reply"
+                              >
+                                <Flag className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                          </div>
+                          <p className={cn(
+                            'text-xs sm:text-sm text-[#20211F] leading-relaxed whitespace-pre-wrap break-words',
+                            isLongReply && !isReplyExpanded && 'line-clamp-3'
+                          )}>
+                            {reply.content}
+                          </p>
+                          {isLongReply && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedReplyContent((prev) => ({ ...prev, [reply.id]: !isReplyExpanded }))
+                              }
+                              className="text-[11px] font-semibold text-[#526457] hover:underline cursor-pointer"
+                            >
+                              {isReplyExpanded ? 'Show less' : 'Show more'}
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })
+                  )}
+                  {hasRealBackend && expRepliesHasMore && (
+                    <div className="flex justify-center pt-1">
+                      <button
+                        type="button"
+                        disabled={expRepliesLoading}
+                        onClick={handleLoadMoreReplies}
+                        className="rounded-full border border-[#E7E3DC] bg-white px-4 py-1.5 text-xs font-semibold text-[#20211F] hover:bg-[#F5F2EC] disabled:opacity-60 cursor-pointer"
+                      >
+                        {expRepliesLoading ? 'Loading...' : 'Load more replies'}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Text-only glass-style reply composer (no image/video controls) */}
+              <form
+                onSubmit={(e) => void handleSubmitExpReply(e)}
+                className="border-t border-[#E7E3DC] bg-white/95 backdrop-blur-md p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] space-y-2 shrink-0"
+              >
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={expReplyInput}
+                    onChange={(e) => setExpReplyInput(e.target.value)}
+                    placeholder="Write a helpful text reply..."
+                    maxLength={1500}
+                    className="min-w-0 flex-1 rounded-xl border border-[#E7E3DC] bg-[#F5F2EC] px-3 py-2 text-xs sm:text-sm text-[#20211F] placeholder:text-[#77766F] focus:outline-none focus:ring-2 focus:ring-[#526457]/30"
+                  />
+                  <button
+                    type="submit"
+                    disabled={expReplyPosting || !expReplyInput.trim()}
+                    aria-label="Send reply"
+                    className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#20211F] text-white hover:bg-[#3A3B37] disabled:opacity-40 cursor-pointer"
+                  >
+                    {expReplyPosting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+                  </button>
+                </div>
+                <IdentitySelectorPill
+                  displayName={user.displayName}
+                  isAnonymous={expReplyAnon}
+                  onChange={setExpReplyAnon}
+                />
+              </form>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       <ShareSheetModal
         open={Boolean(sharePayload)}

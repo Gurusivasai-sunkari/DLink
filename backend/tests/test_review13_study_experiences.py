@@ -36,7 +36,11 @@ def db_and_client() -> Generator[tuple[Session, TestClient], None, None]:
     db = TestingSession()
 
     def _override():
-        yield db
+        req_db = TestingSession()
+        try:
+            yield req_db
+        finally:
+            req_db.close()
 
     fastapi_app.dependency_overrides[get_db] = _override
     try:
