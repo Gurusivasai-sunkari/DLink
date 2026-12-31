@@ -87,6 +87,12 @@ export function mapBackendOpenMic(raw: any): OpenMicEntry {
     author: raw.isAnonymous ? undefined : mapAuthor(raw.author),
     likes: Number(raw.likes ?? 0),
     likedByMe: Boolean(raw.likedByMe),
+    reactions: raw.reactions ?? {
+      laugh: Number(raw.likes ?? 0),
+      fire: 0,
+      skull: 0,
+    },
+    myReaction: (raw.myReaction ?? (raw.likedByMe ? 'laugh' : '')) as '' | 'laugh' | 'fire' | 'skull',
     timestamp: formatTimeLabel(raw.createdAt),
   };
 }

@@ -276,6 +276,7 @@ def get_qotd(
     reply_react_counts: dict[str, dict[str, int]] = {}
     reply_my_reaction: dict[str, str] = {}
 
+    reply_total_counts: dict[str, int] = {}
     if resp_ids:
         reply_rows = (
             db.query(DailyQuestionResponseReply)
@@ -284,13 +285,27 @@ def get_qotd(
                 DailyQuestionResponseReply.responseId.in_(resp_ids),
                 DailyQuestionResponseReply.moderationStatus == ModerationStatus.PUBLISHED,
             )
-            .order_by(DailyQuestionResponseReply.createdAt.asc())
+            .order_by(DailyQuestionResponseReply.createdAt.asc(), DailyQuestionResponseReply.id.asc())
             .limit(500)
             .all()
         )
         reply_ids = [rep.id for rep in reply_rows]
         for rep in reply_rows:
             replies_by_resp.setdefault(rep.responseId, []).append(rep)
+        if len(reply_rows) == 500:
+            for rid, cnt in (
+                db.query(DailyQuestionResponseReply.responseId, func.count(DailyQuestionResponseReply.id))
+                .filter(
+                    DailyQuestionResponseReply.responseId.in_(resp_ids),
+                    DailyQuestionResponseReply.moderationStatus == ModerationStatus.PUBLISHED,
+                )
+                .group_by(DailyQuestionResponseReply.responseId)
+                .all()
+            ):
+                reply_total_counts[rid] = int(cnt)
+        else:
+            for rid, rlist in replies_by_resp.items():
+                reply_total_counts[rid] = len(rlist)
 
         resp_agg = (
             db.query(
@@ -352,6 +367,9 @@ def get_qotd(
                 "text": r.text,
                 "reactions": resp_react_counts.get(r.id, {"like": 0, "fire": 0, "laugh": 0}),
                 "myReaction": resp_my_reaction.get(r.id, ""),
+                "replyCount": reply_total_counts.get(r.id, len(replies_by_resp.get(r.id, []))),
+                "repliesHasMore": reply_total_counts.get(r.id, len(replies_by_resp.get(r.id, [])))
+                > len(replies_by_resp.get(r.id, [])),
                 "replies": [
                     {
                         "id": rep.id,
@@ -377,10 +395,114 @@ def get_qotd(
     }
 
 
+@router.get("/qotd/responses/{response_id}/replies")
+def list_qotd_replies(
+    response_id: str,
+    limit: int = Query(default=50, ge=1, le=100),
+    afterCreatedAt: str | None = Query(default=None),
+    afterId: str | None = Query(default=None),
+    auth: AuthPayload = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    from sqlalchemy import and_, case as _case, or_
+    from sqlalchemy.orm import joinedload
+
+    parent = (
+        db.query(DailyQuestionResponse.id)
+        .filter(
+            DailyQuestionResponse.id == response_id,
+            DailyQuestionResponse.moderationStatus == ModerationStatus.PUBLISHED,
+        )
+        .first()
+    )
+    if parent is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Response not found.")
+
+    base_q = db.query(DailyQuestionResponseReply).filter(
+        DailyQuestionResponseReply.responseId == response_id,
+        DailyQuestionResponseReply.moderationStatus == ModerationStatus.PUBLISHED,
+    )
+    total_count = base_q.count()
+
+    q = base_q.options(joinedload(DailyQuestionResponseReply.author))
+    if afterCreatedAt and afterId:
+        try:
+            cursor_dt = datetime.fromisoformat(afterCreatedAt.replace("Z", "+00:00"))
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid afterCreatedAt cursor.")
+        q = q.filter(
+            or_(
+                DailyQuestionResponseReply.createdAt > cursor_dt,
+                and_(
+                    DailyQuestionResponseReply.createdAt == cursor_dt,
+                    DailyQuestionResponseReply.id > afterId,
+                ),
+            )
+        )
+
+    rows = (
+        q.order_by(DailyQuestionResponseReply.createdAt.asc(), DailyQuestionResponseReply.id.asc())
+        .limit(limit + 1)
+        .all()
+    )
+    has_more = len(rows) > limit
+    page = rows[:limit]
+    reply_ids = [r.id for r in page]
+    counts_by_reply: dict[str, dict[str, int]] = {}
+    my_by_reply: dict[str, str] = {}
+    if reply_ids:
+        for rpid, rtype, cnt, is_mine in (
+            db.query(
+                DailyQuestionReplyReaction.replyId,
+                DailyQuestionReplyReaction.type,
+                func.count(DailyQuestionReplyReaction.id),
+                func.max(_case((DailyQuestionReplyReaction.userId == auth.user_id, 1), else_=0)),
+            )
+            .filter(DailyQuestionReplyReaction.replyId.in_(reply_ids))
+            .group_by(DailyQuestionReplyReaction.replyId, DailyQuestionReplyReaction.type)
+            .all()
+        ):
+            bucket = counts_by_reply.setdefault(rpid, {"like": 0, "fire": 0, "laugh": 0})
+            if rtype in bucket:
+                bucket[rtype] = int(cnt)
+            if is_mine:
+                my_by_reply[rpid] = rtype
+
+    next_cursor = (
+        {"afterCreatedAt": page[-1].createdAt.isoformat(), "afterId": page[-1].id}
+        if has_more and page
+        else None
+    )
+    return {
+        "replies": [
+            {
+                "id": rep.id,
+                "responseId": rep.responseId,
+                "parentReplyId": rep.parentReplyId,
+                "isAnonymous": bool(rep.isAnonymous),
+                "isOwn": rep.authorId == auth.user_id,
+                "authorLabel": "Anonymous Student"
+                if rep.isAnonymous
+                else (rep.author.displayName if rep.author else "Student"),
+                "author": None if rep.isAnonymous else _public_author(rep.author),
+                "text": rep.text,
+                "reactions": counts_by_reply.get(rep.id, {"like": 0, "fire": 0, "laugh": 0}),
+                "myReaction": my_by_reply.get(rep.id, ""),
+                "createdAt": rep.createdAt.isoformat(),
+            }
+            for rep in page
+        ],
+        "hasMore": has_more,
+        "nextCursor": next_cursor,
+        "totalCount": int(total_count),
+    }
+
+
 @router.post("/qotd/responses", status_code=status.HTTP_201_CREATED, dependencies=[Depends(content_write_rate_limiter)])
 def submit_qotd_response(
     body: QotdResponseRequest,
     request: Request,
+    response: Response,
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -396,13 +518,29 @@ def submit_qotd_response(
     )
     db.add(resp)
     try:
-        db.commit()
+        db.flush()
     except IntegrityError:
         db.rollback()
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="You have already answered today's Question of the Day.",
         )
+
+    if decision.flagged:
+        from app.models import ModerationLog
+        db.add(
+            ModerationLog(
+                contentId=resp.id,
+                contentType="qotd_response",
+                authorId=auth.user_id,
+                rawText=resp.text,
+                mlScore=float(getattr(decision, "ml_score", 0.0) or 0.0),
+                source=str(getattr(decision, "source", "rule_engine") or "rule_engine"),
+                adminDecision="pending",
+            )
+        )
+        response.status_code = status.HTTP_202_ACCEPTED
+    db.commit()
 
     author = None if resp.isAnonymous else (getattr(request.state, "current_user", None) or db.get(User, auth.user_id))
     author_label = "Anonymous Student" if resp.isAnonymous else (author.displayName if author else "Student")
@@ -414,16 +552,19 @@ def submit_qotd_response(
         "moderationStatus": resp.moderationStatus.value,
         "createdAt": resp.createdAt.isoformat(),
     }
-    if resp.moderationStatus == ModerationStatus.PUBLISHED:
+    question_id = q.id
+    is_published = resp.moderationStatus == ModerationStatus.PUBLISHED
+    db.close()
+    if is_published:
         emit_realtime_sync(
             "fun_zone:response_created",
-            {"questionId": q.id, "response": {**payload, "isOwn": False}},
+            {"questionId": question_id, "response": {**payload, "isOwn": False}},
             rooms=["campus:global", "role:admin"],
         )
     else:
         emit_realtime_sync(
             "fun_zone:response_pending",
-            {"questionId": q.id, "responseId": resp.id},
+            {"questionId": question_id, "responseId": payload["id"]},
             rooms=["role:admin"],
         )
 
@@ -598,6 +739,20 @@ def create_qotd_reply(
         moderationEvidence=decision.evidence,
     )
     db.add(reply)
+    db.flush()
+    if decision.flagged:
+        from app.models import ModerationLog
+        db.add(
+            ModerationLog(
+                contentId=reply.id,
+                contentType="qotd_reply",
+                authorId=auth.user_id,
+                rawText=reply.text,
+                mlScore=float(getattr(decision, "ml_score", 0.0) or 0.0),
+                source=str(getattr(decision, "source", "rule_engine") or "rule_engine"),
+                adminDecision="pending",
+            )
+        )
     db.commit()
     db.refresh(reply)
 

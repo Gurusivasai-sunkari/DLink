@@ -149,16 +149,26 @@ export function createExperienceLikeSequencer() {
       pendingCountByExp.set(expId, (pendingCountByExp.get(expId) ?? 0) + 1);
       return globalCounter;
     },
-    settle(expId: string): void {
+    settle(expId: string, token?: number): void {
       const nextCount = (pendingCountByExp.get(expId) ?? 1) - 1;
-      if (nextCount <= 0) pendingCountByExp.delete(expId);
-      else pendingCountByExp.set(expId, nextCount);
+      if (nextCount <= 0) {
+        pendingCountByExp.delete(expId);
+        // F09: Release settled tracking entry only if no newer token owns it.
+        if (token === undefined || latestTokenByExp.get(expId) === token) {
+          latestTokenByExp.delete(expId);
+        }
+      } else {
+        pendingCountByExp.set(expId, nextCount);
+      }
     },
     hasPending(expId: string): boolean {
       return (pendingCountByExp.get(expId) ?? 0) > 0;
     },
     isLatest(expId: string, token: number): boolean {
       return latestTokenByExp.get(expId) === token;
+    },
+    trackingSize(): number {
+      return latestTokenByExp.size + pendingCountByExp.size;
     },
     clearAll(): void {
       latestTokenByExp.clear();

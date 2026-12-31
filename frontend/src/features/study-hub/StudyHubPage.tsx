@@ -321,6 +321,8 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
   const expOwnedIdsRef = useRef<Set<string>>(new Set());
   const expScrollPosRef = useRef<number>(0);
   const expRefreshSeqRef = useRef(0);
+  // F07: Track current filter/search/viewer key in a ref so async reconnect callbacks never read stale closure values.
+  const activeFilterKeyRef = useRef<string>('');
   // F03/F07: Track detail selection ownership and seen/deleted reply IDs to avoid
   // double-counting and stale cross-experience updates.
   const selectedExpRef = useRef<StudyExperience | null>(null);
@@ -491,14 +493,15 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
     };
   }, [hasRealBackend, expFilter, debouncedExpSearch, user.id]);
 
-  // Realtime subscriptions + authoritative reconnect visibility merge (F02, F03, F04)
+  activeFilterKeyRef.current = `${expFilter}:${debouncedExpSearch}:${user.id}`;
+  // Realtime subscriptions + authoritative reconnect visibility merge (F02, F03, F04, F07)
   useEffect(() => {
     if (!hasRealBackend) return;
     const onRefresh = (ev: Event) => {
       const data = (ev as CustomEvent<any>).detail;
       if (!Array.isArray(data?.experiences)) return;
       const myRefreshSeq = ++expRefreshSeqRef.current;
-      const myFilterKey = `${expFilter}:${debouncedExpSearch}:${user.id}`;
+      const myFilterKey = activeFilterKeyRef.current;
       const incoming = data.experiences.map(mapServerExperience);
       const currentSnap = serverExperiencesRef.current ?? [];
       const headIds = new Set(incoming.map((x: StudyExperience) => x.id));
@@ -515,7 +518,7 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
         replyCounts?: Record<string, number>,
       ) => {
         if (myRefreshSeq !== expRefreshSeqRef.current) return;
-        if (myFilterKey !== `${expFilter}:${debouncedExpSearch}:${user.id}`) return;
+        if (myFilterKey !== activeFilterKeyRef.current) return;
         setServerExperiences((prev) => {
           const base = prev ?? [];
           const byId = new Map(base.map((x) => [x.id, x]));
@@ -1121,8 +1124,9 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
       const nextChain = prevChain
         .then(() => apiClient.toggleExperienceLike(expId))
         .then((res) => {
-          expLikeSequencerRef.current.settle(expId);
-          if (!expLikeSequencerRef.current.isLatest(expId, myToken)) return;
+          const isLatest = expLikeSequencerRef.current.isLatest(expId, myToken);
+          expLikeSequencerRef.current.settle(expId, myToken);
+          if (!isLatest) return;
           const safeLikes = Math.max(0, Number(res.likes || 0));
           setServerExperiences((prev) =>
             prev ? prev.map((e) => (e.id === expId ? { ...e, likedByMe: res.liked, likes: safeLikes } : e)) : prev,
@@ -1130,8 +1134,9 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
           setSelectedExp((cur) => (cur && cur.id === expId ? { ...cur, likedByMe: res.liked, likes: safeLikes } : cur));
         })
         .catch(() => {
-          expLikeSequencerRef.current.settle(expId);
-          if (!expLikeSequencerRef.current.isLatest(expId, myToken)) return;
+          const isLatest = expLikeSequencerRef.current.isLatest(expId, myToken);
+          expLikeSequencerRef.current.settle(expId, myToken);
+          if (!isLatest) return;
           setServerExperiences((prev) =>
             prev ? prev.map((e) => (e.id === expId ? { ...e, likedByMe: prevItemLiked, likes: prevItemLikes } : e)) : prev,
           );
@@ -1139,7 +1144,14 @@ export const StudyHubPage: React.FC<StudyHubPageProps> = ({
             cur && cur.id === expId ? { ...cur, likedByMe: prevItemLiked, likes: prevItemLikes } : cur,
           );
         });
-      expLikeChainRef.current.set(expId, nextChain.catch(() => {}));
+      const storedChain = nextChain.catch(() => {});
+      expLikeChainRef.current.set(expId, storedChain);
+      void storedChain.finally(() => {
+        // F09: Release settled chain promise only if it is still the active entry for this experience.
+        if (expLikeChainRef.current.get(expId) === storedChain) {
+          expLikeChainRef.current.delete(expId);
+        }
+      });
       return;
     }
     setExperiences((prev) =>

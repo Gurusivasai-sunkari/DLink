@@ -4789,7 +4789,12 @@ function SessionApp({ initialNotice, resetView }: {
             showToast(result?.heldForReview ? 'Submission held for moderation review.' : 'Shared to Creative Corner!');
           }}
           onToggleOpenMicLike={(entryId) => {
-            const prevSnapshot = openMic;
+            const target = openMic.find((e) => e.id === entryId);
+            if (!target) return;
+            const priorLikes = target.likes;
+            const priorLikedByMe = Boolean(target.likedByMe);
+            const priorReactions = target.reactions;
+            const priorMyReaction = target.myReaction;
             setOpenMic((prev) =>
               prev.map((e) =>
                 e.id === entryId
@@ -4822,13 +4827,30 @@ function SessionApp({ initialNotice, resetView }: {
                   );
                 })
                 .catch((err) => {
-                  setOpenMic(prevSnapshot);
+                  // F04: Item-scoped rollback only — never restore whole-array snapshot.
+                  setOpenMic((prev) =>
+                    prev.map((e) =>
+                      e.id === entryId
+                        ? {
+                            ...e,
+                            likes: priorLikes,
+                            likedByMe: priorLikedByMe,
+                            ...(priorReactions ? { reactions: priorReactions } : {}),
+                            ...(priorMyReaction !== undefined ? { myReaction: priorMyReaction } : {}),
+                          }
+                        : e
+                    )
+                  );
                   showToast(err instanceof Error ? err.message : 'Like failed', 'warning');
                 });
             }
           }}
           onReactOpenMic={(entryId, key) => {
-            const prevSnapshot = openMic;
+            const target = openMic.find((e) => e.id === entryId);
+            const priorReactions = target?.reactions ?? { laugh: target?.likes ?? 0, fire: 0, skull: 0 };
+            const priorMyReaction = target?.myReaction ?? (target?.likedByMe ? 'laugh' : '');
+            const priorLikes = target?.likes ?? 0;
+            const priorLikedByMe = Boolean(target?.likedByMe);
             if (hasBackendAuth()) {
               apiClient
                 .reactCreativeEntry(entryId, key)
@@ -4848,7 +4870,20 @@ function SessionApp({ initialNotice, resetView }: {
                   );
                 })
                 .catch((err) => {
-                  setOpenMic(prevSnapshot);
+                  // F04: Item-scoped rollback only — never restore whole-array snapshot.
+                  setOpenMic((prev) =>
+                    prev.map((e) =>
+                      e.id === entryId
+                        ? {
+                            ...e,
+                            reactions: priorReactions,
+                            myReaction: priorMyReaction,
+                            likes: priorLikes,
+                            likedByMe: priorLikedByMe,
+                          }
+                        : e
+                    )
+                  );
                   showToast(err instanceof Error ? err.message : 'Reaction failed', 'warning');
                 });
             }

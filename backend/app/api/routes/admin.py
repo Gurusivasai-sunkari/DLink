@@ -1721,7 +1721,14 @@ def decide_ml_moderation_log(
             detail="This moderation log entry has already been reviewed.",
         )
 
-    supported_content_types = {"post", "comment", "study_experience", "study_exp_reply"}
+    supported_content_types = {
+        "post",
+        "comment",
+        "study_experience",
+        "study_exp_reply",
+        "qotd_response",
+        "qotd_reply",
+    }
     if log.contentType not in supported_content_types:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -1764,8 +1771,16 @@ def decide_ml_moderation_log(
     deleted_exp: StudyExperience | None = None
     approved_exp_reply: StudyExperienceReply | None = None
     deleted_exp_reply: StudyExperienceReply | None = None
+    approved_qotd_resp: DailyQuestionResponse | None = None
+    deleted_qotd_resp: DailyQuestionResponse | None = None
+    approved_qotd_reply: DailyQuestionResponseReply | None = None
+    approved_qotd_reply_question_id: str | None = None
+    deleted_qotd_reply: DailyQuestionResponseReply | None = None
+    deleted_qotd_reply_question_id: str | None = None
     was_published_exp_removed = False
     was_published_exp_reply_removed = False
+    was_published_qotd_resp_removed = False
+    was_published_qotd_reply_removed = False
     issued_slip: PinkSlip | None = None
     slip_notifs: list[Notification] = []
     escalated_to_super_admin = False
@@ -1806,6 +1821,29 @@ def decide_ml_moderation_log(
                     )
                 rep.moderationStatus = ModerationStatus.PUBLISHED
                 approved_exp_reply = rep
+        elif log.contentType == "qotd_response":
+            qresp = db.query(DailyQuestionResponse).filter(DailyQuestionResponse.id == log.contentId).first()
+            if qresp is not None and qresp.moderationStatus == ModerationStatus.PENDING_REVIEW:
+                qresp.moderationStatus = ModerationStatus.PUBLISHED
+                approved_qotd_resp = qresp
+        elif log.contentType == "qotd_reply":
+            qrep = db.query(DailyQuestionResponseReply).filter(DailyQuestionResponseReply.id == log.contentId).first()
+            if qrep is not None and qrep.moderationStatus == ModerationStatus.PENDING_REVIEW:
+                parent_qresp = (
+                    db.query(DailyQuestionResponse)
+                    .filter(DailyQuestionResponse.id == qrep.responseId)
+                    .with_for_update()
+                    .first()
+                )
+                if parent_qresp is None or parent_qresp.moderationStatus != ModerationStatus.PUBLISHED:
+                    db.rollback()
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail="Cannot approve reply because its parent response is removed or unavailable.",
+                    )
+                qrep.moderationStatus = ModerationStatus.PUBLISHED
+                approved_qotd_reply = qrep
+                approved_qotd_reply_question_id = parent_qresp.questionId
     elif body.decision == "removed_strike":
         if log.contentType == "post":
             post = db.query(Post).filter(Post.id == log.contentId).first()
@@ -1846,6 +1884,26 @@ def decide_ml_moderation_log(
                 rep.moderationStatus = ModerationStatus.REMOVED
                 content_removed = True
                 deleted_exp_reply = rep
+        elif log.contentType == "qotd_response":
+            qresp = db.query(DailyQuestionResponse).filter(DailyQuestionResponse.id == log.contentId).first()
+            if qresp is not None and qresp.moderationStatus != ModerationStatus.REMOVED:
+                was_published_qotd_resp_removed = qresp.moderationStatus == ModerationStatus.PUBLISHED
+                qresp.moderationStatus = ModerationStatus.REMOVED
+                content_removed = True
+                deleted_qotd_resp = qresp
+        elif log.contentType == "qotd_reply":
+            qrep = db.query(DailyQuestionResponseReply).filter(DailyQuestionResponseReply.id == log.contentId).first()
+            if qrep is not None and qrep.moderationStatus != ModerationStatus.REMOVED:
+                was_published_qotd_reply_removed = qrep.moderationStatus == ModerationStatus.PUBLISHED
+                qrep.moderationStatus = ModerationStatus.REMOVED
+                content_removed = True
+                deleted_qotd_reply = qrep
+                parent_q = (
+                    db.query(DailyQuestionResponse.questionId)
+                    .filter(DailyQuestionResponse.id == qrep.responseId)
+                    .first()
+                )
+                deleted_qotd_reply_question_id = parent_q[0] if parent_q else None
 
         # Finalized owner policy: Remove + Strike uses the single authoritative
         # Pink Slip workflow (1 -> #1, 2 -> #2, 3 -> #3 + Super Admin escalation,
@@ -1856,6 +1914,8 @@ def decide_ml_moderation_log(
             "comment": "Comment",
             "study_experience": "StudyExperience",
             "study_exp_reply": "StudyExperienceReply",
+            "qotd_response": "DailyQuestionResponse",
+            "qotd_reply": "DailyQuestionReply",
         }
         eff_target_type = target_type_map[log.contentType]
         target_user = db.query(User).filter(User.id == log.authorId).first()
@@ -2015,6 +2075,45 @@ def decide_ml_moderation_log(
             },
         }
         emits.append(("study:experience_reply_created", {"experienceId": approved_exp_reply.experienceId, "reply": pub_rep}, ["campus:global"]))
+    elif approved_qotd_resp is not None:
+        qr_author = None if approved_qotd_resp.isAnonymous else db.query(User).filter(User.id == approved_qotd_resp.authorId).first()
+        pub_qresp = {
+            "id": approved_qotd_resp.id,
+            "isAnonymous": bool(approved_qotd_resp.isAnonymous),
+            "isOwn": False,
+            "authorLabel": "Anonymous Student"
+            if approved_qotd_resp.isAnonymous
+            else (qr_author.displayName if qr_author else "Student"),
+            "text": approved_qotd_resp.text,
+            "reactions": {"like": 0, "fire": 0, "laugh": 0},
+            "myReaction": "",
+            "replies": [],
+            "moderationStatus": approved_qotd_resp.moderationStatus.value,
+            "createdAt": approved_qotd_resp.createdAt.isoformat(),
+        }
+        emits.append(("fun_zone:response_created", {"questionId": approved_qotd_resp.questionId, "response": pub_qresp}, ["campus:global", "role:admin"]))
+        emits.append(("fun_zone:response_owned", {"questionId": approved_qotd_resp.questionId, "responseId": approved_qotd_resp.id, "isOwn": True}, [f"user:{approved_qotd_resp.authorId}"]))
+    elif approved_qotd_reply is not None:
+        from app.api.routes.fun_zone import _public_author
+        qrep_author = None if approved_qotd_reply.isAnonymous else db.query(User).filter(User.id == approved_qotd_reply.authorId).first()
+        pub_qrep = {
+            "id": approved_qotd_reply.id,
+            "responseId": approved_qotd_reply.responseId,
+            "parentReplyId": approved_qotd_reply.parentReplyId,
+            "isAnonymous": bool(approved_qotd_reply.isAnonymous),
+            "isOwn": False,
+            "authorLabel": "Anonymous Student"
+            if approved_qotd_reply.isAnonymous
+            else (qrep_author.displayName if qrep_author else "Student"),
+            "author": None if approved_qotd_reply.isAnonymous else _public_author(qrep_author),
+            "text": approved_qotd_reply.text,
+            "reactions": {"like": 0, "fire": 0, "laugh": 0},
+            "myReaction": "",
+            "moderationStatus": approved_qotd_reply.moderationStatus.value,
+            "createdAt": approved_qotd_reply.createdAt.isoformat(),
+        }
+        emits.append(("fun_zone:reply_created", {"questionId": approved_qotd_reply_question_id, "responseId": approved_qotd_reply.responseId, "reply": pub_qrep}, ["campus:global", "role:admin"]))
+        emits.append(("fun_zone:reply_owned", {"responseId": approved_qotd_reply.responseId, "replyId": approved_qotd_reply.id, "isOwn": True}, [f"user:{approved_qotd_reply.authorId}"]))
 
     if deleted_post is not None:
         emits.append(("post:deleted", {"id": deleted_post.id}, _post_rooms(deleted_post)))
@@ -2026,6 +2125,10 @@ def decide_ml_moderation_log(
         emits.append(("study:experience_deleted", {"id": deleted_exp.id}, ["campus:global"]))
     elif deleted_exp_reply is not None and was_published_exp_reply_removed:
         emits.append(("study:experience_reply_deleted", {"experienceId": deleted_exp_reply.experienceId, "replyId": deleted_exp_reply.id}, ["campus:global"]))
+    elif deleted_qotd_resp is not None and was_published_qotd_resp_removed:
+        emits.append(("fun_zone:response_deleted", {"id": deleted_qotd_resp.id, "questionId": deleted_qotd_resp.questionId}, ["campus:global", "role:admin"]))
+    elif deleted_qotd_reply is not None and was_published_qotd_reply_removed:
+        emits.append(("fun_zone:reply_deleted", {"responseId": deleted_qotd_reply.responseId, "questionId": deleted_qotd_reply_question_id, "replyId": deleted_qotd_reply.id}, ["campus:global", "role:admin"]))
 
     pending_notifs: list[Notification] = []
     if author_notif is not None:

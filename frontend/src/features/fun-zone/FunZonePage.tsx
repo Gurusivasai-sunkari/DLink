@@ -121,6 +121,8 @@ interface CampusShotItem {
   timestamp: string;
   likes: number;
   likedByMe?: boolean;
+  reactions?: { laugh: number; fire: number; skull: number };
+  myReaction?: '' | 'laugh' | 'fire' | 'skull';
   fallbackGradient: string;
   fromOpenMic?: boolean;
 }
@@ -129,9 +131,11 @@ interface QotdReplyItem {
   id: string;
   authorLabel: string;
   isAnonymous: boolean;
+  isOwn?: boolean;
   author?: PublicAuthor;
   text: string;
   timestamp: string;
+  createdAt?: string;
   reactions: Record<QotdQuickReaction, number>;
   myReaction?: QotdQuickReaction | '';
 }
@@ -140,11 +144,14 @@ interface QotdAnswerItem {
   id: string;
   authorLabel: string;
   isAnonymous: boolean;
+  isOwn?: boolean;
   author?: PublicAuthor;
   text: string;
   timestamp: string;
   reactions: Record<QotdQuickReaction, number>;
   myReaction?: QotdQuickReaction | '';
+  replyCount?: number;
+  repliesHasMore?: boolean;
   replies: QotdReplyItem[];
 }
 
@@ -713,6 +720,8 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
               timestamp: 'Today',
               reactions: r.reactions ?? { like: 0, fire: 0, laugh: 0 },
               myReaction: (r.myReaction ?? '') as '' | 'like' | 'fire' | 'laugh',
+              replyCount: typeof r.replyCount === 'number' ? r.replyCount : Array.isArray(r.replies) ? r.replies.length : 0,
+              repliesHasMore: Boolean(r.repliesHasMore),
               replies: Array.isArray(r.replies) ? r.replies.map((rep: any) => ({
                 ...rep,
                 timestamp: rep.timestamp || 'Today',
@@ -1056,6 +1065,8 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
         timestamp: e.timestamp,
         likes: e.likes,
         likedByMe: e.likedByMe,
+        reactions: e.reactions,
+        myReaction: e.myReaction,
         fallbackGradient: SHOT_GRADIENTS[idx % SHOT_GRADIENTS.length],
         fromOpenMic: true,
         isOwn: e.isOwn,
@@ -1090,6 +1101,10 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
   ) => {
     setPoppingReaction(`${itemId}-${key}`);
     setTimeout(() => setPoppingReaction(null), 260);
+    if (hasBackend && onReactOpenMic) {
+      onReactOpenMic(itemId, key);
+      return;
+    }
     setExtraReactions((prev) => {
       const curr = prev[itemId] || {
         laugh: baseLikes,
@@ -1109,9 +1124,6 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
       }
       return { ...prev, [itemId]: next };
     });
-    if (hasBackend && onReactOpenMic) {
-      onReactOpenMic(itemId, key);
-    }
   };
 
   const createMediaDeps = (useBackend: boolean) => ({
@@ -1274,7 +1286,15 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
   };
 
   const toggleQotdAnswerReaction = (answerId: string, key: QotdQuickReaction) => {
-    const prevSnapshot = qotdAnswers;
+    const target = qotdAnswers.find((a) => a.id === answerId);
+    if (!target) return;
+    const priorReactions = { ...(target.reactions || { like: 0, fire: 0, laugh: 0 }) };
+    const priorMyReaction = target.myReaction ?? '';
+    // F09: Bound map size cleanly.
+    if (qotdAnswerUpdatedAtRef.current.size >= 500) {
+      const oldest = qotdAnswerUpdatedAtRef.current.keys().next().value;
+      if (oldest !== undefined) qotdAnswerUpdatedAtRef.current.delete(oldest);
+    }
     qotdAnswerUpdatedAtRef.current.set(answerId, Date.now());
     setQotdAnswers((prev) =>
       prev.map((a) => {
@@ -1307,7 +1327,14 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
           );
         })
         .catch(() => {
-          setQotdAnswers(prevSnapshot);
+          // F04: Roll back ONLY the affected answer's reaction state; preserve unrelated arrivals & deletions.
+          setQotdAnswers((prev) =>
+            prev.map((a) =>
+              a.id === answerId
+                ? { ...a, reactions: priorReactions, myReaction: priorMyReaction }
+                : a
+            )
+          );
           onNotify('Could not update reaction.');
         });
     }
@@ -1318,7 +1345,11 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
     replyId: string,
     key: QotdQuickReaction
   ) => {
-    const prevSnapshot = qotdAnswers;
+    const parent = qotdAnswers.find((a) => a.id === answerId);
+    const targetReply = parent?.replies?.find((r) => r.id === replyId);
+    if (!targetReply) return;
+    const priorReactions = { ...(targetReply.reactions || { like: 0, fire: 0, laugh: 0 }) };
+    const priorMyReaction = targetReply.myReaction ?? '';
     setQotdAnswers((prev) =>
       prev.map((a) => {
         if (a.id !== answerId) return a;
@@ -1363,11 +1394,27 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
           );
         })
         .catch(() => {
-          setQotdAnswers(prevSnapshot);
+          // F04: Roll back ONLY the affected reply's reaction state; preserve unrelated arrivals & deletions.
+          setQotdAnswers((prev) =>
+            prev.map((a) =>
+              a.id === answerId
+                ? {
+                    ...a,
+                    replies: (a.replies ?? []).map((r) =>
+                      r.id === replyId
+                        ? { ...r, reactions: priorReactions, myReaction: priorMyReaction }
+                        : r
+                    ),
+                  }
+                : a
+            )
+          );
           onNotify('Could not update reply reaction.');
         });
     }
   };
+
+  const qotdReplyInFlightRef = useRef<Set<string>>(new Set());
 
   const handleQotdReplySubmit = (
     e: React.FormEvent,
@@ -1377,20 +1424,32 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
     e.preventDefault();
     const raw = qotdReplyInput.trim();
     if (!raw) return;
+    if (qotdReplyInFlightRef.current.has(answerId)) return;
     const mentionPrefix = targetName ? `@${targetName}` : '';
     const trimmed =
       mentionPrefix && !raw.toLowerCase().startsWith(mentionPrefix.toLowerCase())
         ? `${mentionPrefix} ${raw}`
         : raw;
+    const submittedRaw = qotdReplyInput;
+    const submittedParentReplyId =
+      qotdReplyTarget && qotdReplyTarget.answerId === answerId && qotdReplyTarget.targetId !== answerId
+        ? qotdReplyTarget.targetId
+        : null;
 
     if (hasBackend) {
+      qotdReplyInFlightRef.current.add(answerId);
       void apiClient
-        .createQotdReply(answerId, { text: trimmed, isAnonymous: qotdReplyAnon })
+        .createQotdReply(answerId, {
+          text: trimmed,
+          isAnonymous: qotdReplyAnon,
+          parentReplyId: submittedParentReplyId,
+        })
         .then((res) => {
+          // F08: Only clear draft/target if the user has NOT moved to another target or typed newer text.
+          setQotdReplyInput((cur) => (cur === submittedRaw ? '' : cur));
+          setQotdReplyTarget((cur) => (cur && cur.answerId === answerId ? null : cur));
           if (res.heldForReview) {
             onNotify('Reply submitted for moderation review.');
-            setQotdReplyInput('');
-            setQotdReplyTarget(null);
             return;
           }
           const rep = res.reply;
@@ -1422,12 +1481,13 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
             );
           }
           setQotdOpenReplies((prev) => ({ ...prev, [answerId]: true }));
-          setQotdReplyInput('');
-          setQotdReplyTarget(null);
           onNotify('Reply posted!');
         })
         .catch((err) => {
           onNotify(err instanceof Error ? err.message : 'Unable to post reply.');
+        })
+        .finally(() => {
+          qotdReplyInFlightRef.current.delete(answerId);
         });
       return;
     }
@@ -1466,11 +1526,12 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
     onNotify('Reply posted!');
   };
 
+  // F01: targetType is REQUIRED (no unsafe default to DailyQuestionResponse).
   const handleReportQotd = (
     id: string,
     snippet: string,
     isAnonymousTarget: boolean,
-    targetType: 'DailyQuestionResponse' | 'DailyQuestionReply' = 'DailyQuestionResponse',
+    targetType: 'DailyQuestionResponse' | 'DailyQuestionReply',
   ) => {
     setQotdMenuId(null);
     if (onReportQotdContent) {
@@ -2163,7 +2224,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                                 <button
                                   type="button"
                                   onClick={() =>
-                                    handleReportQotd(ans.id, ans.text, ans.isAnonymous)
+                                    handleReportQotd(ans.id, ans.text, ans.isAnonymous, 'DailyQuestionResponse')
                                   }
                                   className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-rose-600 hover:bg-rose-50 cursor-pointer"
                                 >
@@ -2349,7 +2410,8 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                                               handleReportQotd(
                                                 rep.id,
                                                 rep.text,
-                                                rep.isAnonymous
+                                                rep.isAnonymous,
+                                                'DailyQuestionReply'
                                               )
                                             }
                                             className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-rose-600 hover:bg-rose-50 cursor-pointer"
@@ -2455,6 +2517,49 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                             </div>
                           );
                         })}
+                        {(ans.repliesHasMore || (typeof ans.replyCount === 'number' && ans.replyCount > replies.length)) && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (!hasBackend) return;
+                              const last = replies[replies.length - 1];
+                              void apiClient
+                                .listQotdReplies(ans.id, {
+                                  limit: 50,
+                                  ...(last?.createdAt ? { afterCreatedAt: last.createdAt, afterId: last.id } : {}),
+                                })
+                                .then((page) => {
+                                  setQotdAnswers((prev) =>
+                                    prev.map((a) => {
+                                      if (a.id !== ans.id) return a;
+                                      const existing = new Set(a.replies.map((x) => x.id));
+                                      const added = page.replies
+                                        .filter((rep: any) => !existing.has(rep.id))
+                                        .map((rep: any) => ({
+                                          ...rep,
+                                          timestamp: rep.timestamp || 'Today',
+                                          reactions: rep.reactions ?? { like: 0, fire: 0, laugh: 0 },
+                                          myReaction: (rep.myReaction ?? '') as '' | 'like' | 'fire' | 'laugh',
+                                        }));
+                                      return {
+                                        ...a,
+                                        replies: [...a.replies, ...added],
+                                        replyCount: page.totalCount,
+                                        repliesHasMore: page.hasMore,
+                                      };
+                                    })
+                                  );
+                                })
+                                .catch(() => {});
+                            }}
+                            className="pl-5 text-xs font-semibold text-[#9A3412] hover:underline cursor-pointer"
+                          >
+                            Load more replies
+                            {typeof ans.replyCount === 'number' && ans.replyCount > replies.length
+                              ? ` (${ans.replyCount - replies.length} remaining)`
+                              : ''}
+                          </button>
+                        )}
                       </div>
                     )}
 
@@ -2791,11 +2896,14 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
 
                 if (entry.kind === 'shots') {
                   const shot = entry.item;
-                  const rx = extraReactions[shot.id] || {
-                    laugh: shot.likes,
-                    fire: 0,
-                    skull: 0,
-                  };
+                  const rx =
+                    hasBackend && shot.fromOpenMic && shot.reactions
+                      ? { ...shot.reactions, my: shot.myReaction || undefined }
+                      : extraReactions[shot.id] || {
+                          laugh: shot.likes,
+                          fire: 0,
+                          skull: 0,
+                        };
 
                   return (
                     <article
@@ -2846,7 +2954,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                               type="button"
                               onClick={() => {
                                 handleReactExtra(shot.id, pill.key, shot.likes);
-                                if (shot.fromOpenMic && pill.key === 'laugh') {
+                                if (!hasBackend && shot.fromOpenMic && pill.key === 'laugh') {
                                   onToggleOpenMicLike(shot.id);
                                 }
                               }}
@@ -2883,11 +2991,14 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                 }
 
                 const creative = entry.item;
-                const rx = extraReactions[creative.id] || {
-                  laugh: creative.likes,
-                  fire: 0,
-                  skull: 0,
-                };
+                const rx =
+                  hasBackend && creative.reactions
+                    ? { ...creative.reactions, my: creative.myReaction || undefined }
+                    : extraReactions[creative.id] || {
+                        laugh: creative.likes,
+                        fire: 0,
+                        skull: 0,
+                      };
                 const authorName = creative.isAnonymous
                   ? 'Anonymous Student'
                   : creative.author?.name || 'DLink Student';
@@ -2940,7 +3051,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                               type="button"
                               onClick={() => {
                                 handleReactExtra(creative.id, pill.key, creative.likes);
-                                if (pill.key === 'laugh') {
+                                if (!hasBackend && pill.key === 'laugh') {
                                   onToggleOpenMicLike(creative.id);
                                 }
                               }}
@@ -3017,7 +3128,7 @@ export const FunZonePage: React.FC<FunZonePageProps> = ({
                             type="button"
                             onClick={() => {
                               handleReactExtra(creative.id, pill.key, creative.likes);
-                              if (pill.key === 'laugh') {
+                              if (!hasBackend && pill.key === 'laugh') {
                                 onToggleOpenMicLike(creative.id);
                               }
                             }}

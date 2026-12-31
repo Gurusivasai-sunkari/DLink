@@ -896,6 +896,11 @@ export const apiClient = {
         isOwn?: boolean;
         authorLabel: string;
         text: string;
+        reactions?: { like: number; fire: number; laugh: number };
+        myReaction?: '' | 'like' | 'fire' | 'laugh';
+        replyCount?: number;
+        repliesHasMore?: boolean;
+        replies?: any[];
         createdAt: string;
       }>;
     }>('/api/fun-zone/qotd');
@@ -922,6 +927,16 @@ export const apiClient = {
     return request<{ reply: any; heldForReview?: boolean }>(
       `/api/fun-zone/qotd/responses/${encodeURIComponent(responseId)}/replies`,
       { method: 'POST', body: JSON.stringify(payload) }
+    );
+  },
+  listQotdReplies(responseId: string, params: { limit?: number; afterCreatedAt?: string; afterId?: string } = {}) {
+    const q = new URLSearchParams();
+    if (params.limit) q.set('limit', String(params.limit));
+    if (params.afterCreatedAt) q.set('afterCreatedAt', params.afterCreatedAt);
+    if (params.afterId) q.set('afterId', params.afterId);
+    const qs = q.toString();
+    return request<{ replies: any[]; hasMore: boolean; nextCursor: { afterCreatedAt: string; afterId: string } | null; totalCount: number }>(
+      `/api/fun-zone/qotd/responses/${encodeURIComponent(responseId)}/replies${qs ? `?${qs}` : ''}`
     );
   },
   reactQotdReply(replyId: string, type: 'like' | 'fire' | 'laugh') {
