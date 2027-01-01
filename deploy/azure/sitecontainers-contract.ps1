@@ -66,4 +66,13 @@ Assert-Check ($redis.condition -eq "[variables('useRedis')]") "Redis sidecar mus
 # 7. Ensure no hardcoded real secrets or tenant/subscription IDs
 Assert-Check ($raw -notmatch '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}') "Template must not contain hardcoded GUIDs"
 
-Write-Host "appservice-sitecontainers.bicep contract: PASS (all 7 sections verified)"
+# 8. Validated database pool parameters (default 8+2 for two-worker mode, enforced over runtimeSettings)
+$poolParam = $t.parameters.databasePoolSize
+$ovfParam = $t.parameters.databaseMaxOverflow
+Assert-Check ($null -ne $poolParam -and $poolParam.defaultValue -eq 8 -and $poolParam.minValue -eq 1 -and $poolParam.maxValue -eq 10) "databasePoolSize must default to 8 with bounds [1, 10]"
+Assert-Check ($null -ne $ovfParam -and $ovfParam.defaultValue -eq 2 -and $ovfParam.minValue -eq 0 -and $ovfParam.maxValue -eq 2) "databaseMaxOverflow must default to 2 with bounds [0, 2]"
+Assert-Check ($es.DB_POOL_SIZE -match "parameters\('databasePoolSize'\)" -and $es.DB_POOL_SIZE -match "'5'") "DB_POOL_SIZE must use validated databasePoolSize param for 2-worker mode and preserve '5' for 1-worker"
+Assert-Check ($es.DB_MAX_OVERFLOW -match "parameters\('databaseMaxOverflow'\)" -and $es.DB_MAX_OVERFLOW -match "'5'") "DB_MAX_OVERFLOW must use validated databaseMaxOverflow param for 2-worker mode and preserve '5' for 1-worker"
+Assert-Check ($raw -match "union\(parameters\('runtimeSettings'\),\s*variables\('enforcedSettings'\)\)") "appSettings must still apply enforcedSettings last"
+
+Write-Host "appservice-sitecontainers.bicep contract: PASS (all 8 sections verified)"

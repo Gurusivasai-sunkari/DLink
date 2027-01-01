@@ -9,6 +9,8 @@
   "image": "ghcr.io/__TEAM__/__PRIVATE_IMAGE__@sha256:__VERIFIED_DIGEST__",
   "redisImage": "redis:7.4-alpine@sha256:__VERIFIED_REDIS_DIGEST__",
   "uvicornWorkers": "2",
+  "databasePoolSize": 8,
+  "databaseMaxOverflow": 2,
   "frontendOrigin": "https://__PROJECT__.pages.dev",
   "environmentId": "production",
   "customApiHostname": "",

@@ -13,6 +13,12 @@ param environmentId string = 'production'
 param customApiHostname string = ''
 @allowed(['1', '2'])
 param uvicornWorkers string = '2'
+@minValue(1)
+@maxValue(10)
+param databasePoolSize int = 8
+@minValue(0)
+@maxValue(2)
+param databaseMaxOverflow int = 2
 @allowed(['/api/health/live'])
 param healthCheckPath string = '/api/health/live'
 @description('Read-only GHCR username for pulling the private main backend image.')
@@ -49,8 +55,8 @@ var enforcedSettings = {
   REALTIME_MANAGER: useRedis ? 'redis' : 'memory'
   RATE_LIMIT_BACKEND: useRedis ? 'redis' : 'memory'
   MULTI_INSTANCE_MODE: useRedis ? 'true' : 'false'
-  DB_POOL_SIZE: useRedis ? '6' : '5'
-  DB_MAX_OVERFLOW: useRedis ? '2' : '5'
+  DB_POOL_SIZE: useRedis ? string(databasePoolSize) : '5'
+  DB_MAX_OVERFLOW: useRedis ? string(databaseMaxOverflow) : '5'
   AUTH_IDLE_DISCONNECT_SECONDS: '240'
   OMP_NUM_THREADS: '1'
   OPENBLAS_NUM_THREADS: '1'
