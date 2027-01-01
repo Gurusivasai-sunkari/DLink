@@ -108,20 +108,40 @@ def get_async_redis_pubsub_client() -> aioredis.Redis | None:
     return _async_pubsub_client
 
 
-def check_redis_readiness() -> Literal["disabled", "connected", "unreachable"]:
-    """Ping Redis without exposing connection strings or credentials."""
+def check_redis_readiness(timeout_seconds: float = 0.8) -> Literal["disabled", "connected", "unreachable"]:
+    """Bounded Redis readiness probe bypassing the app pool retries (fails fast, never logs URLs)."""
     if not is_redis_configured():
         return "disabled"
-    client = get_redis_client()
-    if client is None:
+    settings = get_settings()
+    raw_url = settings.redis_url.strip()
+    if not raw_url:
         return "disabled"
+    bounded = max(0.2, min(float(timeout_seconds), 1.5))
+    probe: redis.Redis | None = None
     try:
-        if client.ping():
+        from redis.backoff import NoBackoff
+        from redis.retry import Retry
+
+        probe = redis.from_url(
+            raw_url,
+            decode_responses=True,
+            socket_connect_timeout=bounded,
+            socket_timeout=bounded,
+            retry=Retry(NoBackoff(), 0),
+            retry_on_timeout=False,
+        )
+        if probe.ping():
             return "connected"
         return "unreachable"
     except Exception as exc:
         logger.warning("Redis readiness check failed (%s)", type(exc).__name__)
         return "unreachable"
+    finally:
+        if probe is not None:
+            try:
+                probe.close()
+            except Exception:
+                pass
 
 
 async def close_redis_clients() -> None:

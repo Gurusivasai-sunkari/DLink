@@ -840,30 +840,38 @@ def list_experiences(
     viewer_likes: set[str] = set()
     reply_counts: dict[str, int] = {}
     if exp_ids:
-        like_counts = dict(
-            db.query(StudyExperienceLike.experienceId, func.count(StudyExperienceLike.id))
+        from sqlalchemy import case as _case, literal as _literal, union_all as _union_all
+
+        like_agg = (
+            db.query(
+                _literal("like").label("kind"),
+                StudyExperienceLike.experienceId.label("eid"),
+                func.count(StudyExperienceLike.id).label("cnt"),
+                func.max(_case((StudyExperienceLike.userId == auth.user_id, 1), else_=0)).label("is_mine"),
+            )
             .filter(StudyExperienceLike.experienceId.in_(exp_ids))
             .group_by(StudyExperienceLike.experienceId)
-            .all()
         )
-        viewer_likes = {
-            r[0]
-            for r in db.query(StudyExperienceLike.experienceId)
-            .filter(
-                StudyExperienceLike.experienceId.in_(exp_ids),
-                StudyExperienceLike.userId == auth.user_id,
+        reply_agg = (
+            db.query(
+                _literal("reply").label("kind"),
+                StudyExperienceReply.experienceId.label("eid"),
+                func.count(StudyExperienceReply.id).label("cnt"),
+                _literal(0).label("is_mine"),
             )
-            .all()
-        }
-        reply_counts = dict(
-            db.query(StudyExperienceReply.experienceId, func.count(StudyExperienceReply.id))
             .filter(
                 StudyExperienceReply.experienceId.in_(exp_ids),
                 StudyExperienceReply.moderationStatus == ModerationStatus.PUBLISHED,
             )
             .group_by(StudyExperienceReply.experienceId)
-            .all()
         )
+        for kind, eid, cnt, is_mine in db.execute(_union_all(like_agg.statement, reply_agg.statement)).all():
+            if kind == "like":
+                like_counts[eid] = int(cnt)
+                if is_mine:
+                    viewer_likes.add(eid)
+            else:
+                reply_counts[eid] = int(cnt)
 
     items = [
         _serialize_experience(

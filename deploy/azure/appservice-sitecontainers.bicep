@@ -7,7 +7,7 @@ param webAppName string
 param sku string = 'B2'
 param image string
 @description('Pinned Redis container digest (localhost-only sidecar, no public ingress).')
-param redisImage string = 'redis:7.4-alpine@sha256:810e0a3c1f63d027f5080f1a296126c1567827d48e662b1b26d9f9f60c32136b'
+param redisImage string = 'redis:7.4-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe'
 param frontendOrigin string
 param environmentId string = 'production'
 param customApiHostname string = ''
