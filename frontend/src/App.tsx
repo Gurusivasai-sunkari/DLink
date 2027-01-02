@@ -1305,7 +1305,7 @@ function SessionApp({ initialNotice, resetView }: {
             if (renderedFeedRef.current.posts.some((p) => p.id === ev.id)) return;
             if (pendingFeedPostsRef.current.some((p) => p.id === ev.id)) return;
             void apiClient
-              .getPost(ev.id, effectSessionSignal, { recordView: false })
+              .getPost(ev.id, effectSessionSignal, { recordView: false, commentLimit: 3, replyLimit: 2 })
               .then((res) => {
                 if (effectSessionSignal.aborted || !isMountedRef.current || !res?.post) return;
                 const mapped = mapBackendPost(res.post, currentUserIdRef.current);
@@ -2932,8 +2932,7 @@ function SessionApp({ initialNotice, resetView }: {
         return reacted;
       },
       reconcile: async () => {
-        const { post: raw } = await apiClient.getPost(postId, AbortSignal.timeout(3000), { recordView: false });
-        const fresh = mapBackendPost(raw, user.id);
+        const fresh = await apiClient.getPostState(postId, AbortSignal.timeout(3000));
         if (owns()) updatePostInteraction(postId, (item) => ({
           ...item, likes: fresh.likes, reactions: fresh.reactions,
           myReaction: fresh.myReaction, likedByMe: fresh.likedByMe,
@@ -3006,7 +3005,7 @@ function SessionApp({ initialNotice, resetView }: {
 
     try {
       const result = await deleteWithReconciliation(op.owns, () => apiClient.deletePost(postId), async () => {
-        const { post: raw } = await apiClient.getPost(postId, AbortSignal.timeout(3000), { recordView: false });
+        const { post: raw } = await apiClient.getPost(postId, AbortSignal.timeout(3000), { recordView: false, commentLimit: 3, replyLimit: 2 });
         return mapBackendPost(raw, user.id);
       });
       if (!op.owns()) return;
@@ -3351,9 +3350,12 @@ function SessionApp({ initialNotice, resetView }: {
         async () => { if (hasBackendAuth()) await apiClient.deleteComment(postId, commentId); },
         async () => {
           try {
-            const { post: fresh } = await apiClient.getPost(postId, AbortSignal.timeout(3000), { recordView: false });
-            return mapBackendPost(fresh, user.id);
+            await apiClient.getCommentState(postId, commentId, AbortSignal.timeout(3000));
+            return { ...post, comments: [{ id: commentId } as any] };
           } catch (error) {
+            if (error instanceof ApiError && error.status === 404) {
+              return withoutReplies(post, new Set([commentId]));
+            }
             if (op.owns() && error instanceof ApiError && denialStatus(error.status)) invalidatePost(postId, post);
             throw error;
           }
@@ -3397,10 +3399,9 @@ function SessionApp({ initialNotice, resetView }: {
         return result.liked;
       },
       reconcile: async () => {
-        const { post: raw } = await apiClient.getPost(postId, AbortSignal.timeout(3000), { recordView: false });
-        const fresh = findComment(mapBackendPost(raw, user.id).comments, commentId);
-        if (fresh && owns()) paint(Boolean(fresh.likedByMe), fresh.likes);
-        return Boolean(fresh?.likedByMe);
+        const fresh = await apiClient.getCommentState(postId, commentId, AbortSignal.timeout(3000));
+        if (owns()) paint(Boolean(fresh.likedByMe), fresh.likes);
+        return Boolean(fresh.likedByMe);
       },
       failed: (error) => showToast(error instanceof Error ? error.message : 'Comment like failed', 'warning'),
     });

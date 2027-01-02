@@ -108,6 +108,11 @@ export const PostDetailPage: React.FC<PostDetailPageProps> = ({
 }) => {
   const [fetchedPost, setFetchedPost] = useState<CommunityPost | null>(null);
   const [loading, setLoading] = useState<boolean>(Boolean(hasBackendAuth && postId));
+  const [commentCursor, setCommentCursor] = useState<string | null>(null);
+  const [hasMoreComments, setHasMoreComments] = useState<boolean>(false);
+  const [loadingMoreComments, setLoadingMoreComments] = useState<boolean>(false);
+  const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
+  const paginationController = useRef<AbortController | null>(null);
   const [errorState, setErrorState] = useState<{
     kind: 'not_found' | 'forbidden' | 'network';
     message: string;
@@ -377,8 +382,15 @@ export const PostDetailPage: React.FC<PostDetailPageProps> = ({
     if (wasPostDeleted(postId)) { setLoading(false); return; }
     setLoading(true);
     setErrorState(null);
+    setCommentCursor(null);
+    setHasMoreComments(false);
+    setLoadMoreError(null);
+    paginationController.current?.abort();
     try {
-      const res = await apiClient.getPost(postId, controller.signal);
+      const res = await apiClient.getPost(postId, controller.signal, {
+        commentLimit: 20,
+        replyLimit: 2,
+      });
       if (!isCurrent() || !ownsAccess()) return;
       const mapped = mapBackendPost(res.post, user.id);
       if (!roomAllowsPost(mapped.communityId, mapped.isSharedToCampus)) {
@@ -387,6 +399,8 @@ export const PostDetailPage: React.FC<PostDetailPageProps> = ({
       currentPostAccess().allow(mapped.id);
       setDeniedId(null);
       setFetchedPost(mapped);
+      setHasMoreComments(Boolean(res.post?.hasMoreComments));
+      setCommentCursor(res.post?.nextCommentCursor ?? null);
       onSyncPost(mapped, cachedPost);
     } catch (err) {
       if (!isCurrent() || !ownsAccess()) return;
@@ -423,12 +437,55 @@ export const PostDetailPage: React.FC<PostDetailPageProps> = ({
     }
   }, [cachedPost, fetchedPost, hasBackendAuth, onPostDenied, onSyncPost, postId, user.id]);
 
+  const handleLoadMoreComments = useCallback(async () => {
+    if (!postId || !hasBackendAuth || !commentCursor || loadingMoreComments) return;
+    const ownsAccess = currentPostAccess().captureVersion(postId);
+    paginationController.current?.abort();
+    const ctrl = new AbortController();
+    paginationController.current = ctrl;
+    setLoadingMoreComments(true);
+    setLoadMoreError(null);
+    try {
+      const res = await apiClient.listPostComments(
+        postId,
+        { limit: 20, replyLimit: 2, cursor: commentCursor },
+        ctrl.signal,
+      );
+      if (ctrl.signal.aborted || !ownsAccess()) return;
+      const base = fetchedPost ?? cachedPost;
+      if (!base) return;
+      const existingIds = new Set(base.comments.map((c) => c.id));
+      const rawNext = Array.isArray(res.comments) ? res.comments : [];
+      const mappedNext = mapBackendPost({ ...base, comments: rawNext }, user.id).comments.filter(
+        (c) => !existingIds.has(c.id),
+      );
+      const merged: CommunityPost = {
+        ...base,
+        comments: [...base.comments, ...mappedNext],
+        commentCount: typeof res.commentCount === 'number' ? res.commentCount : base.commentCount,
+      };
+      setFetchedPost(merged);
+      setHasMoreComments(Boolean(res.hasMoreComments));
+      setCommentCursor(res.nextCommentCursor ?? null);
+      onSyncPost(merged, base);
+    } catch (err) {
+      if (ctrl.signal.aborted || !ownsAccess()) return;
+      setLoadMoreError(err instanceof Error ? err.message : 'Unable to load more comments.');
+    } finally {
+      if (!ctrl.signal.aborted) setLoadingMoreComments(false);
+    }
+  }, [cachedPost, commentCursor, fetchedPost, hasBackendAuth, loadingMoreComments, onSyncPost, postId, user.id]);
+
   useEffect(() => {
     setFetchedPost(null);
+    setCommentCursor(null);
+    setHasMoreComments(false);
+    setLoadMoreError(null);
     void loadPost();
     return () => {
       detailRequest.current.invalidate();
       transport.current?.abort();
+      paginationController.current?.abort();
     };
   }, [postId]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -590,6 +647,32 @@ export const PostDetailPage: React.FC<PostDetailPageProps> = ({
           </PostRemovalItem>
         )}
       </AnimatePresence>
+
+      {activePost && hasMoreComments && (
+        <div className="mt-2 mb-4 flex flex-col items-center gap-1.5">
+          {loadMoreError && (
+            <p className="text-xs text-rose-600">{loadMoreError}</p>
+          )}
+          <button
+            type="button"
+            onClick={() => void handleLoadMoreComments()}
+            disabled={loadingMoreComments}
+            className="inline-flex items-center gap-1.5 rounded-full border border-black/10 bg-white/80 px-4 py-1.5 text-xs font-medium text-neutral-700 shadow-sm backdrop-blur-md transition hover:bg-white cursor-pointer disabled:opacity-60"
+          >
+            {loadingMoreComments ? (
+              <>
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                Loading more comments…
+              </>
+            ) : (
+              <>
+                <ChevronDown className="h-3.5 w-3.5" />
+                Load more comments
+              </>
+            )}
+          </button>
+        </div>
+      )}
 
       {activePost && (
         <>

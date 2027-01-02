@@ -437,9 +437,59 @@ export const apiClient = {
       '/api/posts/hashtags/official'
     );
   },
-  getPost(postId: string, signal?: AbortSignal, options?: { recordView?: boolean }) {
-    const qs = options?.recordView === false ? '?recordView=false' : '';
-    return request<{ post: any }>(`/api/posts/${encodeURIComponent(postId)}${qs}`, { signal });
+  getPost(postId: string, signal?: AbortSignal, options?: { recordView?: boolean; commentLimit?: number; replyLimit?: number }) {
+    const qs = new URLSearchParams();
+    if (options?.recordView === false) qs.set('recordView', 'false');
+    if (options?.commentLimit !== undefined) qs.set('commentLimit', String(options.commentLimit));
+    if (options?.replyLimit !== undefined) qs.set('replyLimit', String(options.replyLimit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<{ post: any }>(`/api/posts/${encodeURIComponent(postId)}${suffix}`, { signal });
+  },
+  getPostState(postId: string, signal?: AbortSignal) {
+    return request<{
+      id: string;
+      likes: number;
+      reactions: Record<string, number>;
+      myReaction: ReactionType | null;
+      likedByMe: boolean;
+      commentCount: number;
+      bookmarked: boolean;
+      isArchived: boolean;
+      moderationStatus: string;
+    }>(`/api/posts/${encodeURIComponent(postId)}/state`, { signal });
+  },
+  getCommentState(postId: string, commentId: string, signal?: AbortSignal) {
+    return request<{
+      exists: boolean;
+      id: string;
+      postId: string;
+      parentId: string | null;
+      isAnonymous: boolean;
+      isOwnComment: boolean;
+      likes: number;
+      likedByMe: boolean;
+      moderationStatus: string;
+    }>(`/api/posts/${encodeURIComponent(postId)}/comments/${encodeURIComponent(commentId)}/state`, { signal });
+  },
+  listPostComments(postId: string, params?: { limit?: number; replyLimit?: number; cursor?: string | null; parentId?: string | null }, signal?: AbortSignal) {
+    const qs = new URLSearchParams();
+    if (params?.limit !== undefined) qs.set('limit', String(params.limit));
+    if (params?.replyLimit !== undefined) qs.set('replyLimit', String(params.replyLimit));
+    if (params?.cursor) qs.set('cursor', params.cursor);
+    if (params?.parentId) qs.set('parentId', params.parentId);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<{
+      comments?: any[];
+      replies?: any[];
+      commentCount?: number;
+      topLevelCommentCount?: number;
+      replyCount?: number;
+      hasMoreComments?: boolean;
+      nextCommentCursor?: string | null;
+      hasMoreReplies?: boolean;
+      nextReplyCursor?: string | null;
+      parentId?: string;
+    }>(`/api/posts/${encodeURIComponent(postId)}/comments${suffix}`, { signal });
   },
   createPost(payload: {
     communityId?: string;

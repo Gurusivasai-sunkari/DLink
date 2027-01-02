@@ -2528,10 +2528,432 @@ def resolve_bookmark_posts(body: BookmarkResolveRequest,
     return {"items": _saved_bookmark_items(db, auth, selected), "states": bookmark_states(db, auth, body.postIds)}
 
 
+def _encode_comment_cursor(created_at: datetime, comment_id: str) -> str:
+    import base64 as _b64, json as _json
+    ts = created_at if created_at.tzinfo is not None else created_at.replace(tzinfo=timezone.utc)
+    raw = _json.dumps({"v": 1, "t": ts.astimezone(timezone.utc).isoformat(), "id": comment_id}, separators=(",", ":")).encode()
+    return _b64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+
+def _decode_comment_cursor(cursor: str | None) -> tuple[datetime, str] | None:
+    if not cursor:
+        return None
+    import base64 as _b64, json as _json
+    try:
+        raw = _b64.b64decode(cursor + "=" * (-len(cursor) % 4), altchars=b"-_", validate=True)
+        data = _json.loads(raw)
+        if not isinstance(data, dict) or data.get("v") != 1:
+            raise ValueError()
+        ts = datetime.fromisoformat(str(data["t"]))
+        if ts.tzinfo is None:
+            ts = ts.replace(tzinfo=timezone.utc)
+        cid = str(data["id"]).strip()
+        if not cid or len(cid) > 64:
+            raise ValueError()
+        return ts.astimezone(timezone.utc), cid
+    except Exception:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid comment pagination cursor.",
+            headers={"X-DLink-Error-Code": "INVALID_COMMENT_CURSOR"},
+        ) from None
+
+
+def _load_bounded_comment_page(
+    db: Session,
+    post_id: str,
+    current_user_id: str,
+    *,
+    limit: int = 20,
+    reply_limit: int = 2,
+    cursor: str | None = None,
+    parent_id: str | None = None,
+) -> dict[str, Any]:
+    """Bounded keyset-paginated comments (top-level + preview replies, or replies for one parent).
+
+    Never loads unbounded comment histories into Python. Preserves chronological order
+    (createdAt ASC, id ASC), anonymous privacy, viewer likedByMe, and exact published counts.
+    """
+    anchor = _decode_comment_cursor(cursor)
+    if parent_id is not None:
+        # Paginating nested replies for a single top-level parent comment
+        parent_row = (
+            db.query(Comment.id)
+            .filter(
+                Comment.id == parent_id,
+                Comment.postId == post_id,
+                Comment.parentId.is_(None),
+                Comment.moderationStatus == ModerationStatus.PUBLISHED,
+            )
+            .first()
+        )
+        if parent_row is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Parent comment not found.")
+        q = (
+            db.query(
+                Comment.id, Comment.postId, Comment.parentId, Comment.authorId,
+                Comment.isAnonymous, Comment.content, Comment.createdAt,
+                User.id.label("u_id"), User.displayName.label("u_name"),
+                User.handle.label("u_handle"), User.department.label("u_dept"),
+                User.year.label("u_year"), User.avatarId.label("u_avatar"),
+            )
+            .outerjoin(User, Comment.authorId == User.id)
+            .filter(
+                Comment.postId == post_id,
+                Comment.parentId == parent_id,
+                Comment.moderationStatus == ModerationStatus.PUBLISHED,
+            )
+        )
+        if anchor is not None:
+            ts, cid = anchor
+            q = q.filter(or_(Comment.createdAt > ts, and_(Comment.createdAt == ts, Comment.id > cid)))
+        rows = q.order_by(Comment.createdAt.asc(), Comment.id.asc()).limit(limit + 1).all()
+        has_more = len(rows) > limit
+        page_rows = rows[:limit]
+        next_cursor = _encode_comment_cursor(page_rows[-1].createdAt, page_rows[-1].id) if (has_more and page_rows) else None
+        reply_ids = [r.id for r in page_rows]
+        like_counts: dict[str, int] = {}
+        liked_by_me: set[str] = set()
+        if reply_ids:
+            for cid, cnt in (
+                db.query(CommentLike.commentId, func.count(CommentLike.id))
+                .filter(CommentLike.commentId.in_(reply_ids))
+                .group_by(CommentLike.commentId)
+                .all()
+            ):
+                like_counts[cid] = int(cnt)
+            liked_by_me = {
+                r[0] for r in db.query(CommentLike.commentId)
+                .filter(CommentLike.userId == current_user_id, CommentLike.commentId.in_(reply_ids))
+                .all()
+            }
+        att_map = load_attachments_map(db, "comment", reply_ids) if reply_ids else {}
+        total_replies = int(
+            db.query(func.count(Comment.id))
+            .filter(Comment.postId == post_id, Comment.parentId == parent_id, Comment.moderationStatus == ModerationStatus.PUBLISHED)
+            .scalar() or 0
+        )
+        serialized = [
+            {
+                "id": r.id,
+                "postId": r.postId,
+                "parentId": r.parentId,
+                "isAnonymous": bool(r.isAnonymous),
+                "isOwnComment": r.authorId == current_user_id,
+                "author": None if (r.isAnonymous or r.u_id is None) else {
+                    "id": r.u_id, "displayName": r.u_name, "handle": r.u_handle,
+                    "department": r.u_dept, "year": r.u_year, "avatarId": r.u_avatar,
+                },
+                "content": r.content,
+                "attachments": att_map.get(r.id, []),
+                "likes": like_counts.get(r.id, 0),
+                "likedByMe": r.id in liked_by_me,
+                "createdAt": r.createdAt.isoformat() if r.createdAt else None,
+            }
+            for r in page_rows
+        ]
+        return {
+            "parentId": parent_id,
+            "replies": serialized,
+            "replyCount": total_replies,
+            "hasMoreReplies": has_more,
+            "nextReplyCursor": next_cursor,
+        }
+
+    # Top-level comment page + bounded preview replies per top-level comment
+    top_q = (
+        db.query(
+            Comment.id, Comment.postId, Comment.parentId, Comment.authorId,
+            Comment.isAnonymous, Comment.content, Comment.createdAt,
+            User.id.label("u_id"), User.displayName.label("u_name"),
+            User.handle.label("u_handle"), User.department.label("u_dept"),
+            User.year.label("u_year"), User.avatarId.label("u_avatar"),
+        )
+        .outerjoin(User, Comment.authorId == User.id)
+        .filter(
+            Comment.postId == post_id,
+            Comment.parentId.is_(None),
+            Comment.moderationStatus == ModerationStatus.PUBLISHED,
+        )
+    )
+    if anchor is not None:
+        ts, cid = anchor
+        top_q = top_q.filter(or_(Comment.createdAt > ts, and_(Comment.createdAt == ts, Comment.id > cid)))
+    top_rows_plus = top_q.order_by(Comment.createdAt.asc(), Comment.id.asc()).limit(limit + 1).all()
+    has_more_comments = len(top_rows_plus) > limit
+    top_rows = top_rows_plus[:limit]
+    next_comment_cursor = (
+        _encode_comment_cursor(top_rows[-1].createdAt, top_rows[-1].id)
+        if (has_more_comments and top_rows) else None
+    )
+    top_ids = [r.id for r in top_rows]
+
+    # Exact reply counts per parent + bounded preview replies
+    reply_counts_by_parent: dict[str, int] = {}
+    preview_reply_rows: list[Any] = []
+    if top_ids:
+        for pid, cnt in (
+            db.query(Comment.parentId, func.count(Comment.id))
+            .filter(Comment.parentId.in_(top_ids), Comment.moderationStatus == ModerationStatus.PUBLISHED)
+            .group_by(Comment.parentId)
+            .all()
+        ):
+            reply_counts_by_parent[pid] = int(cnt)
+        if reply_limit > 0:
+            rep_sq = (
+                select(
+                    Comment.id.label("id"),
+                    func.row_number()
+                    .over(partition_by=Comment.parentId, order_by=(Comment.createdAt.asc(), Comment.id.asc()))
+                    .label("n"),
+                )
+                .where(Comment.parentId.in_(top_ids), Comment.moderationStatus == ModerationStatus.PUBLISHED)
+                .subquery()
+            )
+            rep_ids = [row[0] for row in db.execute(select(rep_sq.c.id).where(rep_sq.c.n <= reply_limit)).all()]
+            if rep_ids:
+                preview_reply_rows = (
+                    db.query(
+                        Comment.id, Comment.postId, Comment.parentId, Comment.authorId,
+                        Comment.isAnonymous, Comment.content, Comment.createdAt,
+                        User.id.label("u_id"), User.displayName.label("u_name"),
+                        User.handle.label("u_handle"), User.department.label("u_dept"),
+                        User.year.label("u_year"), User.avatarId.label("u_avatar"),
+                    )
+                    .outerjoin(User, Comment.authorId == User.id)
+                    .filter(Comment.id.in_(rep_ids))
+                    .order_by(Comment.createdAt.asc(), Comment.id.asc())
+                    .all()
+                )
+
+    all_ids = top_ids + [r.id for r in preview_reply_rows]
+    like_counts: dict[str, int] = {}
+    liked_by_me: set[str] = set()
+    if all_ids:
+        for cid, cnt in (
+            db.query(CommentLike.commentId, func.count(CommentLike.id))
+            .filter(CommentLike.commentId.in_(all_ids))
+            .group_by(CommentLike.commentId)
+            .all()
+        ):
+            like_counts[cid] = int(cnt)
+        liked_by_me = {
+            r[0] for r in db.query(CommentLike.commentId)
+            .filter(CommentLike.userId == current_user_id, CommentLike.commentId.in_(all_ids))
+            .all()
+        }
+    att_map = load_attachments_map(db, "comment", all_ids) if all_ids else {}
+
+    replies_by_parent: dict[str, list[dict[str, Any]]] = {}
+    for r in preview_reply_rows:
+        replies_by_parent.setdefault(r.parentId, []).append({
+            "id": r.id,
+            "postId": r.postId,
+            "parentId": r.parentId,
+            "isAnonymous": bool(r.isAnonymous),
+            "isOwnComment": r.authorId == current_user_id,
+            "author": None if (r.isAnonymous or r.u_id is None) else {
+                "id": r.u_id, "displayName": r.u_name, "handle": r.u_handle,
+                "department": r.u_dept, "year": r.u_year, "avatarId": r.u_avatar,
+            },
+            "content": r.content,
+            "attachments": att_map.get(r.id, []),
+            "likes": like_counts.get(r.id, 0),
+            "likedByMe": r.id in liked_by_me,
+            "createdAt": r.createdAt.isoformat() if r.createdAt else None,
+        })
+
+    serialized_comments: list[dict[str, Any]] = []
+    for r in top_rows:
+        rlist = replies_by_parent.get(r.id, [])
+        rcnt = reply_counts_by_parent.get(r.id, 0)
+        more_rep = rcnt > len(rlist)
+        next_rep_cursor = _encode_comment_cursor(
+            datetime.fromisoformat(rlist[-1]["createdAt"]), rlist[-1]["id"]
+        ) if (more_rep and rlist and rlist[-1].get("createdAt")) else None
+        serialized_comments.append({
+            "id": r.id,
+            "postId": r.postId,
+            "parentId": None,
+            "isAnonymous": bool(r.isAnonymous),
+            "isOwnComment": r.authorId == current_user_id,
+            "author": None if (r.isAnonymous or r.u_id is None) else {
+                "id": r.u_id, "displayName": r.u_name, "handle": r.u_handle,
+                "department": r.u_dept, "year": r.u_year, "avatarId": r.u_avatar,
+            },
+            "content": r.content,
+            "attachments": att_map.get(r.id, []),
+            "likes": like_counts.get(r.id, 0),
+            "likedByMe": r.id in liked_by_me,
+            "createdAt": r.createdAt.isoformat() if r.createdAt else None,
+            "replies": rlist,
+            "replyCount": rcnt,
+            "hasMoreReplies": more_rep,
+            "nextReplyCursor": next_rep_cursor,
+        })
+
+    # Exact total published comment + reply counts (indexed)
+    total_top = int(
+        db.query(func.count(Comment.id))
+        .filter(Comment.postId == post_id, Comment.parentId.is_(None), Comment.moderationStatus == ModerationStatus.PUBLISHED)
+        .scalar() or 0
+    )
+    total_replies = int(
+        db.query(func.count(Comment.id))
+        .filter(Comment.postId == post_id, Comment.parentId.is_not(None), Comment.moderationStatus == ModerationStatus.PUBLISHED)
+        .scalar() or 0
+    )
+    return {
+        "comments": serialized_comments,
+        "commentCount": total_top + total_replies,
+        "topLevelCommentCount": total_top,
+        "replyCount": total_replies,
+        "hasMoreComments": has_more_comments,
+        "nextCommentCursor": next_comment_cursor,
+    }
+
+
+@router.get("/{post_id}/state")
+def get_post_interaction_state(
+    post_id: str,
+    auth: AuthPayload = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Lightweight authoritative interaction state (zero comments loaded)."""
+    post = (
+        db.query(Post.id, Post.authorId, Post.communityId, Post.isSharedToCampus, Post.moderationStatus, Post.isArchived)
+        .filter(Post.id == post_id)
+        .first()
+    )
+    if post is None or post.moderationStatus == ModerationStatus.REMOVED:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Post not found.")
+    full_post = db.query(Post).filter(Post.id == post_id).first()
+    assert full_post is not None
+    _assert_can_view_post(db, full_post, auth)
+    is_staff = auth.role.upper() in ("SUPER_ADMIN", "ADMIN", "MODERATOR", "COMMUNITY_MODERATOR")
+    if full_post.moderationStatus == ModerationStatus.PENDING_REVIEW and full_post.authorId != auth.user_id and not is_staff:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You do not have permission to view this post.")
+
+    counts_rows = (
+        db.query(PostReaction.type, func.count(PostReaction.id))
+        .filter(PostReaction.postId == post_id)
+        .group_by(PostReaction.type)
+        .all()
+    )
+    reactions = {str(rtype): int(cnt) for rtype, cnt in counts_rows}
+    likes = sum(reactions.values())
+    my_rx = (
+        db.query(PostReaction.type)
+        .filter(PostReaction.postId == post_id, PostReaction.userId == auth.user_id)
+        .scalar()
+    )
+    comment_count = int(
+        db.query(func.count(Comment.id))
+        .filter(Comment.postId == post_id, Comment.moderationStatus == ModerationStatus.PUBLISHED)
+        .scalar() or 0
+    )
+    bookmarked = (
+        db.query(Bookmark.id)
+        .filter(Bookmark.userId == auth.user_id, Bookmark.postId == post_id)
+        .first() is not None
+    )
+    return {
+        "id": post_id,
+        "likes": likes,
+        "reactions": reactions,
+        "myReaction": str(my_rx) if my_rx else None,
+        "likedByMe": my_rx is not None,
+        "commentCount": comment_count,
+        "bookmarked": bookmarked,
+        "isArchived": bool(full_post.isArchived),
+        "moderationStatus": full_post.moderationStatus.value,
+    }
+
+
+@router.get("/{post_id}/comments/{comment_id}/state")
+def get_comment_state(
+    post_id: str,
+    comment_id: str,
+    auth: AuthPayload = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Authoritative target-specific comment state (never confused by bounded pagination pages)."""
+    post = db.query(Post).filter(Post.id == post_id).first()
+    if post is None or post.moderationStatus == ModerationStatus.REMOVED:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Post not found.")
+    _assert_can_view_post(db, post, auth)
+    is_staff = auth.role.upper() in ("SUPER_ADMIN", "ADMIN", "MODERATOR", "COMMUNITY_MODERATOR")
+    if post.moderationStatus == ModerationStatus.PENDING_REVIEW and post.authorId != auth.user_id and not is_staff:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You do not have permission to view this post.")
+
+    comment = (
+        db.query(Comment)
+        .filter(Comment.id == comment_id, Comment.postId == post_id)
+        .first()
+    )
+    if comment is None or comment.moderationStatus == ModerationStatus.REMOVED:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Comment not found.")
+    if comment.moderationStatus == ModerationStatus.PENDING_REVIEW and comment.authorId != auth.user_id and not is_staff:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Comment not found.")
+
+    like_count = int(
+        db.query(func.count(CommentLike.id))
+        .filter(CommentLike.commentId == comment_id)
+        .scalar() or 0
+    )
+    liked_by_me = (
+        db.query(CommentLike.id)
+        .filter(CommentLike.commentId == comment_id, CommentLike.userId == auth.user_id)
+        .first() is not None
+    )
+    return {
+        "exists": True,
+        "id": comment.id,
+        "postId": comment.postId,
+        "parentId": comment.parentId,
+        "isAnonymous": bool(comment.isAnonymous),
+        "isOwnComment": comment.authorId == auth.user_id,
+        "likes": like_count,
+        "likedByMe": liked_by_me,
+        "moderationStatus": comment.moderationStatus.value,
+    }
+
+
+@router.get("/{post_id}/comments")
+def list_post_comments_paginated(
+    post_id: str,
+    limit: int = Query(default=20, ge=1, le=50),
+    replyLimit: int = Query(default=2, ge=0, le=10),
+    cursor: str | None = Query(default=None),
+    parentId: str | None = Query(default=None),
+    auth: AuthPayload = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Bounded keyset-paginated comments endpoint (top-level or replies for one parent)."""
+    post = db.query(Post).filter(Post.id == post_id).first()
+    if post is None or post.moderationStatus == ModerationStatus.REMOVED:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Post not found.")
+    _assert_can_view_post(db, post, auth)
+    is_staff = auth.role.upper() in ("SUPER_ADMIN", "ADMIN", "MODERATOR", "COMMUNITY_MODERATOR")
+    if post.moderationStatus == ModerationStatus.PENDING_REVIEW and post.authorId != auth.user_id and not is_staff:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You do not have permission to view this post.")
+    return _load_bounded_comment_page(
+        db,
+        post_id,
+        auth.user_id,
+        limit=limit,
+        reply_limit=replyLimit,
+        cursor=cursor,
+        parent_id=parentId,
+    )
+
+
 @router.get("/{post_id}")
 def get_post_detail(
     post_id: str,
     recordView: bool = Query(default=True),
+    commentLimit: int | None = Query(default=None, ge=1, le=50),
+    replyLimit: int = Query(default=2, ge=0, le=10),
     auth: AuthPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -2584,15 +3006,43 @@ def get_post_detail(
                     db.rollback()
 
     post_att_map = load_attachments_map(db, "post", [post.id])
+    bookmarked_ids, poll_counts_map, user_poll_votes_map = load_post_viewer_context(
+        db, [post], auth.user_id
+    )
+    if commentLimit is not None:
+        paged = _load_bounded_comment_page(
+            db,
+            post.id,
+            auth.user_id,
+            limit=commentLimit,
+            reply_limit=replyLimit,
+        )
+        serialized = _serialize_post(
+            post,
+            auth.user_id,
+            post_attachments=post_att_map.get(post.id, []),
+            comment_attachments_map={},
+            bookmarked_post_ids=bookmarked_ids,
+            poll_counts_map=poll_counts_map,
+            user_poll_votes_map=user_poll_votes_map,
+            preloaded_comments=[],
+            comment_likes_map={},
+        )
+        serialized["comments"] = paged["comments"]
+        serialized["commentCount"] = paged["commentCount"]
+        serialized["replyCount"] = paged["replyCount"]
+        serialized["topLevelCommentCount"] = paged["topLevelCommentCount"]
+        serialized["hasMoreComments"] = paged["hasMoreComments"]
+        serialized["nextCommentCursor"] = paged["nextCommentCursor"]
+        serialized["commentsPaginated"] = True
+        return {"post": serialized}
+
     comments_by_post, comment_likes_map = _load_comments_for_posts(
         db, [post.id], auth.user_id
     )
     post_comments = comments_by_post.get(post.id, [])
     all_comment_ids = [c.id for c in post_comments]
     comment_att_map = load_attachments_map(db, "comment", all_comment_ids)
-    bookmarked_ids, poll_counts_map, user_poll_votes_map = load_post_viewer_context(
-        db, [post], auth.user_id
-    )
     return {
         "post": _serialize_post(
             post,
